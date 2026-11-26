@@ -29,6 +29,9 @@ try{for(const width of [1440,390]){
         metadata:{event_type:'steering',turn_id:`turn-${intent}`,source:'user',steering:{id:`s-${records.length}`,source:'user',intent_id:intent,target_turn_id:`turn-${intent}`,status:response==='handled'?'handled':'submitted'}}});
       return route.fulfill({status:202,json:{id:'receipt',intent_id:Number(intent),turn_id:`turn-${intent}`,status:response}});
     }
+    if(p.endsWith('/session-controls'))return ok({thinking_level:'auto',tool_preset:'configured',thinking_options:[{value:'auto',label:'auto',original:null}],compacting:false,can_compact:false,effective:'next_run'});
+    if(p.endsWith('/session-model'))return ok({profile_id:null,resolution:{available:false,reason:'fixture has no model'}});
+    if(p.endsWith('/session-usage'))return ok({total:{},models:[],context:{tokens:null,state:'empty',capacity:null,model:null,profile_id:null,at:null}});
     if(p==='/api/tasks/501')return ok(task);
     if(p==='/api/tasks')return ok({tasks:[task],total:1});
     if(p==='/api/tasks/summary')return ok({total:1,by_status:{running:1}});
@@ -55,7 +58,7 @@ try{for(const width of [1440,390]){
     }
     await button.click().catch(async error=>{console.error(await page.locator('body').innerText());throw error;});
   }
-  await select('201');
+  await select('201').catch(async error=>{console.error(errors,await page.locator('body').innerText());throw error;});
   let composer=page.getByRole('form',{name:'直接对话 Worker #201'}),input=composer.getByRole('textbox');
   await input.fill('201 的独立草稿');
   await select('202');
@@ -65,7 +68,7 @@ try{for(const width of [1440,390]){
   response='error';await composer.getByRole('button',{name:'发送给 Worker'}).click();
   await composer.getByRole('alert').waitFor();assert.equal(await input.inputValue(),'201 的独立草稿');
   response='queued';await composer.getByRole('button',{name:'发送给 Worker'}).click();
-  await composer.getByText(/消息已排队/).waitFor();assert.equal(await input.inputValue(),'');
+  await composer.getByText(/已请求立即纠偏/).waitFor();assert.equal(await input.inputValue(),'');
   assert.equal(requests.at(-1).path,'/api/tasks/501/intents/201/messages');
   await page.getByRole('note',{name:'用户 纠偏提醒'}).first().waitFor();
   response='handled';await input.fill('扩展处理消息');await input.press('Enter');

@@ -276,6 +276,7 @@ export class AgentRunner {
 	private modelError: string | undefined;
   private hostContextFailure: {error?:Error} = {};
   private inputAbort=new AbortController();
+  private correction={pending:false,resuming:false,aborting:undefined as Promise<void>|undefined};
   private humanWaiting=false;
   private durationClosingDue=false;
   private activeClock?:ActiveClock;
@@ -339,6 +340,7 @@ export class AgentRunner {
       enterClosing();
       activityDelivery.emit(() => opts.onActivity?.({kind:'host_status',phase:'closing',text:tokenClosingPrompt}));
     };
+    const correction={pending:false,resuming:false,aborting:undefined as Promise<void>|undefined};
     let invalidateNativeEntries=()=>{};
     const activityExtension: ExtensionFactory = api => {
       api.on('message_end', event => {
@@ -510,6 +512,8 @@ export class AgentRunner {
 		const settings = SettingsManager.inMemory({
       // The host owns model requests, usage accounting and task lifetime.
       cacheWarming: 'off',
+      // Corrections received during cancellation all belong to the next request.
+      steeringMode: 'all',
       ...(opts.toolLoading?{defaultTools:declared.filter(n=>!opts.toolLoading!.deferred.includes(n)&&!n.includes('*'))}:{}),
 			// pi owns conversation compaction; graph compaction remains a separate domain projection.
 			retry: { enabled: false },
@@ -599,7 +603,7 @@ export class AgentRunner {
 		const budgetExtension: ExtensionFactory = (pi) => {
       enterClosing=()=>{if(!closing.active)clearWorkerQueue();closing.active=true;if(opts.settlementTools)pi.setActiveTools(pi.getAllTools().map(tool=>tool.name)
         .filter(name=>permitted(name) && opts.settlementTools!.includes(name) && name!==closing.control?.excludedTool));};
-      pi.on('agent_start', () => { rejectedIntentTurns = 0; failedCalls.clear(); });
+      pi.on('agent_start', () => { if(!correction.resuming){rejectedIntentTurns = 0; failedCalls.clear();} });
       pi.on('turn_start',(_event,context)=>{
         if(turns+compactionHealth.requests>=requestLimit()){
           if(!closing.control && !tokenClosingPrompt)closing.reason='turn_limit';context.abort();
@@ -621,6 +625,8 @@ export class AgentRunner {
           }
           return;
         }
+        // Cancellation is control input, not a repeated tool failure. Keep prior guards.
+        if(correction.pending)return;
         const intentResults = _event.toolResults.filter(result => result.toolName === 'add_intent');
         const intentSucceeded = intentResults.some(result => !result.isError);
         if (intentSucceeded) {
@@ -776,6 +782,7 @@ export class AgentRunner {
       runner.runHistory.mode='last-turn';
     }
     invalidateNativeEntries=()=>{runner.entryCache=undefined;};
+    runner.correction=correction;
     runner.domainCompletion=domainCompletion;
     runner.finalResponse=finalResponse;
     clearWorkerQueue=()=>{
@@ -789,7 +796,7 @@ export class AgentRunner {
     runner.wrapupContext = wrapupContext;
     runner.compactionHealth=compactionHealth;
 		try {
-			await session.bindExtensions(opts.humanInput?{mode:'rpc',uiContext:humanInputUI(session.extensionRunner.getUIContext(),opts.humanInput,opts.signal?AbortSignal.any([opts.signal,runner.inputAbort.signal]):runner.inputAbort.signal,waiting=>{runner.humanWaiting=waiting;if(waiting)runner.activeClock?.pause();else runner.activeClock?.resume();},()=>{if(runner.phase!=='running'||runner.durationClosingDue)throw new Error('已进入收尾或完成，不能请求人工输入');},()=>{void runner.abort();})}:{}); // Fires session_start: native MCP connects here.
+			await session.bindExtensions(opts.humanInput?{mode:'rpc',uiContext:humanInputUI(session.extensionRunner.getUIContext(),opts.humanInput,opts.signal?AbortSignal.any([opts.signal,runner.inputAbort.signal]):runner.inputAbort.signal,waiting=>{runner.humanWaiting=waiting;if(waiting)runner.activeClock?.pause();else runner.activeClock?.resume();},()=>{if(runner.phase!=='running'||runner.durationClosingDue)throw new Error('已进入收尾或完成，不能请求人工输入');},()=>{if(!runner.correction.pending)void runner.abort();})}:{}); // Fires session_start: native MCP connects here.
       if(opts.toolLoading||opts.platform?.role==='planner'){
         // Native recovery restores the previous declaration, which can be an old
         // or budget-closing loadout. Add today's permitted resident tools while
@@ -934,14 +941,25 @@ export class AgentRunner {
 				this.emitActivity({ kind: 'queue_update', steering: event.steering, followUp: event.followUp });
 				break;
 			case 'agent_settled':
-				this.emitActivity({ kind: 'settled', aborted: this.domainCompletion.done?false:event.aborted, stopReason:this.domainCompletion.done?'completed':this.closing.control?.reason??(this.budgetExceeded||this.closing.reason==='turn_limit'||this.closing.reason==='duration_limit'||this.closing.reason==='token_limit'?'budget':event.aborted?'aborted':'completed') });
-				this.settled({ aborted: this.domainCompletion.done?false:event.aborted, lastAssistantText: this.session.getLastAssistantText(), stopReason: this.domainCompletion.done?"completed":this.budgetExceeded || this.closing.reason==='turn_limit' || this.closing.reason==='duration_limit' || this.closing.reason==='token_limit' ? "budget" : event.aborted ? "aborted" : "completed", budgetReason:this.domainCompletion.done?undefined:this.budgetReason??(this.closing.reason==='settled'?undefined:this.closing.reason),settlementReason:this.domainCompletion.done?undefined:this.closing.control?.reason });
-				this.resetSettled();
+        if(this.correction.pending&&this.canResumeCorrection())break;
+        if(this.correction.pending)this.session.clearQueue();
+        this.correction.pending=false;
+        this.finishRun(event.aborted);
 				break;
 			default:
 				break;
 		}
 	}
+
+  private finishRun(aborted:boolean){
+				this.emitActivity({ kind: 'settled', aborted: this.domainCompletion.done?false:aborted, stopReason:this.domainCompletion.done?'completed':this.closing.control?.reason??(this.budgetExceeded||this.closing.reason==='turn_limit'||this.closing.reason==='duration_limit'||this.closing.reason==='token_limit'?'budget':aborted?'aborted':'completed') });
+				this.settled({ aborted: this.domainCompletion.done?false:aborted, lastAssistantText: this.session.getLastAssistantText(), stopReason: this.domainCompletion.done?"completed":this.budgetExceeded || this.closing.reason==='turn_limit' || this.closing.reason==='duration_limit' || this.closing.reason==='token_limit' ? "budget" : aborted ? "aborted" : "completed", budgetReason:this.domainCompletion.done?undefined:this.budgetReason??(this.closing.reason==='settled'?undefined:this.closing.reason),settlementReason:this.domainCompletion.done?undefined:this.closing.control?.reason });
+				this.resetSettled();
+  }
+
+  private canResumeCorrection(){
+    return this.phase==='running'&&!this.inputAbort.signal.aborted&&!this.opts.signal?.aborted&&!this.budgetExceeded&&!this.hostContextFailure.error;
+  }
 
 	// -------------------------------------------------------------------------
 	// 对话驱动
@@ -979,6 +997,20 @@ export class AgentRunner {
 		try {
 			await this.assertSkillInput(text);
       await this.session.prompt(text,{images});
+      while(this.correction.pending){
+        // PI must finish cancellation and persist tool receipts before a new request.
+        await this.correction.aborting;
+        this.correction.pending=false;
+        if(!this.canResumeCorrection()){
+          this.session.clearQueue();this.finishRun(true);break;
+        }
+        this.correction.resuming=true;
+        this.modelError=undefined;
+        try{
+          await this.session.sendCustomMessage({customType:'server_immediate_correction',display:false,
+            content:'宿主已立即中断上一轮以应用纠偏。根据随后的纠偏消息与已有工具回执继续原任务；已完成操作不要重复，已取消或结果未知的操作先核对状态，不要自动重放。'}, {triggerTurn:true});
+        }finally{this.correction.resuming=false;}
+      }
 			const result = await finished;
       await this.activityDelivery.drain();
       if(this.hostContextFailure.error)throw this.hostContextFailure.error;
@@ -998,7 +1030,7 @@ export class AgentRunner {
     if(name&&this.opts.liveAllowedSkills&&!(await this.opts.liveAllowedSkills()).includes(name))throw new Error('Skill 已禁用或解除角色绑定');
   }
 
-	/** 运行中注入 steering 消息（当前回合工具跑完后、下一次 LLM 调用前生效） */
+	/** 先经 Pi 原生输入处理，再立即取消当前调用；确认停止后在原会话应用纠偏。 */
 	async steer(text: string): Promise<'queued' | 'handled'> {
     this.assertAcceptingInput();
     await this.assertSkillInput(text);
@@ -1008,6 +1040,12 @@ export class AgentRunner {
     if(this.opts.stopOnFinalResponse && this.phase!=='running'){
       this.session.clearQueue();
       this.assertAcceptingInput();
+    }
+    if(disposition==='queued'&&!this.correction.pending){
+      this.correction.pending=true;
+      // Do not abort inputAbort: it belongs to the whole Worker, including its continuation.
+      this.correction.aborting=this.session.abort();
+      this.emitActivity({kind:'host_status',phase:'steering_interrupt',text:'已请求立即纠偏，正在停止当前调用；确认停止后继续。'});
     }
 		return disposition as 'queued' | 'handled';
 	}

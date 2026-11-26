@@ -42,9 +42,7 @@ export function WorkerComposer({
       const result = await api.steerWorker(taskId, intentId, text);
       setText("");
       setReceipt(
-        result.status === "handled"
-          ? "消息已由 PI 扩展处理。"
-          : "消息已排队，等待当前回合及工具调用结束后交给 Worker。",
+        result.status === "handled" ? "消息已由 PI 扩展处理。" : "已请求立即纠偏，当前调用停止后应用消息并继续。",
       );
       onSent();
     } catch (e) {
@@ -101,7 +99,7 @@ export function WorkerComposer({
         footer={footer?.(text)}
         notice={
           <>
-            <p id={`${id}-help`}>{disabledReason ?? "消息在当前回合及工具调用结束后交给 Worker。"}</p>
+            <p id={`${id}-help`}>{disabledReason ?? "发送后立即中断当前调用，确认停止后按消息继续。"}</p>
             {(error || tooLong) && (
               <p role="alert" className="text-destructive">
                 {tooLong ? "消息最多 4000 字符。" : error}

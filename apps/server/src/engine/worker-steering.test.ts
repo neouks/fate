@@ -43,6 +43,7 @@ test('direct Worker message is unchanged, scoped and reports native disposition'
     assert.equal(f.activities.length,1);
     assert.equal(f.activities[0].node_id,201);
     assert.equal(f.activities[0].metadata.steering.source,'user');
+    assert.equal(f.activities[0].metadata.steering.delivery,'immediate');
     assert.equal(f.activities[0].metadata.steering.status,status==='handled'?'handled':'submitted');
     assert.equal(f.activities[0].detail,message);
   }

@@ -261,9 +261,9 @@ export function steerWorkTool(ctx: ToolRunContext) {
     {
       name: "steer_work",
       description:
-        "通过 PI steering 调整原验收项的方法、缩减范围或引用已有事实；方法调整仅用于原目标、原授权内，不新增目标、验收项或前置工作。" +
+        "立即中断当前调用，通过 PI steering 调整原验收项的方法、缩减范围或引用已有事实；方法调整仅用于原目标、原授权内，不新增目标、验收项或前置工作。" +
         "进入收尾或已完成时禁止纠偏；已完成正常结束，明确无意义或重复的直接 kill_work，保留已写回数据。",
-      promptSnippet: "运行中纠偏（不打断）",
+      promptSnippet: "立即中断并纠偏",
       parameters: {
         type: "object",
         additionalProperties: false,

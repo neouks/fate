@@ -1110,7 +1110,7 @@ export class Engine {
     await this.db.exploration(rt.expID).appendActivity({
       node_id:intentID,worker:node.owner,kind:'status',tool:'steer_work',summary:message,detail:message,
       metadata:{event_type:'steering',turn_id:handle.turnID,source,
-        steering:{id,source,intent_id:intentID,target_turn_id:handle.turnID,status:disposition==='handled'?'handled':'submitted',
+        steering:{id,source,intent_id:intentID,target_turn_id:handle.turnID,delivery:'immediate',status:disposition==='handled'?'handled':'submitted',
           ...(correction?{scope_version:1,correction}:{})}},
     });
     return {id,intent_id:intentID,turn_id:handle.turnID,status:disposition};
