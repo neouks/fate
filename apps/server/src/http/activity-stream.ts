@@ -1,4 +1,4 @@
-import type {TodoItem} from '../tools/context.js';
+import {readPlannerTodoView,type PlannerTodoView} from '../db/planner-todo-view.js';
 import {listHumanInputs} from '../db/human-input.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ServerResponse } from 'node:http';
@@ -94,7 +94,7 @@ class ActivityHub {
      if(!available.length)return;
      const scope=this.scope,id=this.id;
      // Current committed state is independent of activity cursors, including reconnects.
-     const todos=scope==='task'?(await this.db.query<{planner_todos:TodoItem[]}>('SELECT planner_todos FROM explorations WHERE id=$1',[id])).rows[0]?.planner_todos??[]:undefined;
+     const todos=scope==='task'?await readPlannerTodoView(this.db,id):undefined;
      const inputSnapshots=new Map<number,Awaited<ReturnType<typeof listHumanInputs>>>();
      if(scope==='task')for(const taskID of new Set(available.map(c=>c.taskID).filter(Boolean)))inputSnapshots.set(taskID,await listHumanInputs(this.db,taskID));
      // Snapshot before final rows, preserving the final-message handoff ordering.
@@ -146,7 +146,7 @@ class ActivityHub {
    }catch{for(const c of this.clients)c.raw.destroy();}
    finally{this.busy=false;this.schedule(active?250:1000);}
  }
- private async deliver(c:StreamClient,rows:Row[],snapshots:Row[],summaries:SummaryBatch[],status:string,revision:string,ping:boolean,inputs?:Awaited<ReturnType<typeof listHumanInputs>>,todos?:TodoItem[]){
+ private async deliver(c:StreamClient,rows:Row[],snapshots:Row[],summaries:SummaryBatch[],status:string,revision:string,ping:boolean,inputs?:Awaited<ReturnType<typeof listHumanInputs>>,todos?:PlannerTodoView[]){
    for(const row of rows){const m=row.metadata??{};if(m.stream_id)c.finalized.add(`${m.stream_id}:${m.channel??(row.kind==='thinking'?'thinking':'text')}`);
      await c.write(`id: ${row.id}\ndata: ${JSON.stringify({...activityDTO(row),...(this.scope==='task'?{exp_id:this.id,task_id:c.taskID}:{})})}\n\n`);c.cursor=Number(row.id);}
    for(const summary of summaries){const requested=summary.requested_ids.filter(turn=>!summary.versions.has(turn)||c.summaryVersions.get(turn)!==summary.versions.get(turn));

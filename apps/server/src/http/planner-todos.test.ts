@@ -10,8 +10,10 @@ import {registerActivityStreamShutdown,serveActivityStream} from './activity-str
 test('committed Planner todos stream as current task snapshots, including clearing and reconnect', {timeout:15000}, async t=>{
   const saved=new Map<number,TodoItem[]>([[11,[]],[22,[{content:'other task',status:'pending'}]]]);
   let failCommit=false;
+  const execution=new Map<number,Record<string,string>>(),taskStatus=new Map<number,string>();
   const db={
     async query(sql:string,args:unknown[]=[]){
+      if(sql.startsWith('SELECT e.planner_todos'))return {rows:[{planner_todos:structuredClone(saved.get(Number(args[0]))),intent_states:execution.get(Number(args[0]))??{},task_status:taskStatus.get(Number(args[0]))??'running'}]};
       if(sql.startsWith('SELECT planner_todos'))return {rows:[{planner_todos:structuredClone(saved.get(Number(args[0])))}]};
       if(sql.startsWith('SELECT 1 FROM explorations'))return {rows:[{}],rowCount:1};
       if(sql.includes('FROM agent_stream_snapshots')||sql.includes('FROM runtime_role_configs')||sql.includes("SELECT metadata->>'turn_id'")||sql.startsWith('WITH page AS MATERIALIZED'))return {rows:[]};
@@ -20,6 +22,7 @@ test('committed Planner todos stream as current task snapshots, including cleari
     async transaction(run:(tx:Database)=>Promise<void>){
       let update:{exp:number;todos:TodoItem[]}|undefined;
       const tx={query:async(sql:string,args:unknown[])=>{
+        if(sql.startsWith('SELECT pg_advisory_xact_lock'))return {rows:[]};
         assert.match(sql,/^UPDATE explorations SET planner_todos/);
         update={exp:Number(args[0]),todos:JSON.parse(String(args[1]))};
         return {rows:[]};
@@ -82,4 +85,14 @@ test('committed Planner todos stream as current task snapshots, including cleari
   failCommit=false;
   await write([]);
   assert.deepEqual(notifications,[11,11,11,11]);
+  await write([{content:'#101 review local fixture',status:'in_progress'},{content:'unstarted follow-up',status:'pending'}]);
+  execution.set(11,{'101':'stopped'});taskStatus.set(11,'done');
+  streamChanges.emit('change','task',11);
+  const projected=await stream.next();
+  assert.equal((projected[0] as any).display_status,'stopped');
+  assert.equal((projected[1] as any).display_status,'not_continued');
+  assert.equal(projected[0]!.status,'in_progress','projection preserves the recorded plan');
+  assert.equal(saved.get(11)![0]!.status,'in_progress','execution changes do not mutate plan history');
+  const finalReconnect=await connect(11);
+  assert.deepEqual(await finalReconnect.next(),projected,'reconnect includes execution changes without a todo_write');finalReconnect.close();
 });

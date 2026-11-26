@@ -10,6 +10,7 @@ export type AgentRole = "planner" | "worker" | "mainagent" | "goals" | "chat" | 
 
 /** planner 跨唤醒共享的规划待办（按任务保留，内存态；引擎 M4 持有实例）。 */
 export interface TodoItem {
+  intent_id?:number;
   review?:DirectionReview;
   content: string;
   status: "pending" | "in_progress" | "completed";

@@ -34,7 +34,8 @@ export async function validateDirectionReviews(ctx:ToolRunContext,todos:TodoItem
  const reviews=todos.filter(t=>t.review).map(t=>t.review!);
  if(!reviews.length)return;
  // Whole-list edits preserve prior checked reviews without forcing old evidence rereads.
- const saved=(await ctx.db.query('SELECT planner_todos FROM explorations WHERE id=$1 FOR UPDATE',[ctx.expID])).rows[0]?.planner_todos as TodoItem[]|undefined;
+ // Serialize todo replacement without blocking history/activity FK checks.
+ const saved=(await ctx.db.query('SELECT planner_todos FROM explorations WHERE id=$1 FOR NO KEY UPDATE',[ctx.expID])).rows[0]?.planner_todos as TodoItem[]|undefined;
  const unchanged=new Set((saved??[]).filter(t=>t.review).map(t=>stableJSON(t.review)));
  const changed=reviews.filter(r=>!unchanged.has(stableJSON(r)));
  if(!changed.length)return;

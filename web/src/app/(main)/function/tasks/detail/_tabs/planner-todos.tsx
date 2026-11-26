@@ -2,7 +2,16 @@
 
 import { useState } from "react";
 
-import { CheckCheck, ChevronDown, Circle, CircleCheck, CircleDot, ListTodo } from "lucide-react";
+import {
+  CheckCheck,
+  ChevronDown,
+  Circle,
+  CircleCheck,
+  CircleDot,
+  CirclePause,
+  CircleStop,
+  ListTodo,
+} from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -16,13 +25,18 @@ const statuses = {
   pending: { label: "待办", icon: Circle },
   in_progress: { label: "进行中", icon: CircleDot },
   completed: { label: "已完成", icon: CircleCheck },
+  finished: { label: "执行结束", icon: CircleCheck },
+  stopped: { label: "已停止", icon: CircleStop },
+  blocked: { label: "受阻", icon: CirclePause },
+  not_continued: { label: "未继续", icon: CirclePause },
 };
 const reviewLabels = { continue: "继续", deferred: "暂缓", closed: "已关闭" };
 
 export function PlannerTodos({ todos, connected }: { todos: PlannerTodo[] | null; connected: boolean }) {
   const [open, setOpen] = useState(true);
-  const completed = todos?.filter((todo) => todo.status === "completed").length ?? 0;
-  const inProgress = todos?.filter((todo) => todo.status === "in_progress").length ?? 0;
+  const completed = todos?.filter((todo) => (todo.display_status ?? todo.status) === "completed").length ?? 0;
+  const inProgress = todos?.filter((todo) => (todo.display_status ?? todo.status) === "in_progress").length ?? 0;
+  const finished = todos?.filter((todo) => todo.display_status === "finished").length ?? 0;
 
   return (
     <Collapsible open={open} onOpenChange={setOpen} asChild>
@@ -34,6 +48,7 @@ export function PlannerTodos({ todos, connected }: { todos: PlannerTodo[] | null
           </CardTitle>
           <CardDescription aria-live="polite">
             {todos === null ? "正在同步待办…" : `已完成 ${completed}/${todos.length} · 进行中 ${inProgress}`}
+            {finished > 0 && ` · 执行结束 ${finished}`}
             {!connected && <span className="block">连接恢复后自动同步</span>}
           </CardDescription>
           <CardAction>
@@ -51,7 +66,8 @@ export function PlannerTodos({ todos, connected }: { todos: PlannerTodo[] | null
               <section className="max-h-64 overflow-y-auto" aria-label="Planner 待办列表" tabIndex={0}>
                 <ul className="flex flex-col gap-3">
                   {todos.map((todo, index) => {
-                    const status = statuses[todo.status];
+                    const displayed = todo.display_status ?? todo.status;
+                    const status = statuses[displayed];
                     const Icon = status.icon;
                     return (
                       <li
@@ -61,7 +77,7 @@ export function PlannerTodos({ todos, connected }: { todos: PlannerTodo[] | null
                         <Icon
                           className={cn(
                             "mt-0.5 size-4 shrink-0",
-                            todo.status === "in_progress" ? "text-primary" : "text-muted-foreground",
+                            displayed === "in_progress" ? "text-primary" : "text-muted-foreground",
                           )}
                           aria-hidden="true"
                         />
@@ -69,17 +85,23 @@ export function PlannerTodos({ todos, connected }: { todos: PlannerTodo[] | null
                           <p
                             className={cn(
                               "whitespace-pre-wrap break-words [overflow-wrap:anywhere]",
-                              todo.status === "completed" && "text-muted-foreground line-through",
+                              displayed === "completed" && "text-muted-foreground line-through",
                             )}
                           >
                             {todo.content}
                           </p>
                           <div className="flex flex-wrap gap-1">
-                            <Badge variant={todo.status === "in_progress" ? "default" : "secondary"}>
+                            <Badge variant={displayed === "in_progress" ? "default" : "secondary"}>
                               {status.label}
                             </Badge>
                             {todo.review && <Badge variant="outline">{reviewLabels[todo.review.state]}</Badge>}
                           </div>
+                          {displayed !== todo.status && (
+                            <p className="text-muted-foreground text-xs">
+                              {todo.linked_intent ? `意图 #${todo.linked_intent.id} · ` : "任务已结束 · "}
+                              计划原状态：{statuses[todo.status].label}
+                            </p>
+                          )}
                           {todo.review && (
                             <details className="text-muted-foreground text-xs">
                               <summary className="cursor-pointer">复核依据与恢复条件</summary>

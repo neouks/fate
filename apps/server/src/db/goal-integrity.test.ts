@@ -9,14 +9,20 @@ import {requireJWT,signJWT} from '../http/auth.js';
 import {goalIntegritySQL} from './goal-integrity-migration.js';
 
 const dsn=process.env.TEST_GOAL_INTEGRITY_DSN;
+const coverageLabels=['资产测试覆盖度100%','资产测试覆盖率100%',' 资产测试覆盖率达到 100％。\n','资产测试覆盖度 达到100%！'];
+const otherLabels=['覆盖度100%并完成其他要求','资产测试覆盖率100%，限昨天','分析覆盖情况','资产测试覆盖度0%','资产测试覆盖率99%','资产测试覆盖率100%并完成文档'];
 test('coverage recognition is deliberately narrow',()=>{
- assert.equal(isCoverageGoal('资产测试覆盖度100%'),true);
- for(const text of ['覆盖度100%并完成其他要求','资产测试覆盖度100%，限昨天','分析覆盖情况','资产测试覆盖度0%'])assert.equal(isCoverageGoal(text),false);
+ for(const text of coverageLabels)assert.equal(isCoverageGoal(text),true,text);
+ for(const text of otherLabels)assert.equal(isCoverageGoal(text),false,text);
 });
 test('direct evidence acceptance, invalidation and retired review endpoint', {skip:!dsn&&'isolated PostgreSQL required'},async t=>{
  assert.match(new URL(dsn!).pathname,/^\/test_[a-z0-9_]+$/);process.env.SERIES_PG_DSN=dsn;
  const db=await openDatabase();const app=Fastify();app.decorate('db',db);app.addHook('preHandler',requireJWT('synthetic-key'));registerTaskRoutes(app);registerCompatRoutes(app);
  t.after(async()=>{await app.close();await db.close()});
+ for(const text of [...coverageLabels,...otherLabels]){
+  const actual=(await db.query('SELECT goal_verification_method($1::jsonb) method',[JSON.stringify({text})])).rows[0]!.method;
+  assert.equal(actual,isCoverageGoal(text)?'coverage':'evidence',text);
+ }
  async function fixture(text='检查本地合成文本'){
   const exp=await db.createExploration('合成样本',text);
   const task=Number((await db.query("INSERT INTO tasks(description,goal,exploration_id) VALUES('fixture',$1,$2) RETURNING id",[text,exp])).rows[0]!.id);
@@ -67,14 +73,27 @@ test('direct evidence acceptance, invalidation and retired review endpoint', {sk
  await db.query("UPDATE tasks SET paused=true WHERE id=$1",[b.task]);
  await db.query("INSERT INTO runtime_task_commands(task_id,command) VALUES($1,'pause')",[b.task]);assert.equal(await state(),'pausing');
  await db.query("UPDATE runtime_task_commands SET status='acknowledged' WHERE task_id=$1",[b.task]);assert.equal(await state(),'paused');
- const c=await fixture('资产测试覆盖度100%');
+ const c=await fixture('资产测试覆盖率100%');
  await assert.rejects(proposeGoalAcceptance(db,c.task,c.goal,c.evidence),/覆盖度未达成/);
+ // Reproduce a legacy approved proof made by the old classifier. Keep its audit
+ // row, but never allow its evidence method to bypass the coverage invariant.
+ const legacyCoverage=(await db.query(`INSERT INTO goal_acceptance(task_id,goal_id,goal_hash,goal_text,evidence_id,evidence_hash,method,status)
+  VALUES($1,$2,goal_text_hash($2),'资产测试覆盖率100%',$3,goal_evidence_hash($3),'evidence','approved') RETURNING id`,[c.task,c.goal,c.evidence])).rows[0]!.id;
+ await c.g.setNodeState(c.goal,'met');
+ assert.equal((await db.query('SELECT goal_acceptance_valid($1) valid',[legacyCoverage])).rows[0]!.valid,false);
+ assert.equal((await c.g.executionCounts()).met,0);
+ await assert.rejects(db.query("UPDATE tasks SET status='done' WHERE id=$1",[c.task]),/尚未核验/);
+ await db.query(goalIntegritySQL);
+ assert.equal((await db.query('SELECT status FROM goal_acceptance WHERE id=$1',[legacyCoverage])).rows[0]!.status,'invalidated');
+ assert.equal((await db.query('SELECT count(*) n FROM engine_task_leases WHERE task_id=$1',[c.task])).rows[0]!.n,'0','migration never starts execution');
  const asset=Number((await db.query("INSERT INTO assets(type,domain) VALUES('subdomain','fixture.invalid') RETURNING id")).rows[0]!.id);
  await db.query('INSERT INTO task_asset_links(task_id,asset_id) VALUES($1,$2)',[c.task,asset]);
  await db.query('INSERT INTO exploration_anchors(node_id,asset_id) VALUES($1,$2)',[c.evidence,asset]);
  await db.query(`UPDATE exploration_nodes SET payload=payload||'{"scope":{"tested":"合成资产观察"},"writeback":{"coverage_eligible":true}}'::jsonb WHERE id=$1`,[c.evidence]);
  await db.query("UPDATE exploration_nodes SET payload=payload||'{\"observation_type\":\"negative\"}'::jsonb WHERE id=$1",[c.evidence]);
  const cov=await proposeGoalAcceptance(db,c.task,c.goal,c.evidence);assert.equal(cov.met,true);
+ assert.equal(cov.verification,'host_verified');
+ assert.notEqual(cov.acceptance_id,String(legacyCoverage));
  assert.equal(await db.tasks().setTaskStatusGuarded(c.task,'done'),true);
  const asset2=Number((await db.query("INSERT INTO assets(type,domain) VALUES('subdomain','second.invalid') RETURNING id")).rows[0]!.id);
  await db.query('INSERT INTO task_asset_links(task_id,asset_id) VALUES($1,$2)',[c.task,asset2]);

@@ -1,13 +1,13 @@
 import type {Database} from './index.js';
 import {resolveGraphNode} from './graph_view.js';
+export {isCoverageGoal} from './goal-criteria.js';
 
-export const isCoverageGoal = (text: string) => /^资产测试覆盖度\s*(?:达到\s*)?100\s*[%％][。.!！]?$/u.test(text.trim());
 const conflict=(message:string)=>Object.assign(new Error(message),{statusCode:409});
 async function lockGoal(db:Database,taskID:number,goalID:number){
  const task=(await db.query('SELECT * FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR UPDATE',[taskID])).rows[0];
  if(!task)throw Object.assign(new Error('任务不存在'),{statusCode:404});
  await db.query('SELECT pg_advisory_xact_lock($1)',[-Number(task.exploration_id)]);
- const goal=(await db.query("SELECT id,payload,goal_text_hash(id) hash FROM exploration_nodes WHERE id=$1 AND exploration_id=$2 AND kind='goal'",[goalID,task.exploration_id])).rows[0];
+ const goal=(await db.query("SELECT id,payload,goal_text_hash(id) hash,goal_verification_method(payload) verification_method FROM exploration_nodes WHERE id=$1 AND exploration_id=$2 AND kind='goal'",[goalID,task.exploration_id])).rows[0];
  if(!goal)throw Object.assign(new Error('目标不存在'),{statusCode:404});
  return {task,goal};
 }
@@ -16,7 +16,7 @@ export async function proposeGoalAcceptance(db:Database,taskID:number,goalID:num
   await assertOwnership?.(tx);
   const {task,goal}=await lockGoal(tx,taskID,goalID);
   const text=String((goal.payload as Record<string,unknown>).text??'');
-  const method=isCoverageGoal(text)?'coverage':'evidence';
+  const method=String(goal.verification_method);
   const {node}=await resolveGraphNode(tx,taskID,Number(task.exploration_id),evidenceID);
   if(!['fact','finding'].includes(node.kind)||node.state!=='confirmed'||node.payload.acceptance_status==='unverified'||['inferred','unknown'].includes(String(node.payload.observation_type))||(method!=='coverage'&&node.payload.observation_type==='negative'))throw conflict('需要已确认的实际证据，不能用推测或负面结论代替目标达成');
   const finding=node.kind==='finding'?(await tx.query('SELECT evidence,status FROM findings WHERE node_id=$1',[evidenceID])).rows[0]:undefined;
@@ -27,7 +27,7 @@ export async function proposeGoalAcceptance(db:Database,taskID:number,goalID:num
   if(coverage&&(!coverage.enabled||coverage.denominator===0||coverage.tested!==coverage.denominator))throw conflict(`覆盖度未达成：${coverage.tested}/${coverage.denominator}，不能确认 100%`);
   const previous=(await tx.query('SELECT * FROM goal_acceptance WHERE task_id=$1 AND goal_id=$2 ORDER BY id DESC LIMIT 1',[taskID,goalID])).rows[0];
   let proof=previous;
-  if(!previous||previous.goal_hash!==goal.hash||Number(previous.evidence_id)!==evidenceID||previous.evidence_hash!==evidenceHash||previous.status!=='approved'||JSON.stringify(previous.coverage)!==JSON.stringify(coverage)){
+  if(!previous||previous.method!==method||previous.goal_hash!==goal.hash||Number(previous.evidence_id)!==evidenceID||previous.evidence_hash!==evidenceHash||previous.status!=='approved'||JSON.stringify(previous.coverage)!==JSON.stringify(coverage)){
    proof=(await tx.query(`INSERT INTO goal_acceptance(task_id,goal_id,goal_hash,goal_text,evidence_id,evidence_hash,method,status,coverage,note,source_call)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
     [taskID,goalID,goal.hash,text,evidenceID,evidenceHash,method,'approved',coverage,note,call??null])).rows[0];

@@ -163,7 +163,8 @@ export class TaskStore {
       const tx = new QueueTx(client);
       return { tx, release: () => client.release() };
     } catch (err) {
-      client.release();
+      try { await client.query('ROLLBACK');client.release(); }
+      catch { client.release(true); }
       throw err;
     }
   }

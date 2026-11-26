@@ -271,17 +271,16 @@ function intentStatus(state: string): SessionStatus {
   }
 }
 
-// Derive worker sessions from running/open intents — there is no backend
-// sessions endpoint, so intents (≈ worker units) are the closest real source.
+// Intent state survives executor loss. Only the fenced worker slot proves live execution.
 function intentToSession(n: TaskNode): Session {
   const label = (n.payload ?? "").trim();
-  const state = intentStatus(n.state);
+  const state = intentStatus(n.state === "running" && n.executor_active === false ? "open" : n.state);
   return {
     id: n.id,
     role: "worker",
     title: label || `Intent ${n.id}`,
     status: state,
-    live: !n.inherited && state === "running",
+    live: !n.inherited && n.executor_active === true,
     last_activity: n.ts,
     intent_id: n.id,
     source_task_id: n.source_task_id,

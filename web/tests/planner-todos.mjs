@@ -32,6 +32,8 @@ try{
    if(path==='/api/llm/profiles')return ok({profiles:[profile]});
    if(path.endsWith('/llm/resolution'))return ok({mainagent:{profile_id:1},planner:{profile_id:1},worker:{profile_id:1}});
    if(path.endsWith('/session-model'))return ok({profile_id:1,resolution:{profile_id:1,name:'测试模型',model:'fixture',source:'global',available:true}});
+   if(path.endsWith('/session-controls'))return ok({thinking_level:'auto',tool_preset:'configured',thinking_options:[{value:'auto',label:'auto',original:null}],compacting:false,can_compact:false,effective:'next_run'});
+   if(path.endsWith('/session-tools'))return ok({role:'planner',status:'not_started',runtime_id:null,started_at:null,finished_at:null,updated_at:null,recorded:false,active:[],deferred:[]});
    if(path==='/api/exploration/main-sessions')return ok({sessions:[{seq:0,created_at:ts}],current:0});
    if(path==='/api/exploration/activity/history')return ok({items:[],snapshot_cursor:0,cursor:0,has_more:false,running:false});
    if(path==='/api/exploration/tokens')return ok({total:{},workers:[],sessions:[]});
@@ -43,13 +45,13 @@ try{
   const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(30000);page.setDefaultNavigationTimeout(120000);
   await page.goto(origin+'/function/tasks/detail?id=501');
   await page.waitForFunction(()=>window.fixtureStreams.some(s=>s.url.includes('activity/stream')&&s.readyState===1));
+  if(width<1280)await page.getByRole('button',{name:'执行过程',exact:true}).click();
   const emit=async items=>page.evaluate(items=>{
    const stream=window.fixtureStreams.findLast(s=>s.url.includes('activity/stream')&&s.readyState===1);
    stream.dispatchEvent(new MessageEvent('planner_todos',{data:JSON.stringify({items})}));
   },items);
   await emit(initial);
-  // The Planner panel is selected on task open; both desktop process list and
-  // the mobile Planner view must show the same committed snapshot.
+  // Desktop process list and mobile process drawer share the committed snapshot.
   const list=page.getByRole('region',{name:'Planner 待办列表'}).first();
   try { await list.getByText(initial[1].content,{exact:true}).waitFor(); } catch(error) { await page.screenshot({path:'/tmp/fate-planner-todos-failure.png'}); console.log(await page.locator('body').innerText(), errors); throw error; }
   assert.equal(await list.getByRole('listitem').count(),3);
@@ -60,6 +62,18 @@ try{
   await emit([{content:'上传接口检查已完成',status:'completed'}]);
   await list.getByText('上传接口检查已完成',{exact:true}).waitFor();
   assert.equal(await list.getByRole('listitem').count(),1,'replacement removes old todos');
+  await emit([
+   {content:'#101 saved running plan',status:'in_progress',display_status:'finished',linked_intent:{id:101,state:'done'}},
+   {content:'#102 stopped plan',status:'in_progress',display_status:'stopped',linked_intent:{id:102,state:'stopped'}},
+   {content:'unstarted follow-up',status:'pending',display_status:'not_continued'},
+  ]);
+  await list.getByText('执行结束',{exact:true}).waitFor();
+  await list.getByText('已停止',{exact:true}).waitFor();
+  await list.getByText('未继续',{exact:true}).waitFor();
+  assert.equal(await list.getByText('进行中',{exact:true}).count(),0,'stale saved statuses are not presented as live execution');
+  await page.getByText('已完成 0/3 · 进行中 0 · 执行结束 1',{exact:true}).first().waitFor();
+  await list.getByText('意图 #102 · 计划原状态：进行中',{exact:true}).waitFor();
+  if(screenshots)await page.screenshot({path:`${screenshots}/planner-todos-final-${width}-${theme}.png`});
   await page.getByRole('button',{name:'收起 Planner 待办'}).first().click();
   await emit([{content:'折叠期间新增待办',status:'pending'}]);
   await page.getByRole('button',{name:'展开 Planner 待办'}).first().click();
@@ -79,6 +93,7 @@ try{
   await list.getByText(initial[0].content,{exact:true}).waitFor();
   await page.goto(origin+'/function/tasks/detail?id=502');
   await page.waitForFunction(()=>window.fixtureStreams.some(s=>s.url.includes('task=502')&&s.readyState===1));
+  if(width<1280)await page.getByRole('button',{name:'执行过程',exact:true}).click();
   assert.equal(await page.getByText(initial[0].content,{exact:true}).count(),0,'task switch clears old snapshot');
   await emit([]);
   await page.getByText('暂无待办',{exact:true}).first().waitFor();

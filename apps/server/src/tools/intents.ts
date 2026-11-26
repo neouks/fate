@@ -316,6 +316,7 @@ export function todoWriteTool(ctx: ToolRunContext) {
               type: "object",
               properties: {
                 content: { type: "string" },
+                intent_id: { type: "integer", minimum: 1, maximum: 999999999999999, description: "可选，关联本任务意图；界面据其实际状态显示执行进度，保留原始计划状态。" },
                 review: {...directionReviewSchema,description:"重要线索的方向复核。关闭前读取引用证据与范围；暂缓填写恢复条件。普通待办可省略。"},
                 status: { type: "string", enum: ["pending", "in_progress", "completed"] },
               },
@@ -328,9 +329,20 @@ export function todoWriteTool(ctx: ToolRunContext) {
       transactional:false,
       async run(args, c) {
         const reviews=args.todos.filter(t=>t.review).map(t=>({content:t.content,review:t.review}));
+        // plannerState synchronizes the native JSONL through another connection.
+        // Do it before taking any domain/ownership locks: its FK checks must not
+        // wait for the very transaction that is awaiting this snapshot.
+        const history=c.role==='planner'&&reviews.some(t=>t.review?.state==='closed')?await c.plannerState?.():undefined;
         await c.db.transaction(async db=>{
           await c.hooks.assertOwnership?.(db);
-          await validateDirectionReviews({...c,db},args.todos);
+          // Same order as graph writers and appendActivity, including reviews.
+          await db.query('SELECT pg_advisory_xact_lock($1)',[-c.expID]);
+          const linkedIDs=[...new Set(args.todos.flatMap(t=>t.intent_id===undefined?[]:[t.intent_id]))];
+          if(linkedIDs.length){
+            const linked=await db.query("SELECT id FROM exploration_nodes WHERE exploration_id=$1 AND kind='intent' AND id=ANY($2::bigint[]) AND exploration_node_readable($1,id)",[c.expID,linkedIDs]);
+            if(linked.rows.length!==linkedIDs.length)throw new Error('Todo 只能关联本任务中可读取的意图');
+          }
+          await validateDirectionReviews({...c,db,plannerState:async()=>history},args.todos);
           await db.query("UPDATE explorations SET planner_todos=$2::jsonb WHERE id=$1",[c.expID,JSON.stringify(args.todos)]);
           if(reviews.length)await db.exploration(c.expID).appendActivity({worker:c.role,kind:'status',summary:'已记录方向复核 '+reviews.length+' 项',detail:JSON.stringify(reviews),metadata:{event_type:'direction_review',semantic_verification:false}});
         });

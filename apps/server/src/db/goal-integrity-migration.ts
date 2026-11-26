@@ -1,4 +1,5 @@
 import {assetContextCTE} from './asset-query.js';
+import {COVERAGE_GOAL_PATTERN} from './goal-criteria.js';
 
 /** The exact coverage projection used by assetCoverage. No model-provided counts. */
 export const goalIntegritySQL = `
@@ -54,6 +55,17 @@ CREATE OR REPLACE FUNCTION goal_evidence_hash(p_id BIGINT) RETURNS TEXT LANGUAGE
  SELECT md5(jsonb_build_array(n.payload,n.state,n.content_version,f.evidence,f.status)::text)
  FROM exploration_nodes n LEFT JOIN findings f ON f.node_id=n.id WHERE n.id=p_id;
 $$;
+-- Derive the required verification from the goal, not the historical proof's
+-- method. Old coverage goals accidentally accepted as evidence must fail closed.
+CREATE OR REPLACE FUNCTION goal_verification_method(p_payload JSONB) RETURNS TEXT LANGUAGE sql IMMUTABLE AS $$
+ SELECT CASE WHEN COALESCE(p_payload->>'text','') ~ '${COVERAGE_GOAL_PATTERN}' THEN 'coverage' ELSE 'evidence' END;
+$$;
+-- Preserve proof contents and review metadata, invalidate only the mismatched
+-- acceptance, and let the existing projection trigger expire cached goal state.
+-- No task is queued or resumed as part of this correction.
+UPDATE goal_acceptance p SET status='invalidated' FROM exploration_nodes g
+ WHERE g.id=p.goal_id AND g.kind='goal' AND p.status='approved'
+ AND p.method<>goal_verification_method(g.payload);
 CREATE OR REPLACE FUNCTION goal_coverage_snapshot(p_task BIGINT) RETURNS JSONB LANGUAGE sql STABLE AS $$
  WITH ${assetContextCTE.replaceAll('$1','p_task')}
  SELECT jsonb_build_object('enabled',COALESCE((SELECT coverage_enabled FROM tasks WHERE id=p_task),false),
@@ -64,6 +76,7 @@ CREATE OR REPLACE FUNCTION goal_coverage_snapshot(p_task BIGINT) RETURNS JSONB L
 $$;
 CREATE OR REPLACE FUNCTION goal_acceptance_valid(p_id BIGINT) RETURNS BOOLEAN LANGUAGE sql STABLE AS $$
  SELECT COALESCE((SELECT p.status='approved' AND p.goal_hash=goal_text_hash(p.goal_id)
+  AND p.method=goal_verification_method(g.payload)
   AND p.evidence_hash=goal_evidence_hash(p.evidence_id)
   AND g.kind='goal' AND g.state='met' AND g.exploration_id=t.exploration_id AND t.deleted_at IS NULL
   AND e.kind IN('fact','finding') AND e.state='confirmed'

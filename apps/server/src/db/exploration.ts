@@ -180,7 +180,10 @@ export class ExplorationStore {
       const tx = new QueueTx(client);
       return { tx, release: () => client.release() };
     } catch (err) {
-      client.release();
+      // BEGIN succeeded even when acquiring the queue lock timed out.
+      // Never lend an aborted transaction to the next pool caller.
+      try { await client.query('ROLLBACK');client.release(); }
+      catch { client.release(true); }
       throw err;
     }
   }
@@ -530,7 +533,7 @@ export class ExplorationStore {
 
   async resetRunningIntents(): Promise<number> {
     return this.queueExec(
-      `UPDATE exploration_nodes SET state='open', completed_at=NULL, blocked_reason=NULL,
+      `UPDATE exploration_nodes SET state='open', owner='', completed_at=NULL, blocked_reason=NULL,
        payload=payload||jsonb_build_object('resume_requested',true,'execution_stop',jsonb_build_object(
          'version',1,'reason','executor_recovered','summary','原执行器不可用，由新租约恢复',
          'recorded_at',now(),'accepted_result',false,
