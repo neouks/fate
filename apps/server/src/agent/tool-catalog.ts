@@ -77,7 +77,7 @@ export function effectiveToolState(row:{key:string;kind?:string;enabled?:boolean
  return unavailable('当前会话缺少任务上下文、宿主支持或所需功能开关');
 }
 export async function catalogTools(db:Database){
- const definitions=builtinDefinitions(db),rows=(await db.query('SELECT * FROM tools ORDER BY key')).rows;
+ const definitions=builtinDefinitions(db),rows=(await db.query('SELECT key,system,description,schema,agents,enabled,kind,exec,deferred,updated_at FROM tools ORDER BY key')).rows;
  const usage=await toolCallStats(db,rows.map(row=>String(row.key)));
  const roles:Awaited<ReturnType<typeof previewRoleTools>>[]=[];for(const {key:role} of await db.platform().listAgents())roles.push(await previewRoleTools(db,role));
  return {roles,tools:rows.filter(row=>!['retired','unsupported'].includes(toolIdentity(String(row.key),String(row.kind)).implementation_status)).map(row=>{

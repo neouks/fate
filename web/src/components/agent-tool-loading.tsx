@@ -58,7 +58,7 @@ export function AgentToolLoadingEditor({ agentKey, tools, captureOn, onToggle, o
   return <FieldGroup>
     <Field>
       <FieldLabel>工具授权与加载方式</FieldLabel>
-      <FieldDescription>勾选绑定工具；默认沿用平台规则，常驻工具持续可调用，按需工具通过 tool_search 加载，闲置两轮后退出声明。加载配置保存后从下次执行或恢复会话生效。</FieldDescription>
+      <FieldDescription>勾选绑定工具。自定义工具的默认模式取自工具自身的按需加载开关。按需工具通过 tool_search 加载，闲置两轮后退出声明。加载配置在下次执行或恢复会话时生效。</FieldDescription>
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" disabled={!dirty || busy} onClick={() => void save()}><SaveIcon data-icon="inline-start" />{busy ? "正在保存…" : "保存加载配置"}</Button>
         <Button size="sm" variant="outline" disabled={!settings || busy || Object.keys(draft).length === 0} onClick={() => setDraft({})}><RotateCcwIcon data-icon="inline-start" />恢复默认</Button>
@@ -79,7 +79,9 @@ export function AgentToolLoadingEditor({ agentKey, tools, captureOn, onToggle, o
         const fixed = tool.key === "tool_search" || tool.implementation_status === "compatibility";
         const unavailable = ["retired", "unsupported"].includes(tool.implementation_status ?? "");
         const selected = Object.hasOwn(draft, tool.key) ? draft[tool.key] : "default";
-        const defaultMode = settings?.default_mode === "resident" || settings?.default_resident.includes(tool.key) ? "resident" : "deferred";
+        const defaultMode: "resident" | "deferred" = tool.system
+          ? settings?.default_mode === "resident" || settings?.default_resident.includes(tool.key) ? "resident" : "deferred"
+          : tool.deferred ? "deferred" : "resident";
         const effective = tool.effective?.[agentKey];
         const mode = selected === "default" ? defaultMode : selected;
         return <Field key={tool.key} orientation="responsive" className="rounded-md border p-2" data-tool-loading={tool.key}>

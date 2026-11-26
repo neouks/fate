@@ -1048,6 +1048,7 @@ export const api = {
   setTaskSessionModel: (id:string, session:string, profile_id:number|null) => patch<{profile_id:number|null;effective:string}>(`/tasks/${id}/session-model`,{session,profile_id}),
   conversationUsage: (id: number, signal?: AbortSignal) => get<import('./session-usage').SessionUsage>(`/conversations/${id}/usage`, {signal}),
   sessionControls: (url: string, signal?: AbortSignal) => get<import('./session-controls').SessionControlSettings>(url, {signal}),
+  sessionTools: (url: string, signal?: AbortSignal) => get<import('./session-controls').SessionTools>(url,{signal}),
   setSessionControls: (url: string, value: import('./session-controls').SessionControlPatch) => patch<import('./session-controls').SessionControlSettings>(url,value),
   compactSession: (url: string) => post<{status:string}>(url,{}),
   conversations: (task?: string) => get<{ conversations: Conversation[] }>(`/conversations${task ? `?${new URLSearchParams({task})}` : ""}`).then((r) => arr(r.conversations)),
@@ -1149,10 +1150,6 @@ export const api = {
       | "kind"
       | "exec"
       | "deferred"
-      | "executable"
-      | "directory"
-      | "usage_help"
-      | "when_to_use"
     >,
   ) => post<{ key: string }>("/tools/custom", t),
   updateCustomTool: (
@@ -1166,14 +1163,10 @@ export const api = {
       | "kind"
       | "exec"
       | "deferred"
-      | "executable"
-      | "directory"
-      | "usage_help"
-      | "when_to_use"
     >,
   ) => put<{ ok: boolean }>(`/tools/custom/${key}`, t),
   deleteCustomTool: (key: string) => del<{ deleted: string }>(`/tools/custom/${key}`),
-  testCustomTool: (body: { kind: string; exec: Record<string, unknown>; params: Record<string, unknown>; key?: string; executable?: string; directory?: string; action?: "check" | "run"; command?: string }, signal?: AbortSignal) =>
+  testCustomTool: (body: { kind: string; exec: Record<string, unknown>; params: Record<string, unknown> }, signal?: AbortSignal) =>
     http<{ output: string; is_error: boolean; duration_ms?: number }>("/tools/custom/test", { method: "POST", body: JSON.stringify(body), signal }),
   detectPython: () => post<{ python_interpreter: string }>("/settings/python/detect", {}),
 

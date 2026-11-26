@@ -3,6 +3,7 @@ import path from 'node:path';
 import {stat,mkdir} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import {taskSession} from './task-session.js';
+import {sessionTools} from './session-tools.js';
 import {conversationReadable} from '../activity-stream.js';
 import {readSessionPreferences,saveSessionPreferences,preferencePatch,thinkingOptions,type PreferenceScope} from '../../db/session-preferences.js';
 import {makeModelResolver,resolveModelProfiles} from '../../pi/modelResolver.js';
@@ -82,7 +83,7 @@ export function registerSessionControls(app:FastifyInstance){
     ?roleContextPolicy(t.role,source.model.contextWindow,await app.db.platform().getSetting(`${t.role}_context_budget_tokens`)):undefined;
    const cwd=t.conversationID?path.dirname(t.file):path.join(app.dataDir,'tasks',String(t.taskID));await mkdir(cwd,{recursive:true});
    job.runner=await createTrackedRunner(app.db,t.taskID??0,t.role,{...source,cwd,agentDir:path.join(app.dataDir,'pi-agent'),
-    systemPrompt:await systemRolePrompt(app.db,t.role),toolAllowlist:[],customTools:[],resumeSessionPath:active.file,canonicalSessionPath:t.file,
+    runtimeKind:'compaction',systemPrompt:await systemRolePrompt(app.db,t.role),toolAllowlist:[],customTools:[],resumeSessionPath:active.file,canonicalSessionPath:t.file,
     contextPolicy,compactionSettings:contextPolicy?.compactionSettings,summaryTargetTokens:contextPolicy?.summaryTargetTokens,
     compactionInstructions:contextPolicy?[t.role==='planner'?PLANNER_COMPACTION_RULES:'',CONTEXT_RETENTION_RULES].filter(Boolean).join('\n'):undefined,
     flushNativeSession:active.flush,onSessionCompacted:async manager=>{
@@ -104,6 +105,7 @@ export function registerSessionControls(app:FastifyInstance){
   const base=task?'/api/tasks/:id/session-controls':'/api/conversations/:id/controls';
   const getTarget=(req:any)=>target(task?Number(req.params.id):undefined,task?undefined:Number(req.params.id),String(req.query?.session??req.body?.session??''));
   app.get(base,async req=>settings(await getTarget(req)));
+  app.get(base+'/tools',async req=>sessionTools(app.db,await getTarget(req)));
   app.patch(base,async req=>{const t=await getTarget(req);await writable(t);const patch=preferencePatch(req.body);await saveSessionPreferences(app.db,t,patch);return settings(t);});
   app.post(base+'/compact',async req=>compact(await getTarget(req)));
   app.post(base+'/compact/stop',async req=>{const t=await getTarget(req);await writable(t);const job=jobs.get(t.key);job?.controller.abort('user');await job?.runner?.abort();return {status:job?'stopping':'idle'};});

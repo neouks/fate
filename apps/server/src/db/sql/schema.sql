@@ -1045,14 +1045,30 @@ CREATE TABLE IF NOT EXISTS tools (
     kind        TEXT    NOT NULL DEFAULT 'builtin',
     exec        JSONB   NOT NULL DEFAULT '{}',
     deferred    BOOLEAN NOT NULL DEFAULT false,
-    directory   TEXT    NOT NULL DEFAULT '',
-    usage_help  TEXT    NOT NULL DEFAULT '',
-    when_to_use TEXT    NOT NULL DEFAULT '',
+    registration_id UUID NOT NULL DEFAULT gen_random_uuid(),
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-ALTER TABLE tools ADD COLUMN IF NOT EXISTS directory   TEXT NOT NULL DEFAULT '';
-ALTER TABLE tools ADD COLUMN IF NOT EXISTS usage_help  TEXT NOT NULL DEFAULT '';
-ALTER TABLE tools ADD COLUMN IF NOT EXISTS when_to_use TEXT NOT NULL DEFAULT '';
+-- 调用场景统一由 description 表达，移除旧的独立字段。
+ALTER TABLE tools DROP COLUMN IF EXISTS when_to_use;
+ALTER TABLE tools ADD COLUMN IF NOT EXISTS registration_id UUID NOT NULL DEFAULT gen_random_uuid();
+
+-- 保留已经迁移为 command 的工具的执行规格，移除无效的 Shell 声明。
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_attribute
+        WHERE attrelid = 'tools'::regclass AND attname = 'executable' AND NOT attisdropped
+    ) THEN
+        UPDATE tools
+        SET exec = exec || jsonb_build_object('executable', executable)
+        WHERE kind = 'command' AND exec @> '{"legacy_shell_args":true}' AND executable <> ''
+          AND NOT (exec ? 'executable');
+    END IF;
+END $$;
+DELETE FROM tools WHERE NOT system AND kind = 'shell';
+ALTER TABLE tools DROP COLUMN IF EXISTS executable;
+ALTER TABLE tools DROP COLUMN IF EXISTS directory;
+ALTER TABLE tools DROP COLUMN IF EXISTS usage_help;
 DROP TRIGGER IF EXISTS trg_tools_upd ON tools;
 CREATE TRIGGER trg_tools_upd BEFORE UPDATE ON tools
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
@@ -1376,8 +1392,6 @@ CREATE INDEX IF NOT EXISTS idx_finding_deletion_feedback_task ON finding_deletio
 
 -- Execution selection is independent of queue ordering and task lifecycle.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS execution_mode TEXT NOT NULL DEFAULT 'managed' CHECK (execution_mode IN ('managed','manual'));
-
-ALTER TABLE tools ADD COLUMN IF NOT EXISTS executable TEXT NOT NULL DEFAULT '';
 
 -- Main-agent dispatch receipts. Final delivery and node settlement share the
 -- same transaction; SSE is only a notification, never the durable source.

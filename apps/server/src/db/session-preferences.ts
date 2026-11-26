@@ -1,5 +1,4 @@
 import type {Database} from './index.js';
-import type {AgentRunnerOptions} from '../pi/runner.js';
 import {profilePolicy,type ProfilePolicyInput} from '../pi/profile-policy.js';
 import {OPENAI_MODELS} from '@earendil-works/pi-ai/providers/openai.models';
 import {ANTHROPIC_MODELS} from '@earendil-works/pi-ai/providers/anthropic.models';
@@ -15,6 +14,7 @@ export function preferencePatch(value:unknown):Partial<SessionPreferences>{
  const v=value as Record<string,unknown>,out:Partial<SessionPreferences>={};
  for(const [key,values] of [['thinking_level',THINKING_LEVELS],['tool_preset',TOOL_PRESETS]] as const){
   if(v[key]===undefined)continue;
+  if(key==='tool_preset'&&v[key]!=='configured')throw Object.assign(new Error('工具由平台角色配置和按需加载管理，不再支持 PI 内置工具预设'),{statusCode:400});
   if(!(values as readonly unknown[]).includes(v[key]))throw Object.assign(new Error(`无效的 ${key}`),{statusCode:400});
   (out as Record<string,unknown>)[key]=v[key];
  }
@@ -25,7 +25,8 @@ export async function readSessionPreferences(db:Database,scope:PreferenceScope):
  const row=scope.conversationID
   ?(await db.query('SELECT thinking_level,tool_preset FROM conversations WHERE id=$1',[scope.conversationID])).rows[0]
   :scope.taskID&&scope.sessionKey?(await db.query('SELECT thinking_level,tool_preset FROM task_session_preferences WHERE task_id=$1 AND session_key=$2',[scope.taskID,scope.sessionKey])).rows[0]:undefined;
- return {...DEFAULT_SESSION_PREFERENCES,...row};
+ // Legacy saved PI presets must not silently remove platform tools after the UI is retired.
+ return {...DEFAULT_SESSION_PREFERENCES,...row,tool_preset:'configured'};
 }
 export async function saveSessionPreferences(db:Database,scope:PreferenceScope,patch:Partial<SessionPreferences>){
  if(scope.conversationID)await db.query('UPDATE conversations SET thinking_level=COALESCE($2,thinking_level),tool_preset=COALESCE($3,tool_preset) WHERE id=$1',[scope.conversationID,patch.thinking_level??null,patch.tool_preset??null]);
@@ -48,12 +49,4 @@ export function thinkingOptions(profile:ProfilePolicyInput){
   const mapped=value==='auto'?'auto':value==='off'?'off':policy.deepseek?policy.effort:policy.level;
   return {value,label:mapped,original:mapped!==value?value:null};
  }).filter(o=>o.value==='auto'||o.value==='off'||o.label!=='off');
-}
-const presetTools={none:[], 'read-only':['read','grep','find','ls'],default:['read','bash','edit','write'],full:['read','bash','edit','write','grep','find','ls']} as const;
-/** Explicit presets narrow the role's existing permissions, never grant tools. */
-export function applySessionTools(options:AgentRunnerOptions,preset:SessionPreferences['tool_preset']):AgentRunnerOptions{
- if(preset==='configured')return options;
- const names=new Set<string>(presetTools[preset]);
- return {...options,toolAllowlist:(options.toolAllowlist??[]).filter(n=>names.has(n)),customTools:options.customTools?.filter(t=>names.has(t.name)),
-  mcpEntries:[],allowedSkills:[],extensionFactories:[],settlementTools:[],wrapup:undefined};
 }

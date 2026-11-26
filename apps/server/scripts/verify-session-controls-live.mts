@@ -18,8 +18,8 @@ try{
  const chat=process.env.FATE_CONTROL_CONVERSATION?{id:Number(process.env.FATE_CONTROL_CONVERSATION)}:await api('/conversations',{agent_key:'auto',title:'Pi 配置真实模型回归',llm_profile_id:profile});evidence.conversationID=chat.id;
  const baseline=(await api(`/conversations/${chat.id}/usage`)).total.calls;
  for(const [index,thinking] of ['off','xhigh'].entries()){
-  const settings=await api(`/conversations/${chat.id}/controls`,{thinking_level:thinking,tool_preset:'none'},'PATCH');
-  assert.equal(settings.thinking_level,thinking);assert.equal(settings.tool_preset,'none');
+  const settings=await api(`/conversations/${chat.id}/controls`,{thinking_level:thinking},'PATCH');
+  assert.equal(settings.thinking_level,thinking);assert.equal(settings.tool_preset,'configured');
   await api(`/conversations/${chat.id}/messages`,{message:'这是界面配置回归测试。不要调用工具或访问任何网站。请只回复 OK。',request_id:randomUUID()});
   let settled=false;
   for(let i=0;i<120;i++){
@@ -29,7 +29,9 @@ try{
     if(runs[0]?.status==='failed')throw new Error(runs[0].error);
     if(runs[0]?.status==='completed'){
      const runtime=(await pool.query('SELECT effective FROM runtime_role_configs WHERE conversation_id=$1 ORDER BY started_at DESC LIMIT 1',[chat.id])).rows[0];
-     assert.deepEqual(runtime.effective.tools,[]);assert.deepEqual(runtime.effective.active_tools,[]);
+     const tools=await api(`/conversations/${chat.id}/controls/tools`);
+     assert.equal(tools.runtime_id,(await pool.query('SELECT id FROM runtime_role_configs WHERE conversation_id=$1 ORDER BY started_at DESC LIMIT 1',[chat.id])).rows[0].id);
+     assert.deepEqual(tools.active,[...new Set(runtime.effective.active_tools)].sort());
      const native=(await pool.query("SELECT usage FROM llm_usage_ledger WHERE conversation_id=$1 AND source='native_response' ORDER BY created_at DESC LIMIT 1",[chat.id])).rows[0].usage;
      if(thinking==='off')assert.equal(native.reasoning??0,0);else assert.ok(native.reasoning>0,'Provider returned real reasoning tokens');
      evidence.stages.push({thinking,usage,nativeUsage:native,tools:runtime.effective.tools});settled=true;break;
@@ -43,7 +45,7 @@ try{
  // Exercise native manual compaction with an explicitly synthetic historical fixture.
  // Only its summary and continuation invoke the provider; zero fake billable usage is inserted.
  const compactChat=await api('/conversations',{agent_key:'auto',title:'Pi 压缩端点回归（合成历史）',llm_profile_id:profile});evidence.compactionConversationID=compactChat.id;
- await api(`/conversations/${compactChat.id}/controls`,{thinking_level:'off',tool_preset:'none'},'PATCH');
+ await api(`/conversations/${compactChat.id}/controls`,{thinking_level:'off'},'PATCH');
  const cwd=path.resolve('data/conversations',String(compactChat.id)),file=path.join(cwd,'session.jsonl');await mkdir(cwd,{recursive:true});
  const entries:any[]=[{type:'session',version:3,id:randomUUID(),timestamp:new Date().toISOString(),cwd}];let parent:string|null=null;
  for(let turn=0;turn<5;turn++){

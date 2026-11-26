@@ -7,7 +7,7 @@ export async function migrateArtex(db:Database){
  await db.transaction(async tx=>{
   await tx.query('SELECT pg_advisory_xact_lock(4200000019)');
   if(await tx.platform().getSetting('pi_artex_alignment_v1')==='done')return;
-  const previous=(await tx.query("SELECT to_jsonb(t) config FROM tools t WHERE kind='shell' OR key IN ('record_plan_decision','write','edit','record_fact','report_finding','insert_assets','http_request','traffic_body')")).rows;
+  const previous=(await tx.query("SELECT to_jsonb(t) - 'registration_id' config FROM tools t WHERE key IN ('record_plan_decision','write','edit','record_fact','report_finding','insert_assets','http_request','traffic_body')")).rows;
   await tx.platform().setSetting('pi_artex_previous_tools',JSON.stringify(previous));
   const planner=(await tx.query("SELECT wrapup_prompt,task_timeout_wrapup_prompt FROM agents WHERE key='planner'")).rows[0];
   if(planner){
@@ -33,13 +33,6 @@ export async function migrateArtex(db:Database){
    [['traffic_body'],['worker','pentest','reporter','retester'],['planner','mainagent']],
   ];
   for(const [keys,before,added] of bindings)await tx.query("UPDATE tools SET agents=agents||$3::jsonb WHERE key=ANY($1::text[]) AND agents=$2::jsonb AND enabled",[keys,JSON.stringify(before),JSON.stringify(added)]);
-  // Callable shell entries retain their behavior as command tools. Plain shell
-  // declarations remain declarations; the complete previous catalog is above.
-  for(const tool of await tx.platform().listTools())if(tool.kind==='shell'&&(Object.keys(tool.exec).length||Object.keys((tool.schema.properties??{}) as object).length)){
-   const kind=tool.exec.url?'http':tool.exec.code?'script':'command';
-   const exec=Object.keys(tool.exec).length?tool.exec:{legacy_shell_args:true,command:`'${tool.executable.replaceAll("'","'\\''")}' {args}`};
-   await tx.query('UPDATE tools SET kind=$2,exec=$3::jsonb WHERE key=$1',[tool.key,kind,JSON.stringify(exec)]);
-  }
   await tx.query("DELETE FROM tools WHERE key='record_plan_decision' AND kind='builtin' AND system");
   // Old staged proposals remain readable but require explicit revalidation.
   await tx.query(`UPDATE exploration_nodes SET payload=payload||'{"needs_replanning":true,"dispatch_requested":false}'::jsonb

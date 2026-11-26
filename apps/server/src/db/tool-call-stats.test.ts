@@ -17,7 +17,7 @@ test('tool statistics count retained native and legacy calls once across tasks a
  const db=await openDatabase();t.after(()=>db.close());
  const exp=await db.createExploration('fixture','fixture');
  const conversation=Number((await db.query("INSERT INTO conversations(agent_key) VALUES('mainagent') RETURNING id")).rows[0]!.id);
- await db.query("INSERT INTO tools(key,kind,system,enabled,agents) VALUES('fixture_command','command',false,true,'[]'),('fixture_shell','shell',false,true,'[]')");
+ await db.query("INSERT INTO tools(key,kind,system,enabled,agents) VALUES('fixture_command','command',false,true,'[]')");
  const add=async(scope:string,tool:string,kind:string,id:string,metadata:object={},failed=false,worker='worker')=>{
   const table=scope==='task'?'activity':'conversation_activities',field=scope==='task'?'exploration_id':'conversation_id';
   return Number((await db.query(`INSERT INTO ${table}(${field},tool,kind,tool_use_id,metadata,is_error,worker) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`,[scope==='task'?exp:conversation,tool,kind,id,JSON.stringify(metadata),failed,worker])).rows[0]!.id);
@@ -63,7 +63,7 @@ test('tool statistics count retained native and legacy calls once across tasks a
  const response=await app.inject({method:'GET',url:'/api/tools'});assert.equal(response.statusCode,200,response.body);
  const rows=response.json().tools;
  for(const key of ['read','fixture_command'])assert.equal(rows.find((r:any)=>r.key===key).calls,3);
- assert.equal(rows.find((r:any)=>r.key==='fixture_shell').calls,0);
+ assert.equal(rows.some((r:any)=>r.key==='fixture_shell'),false);
  assert.equal(rows.find((r:any)=>r.key==='read').failed,1);
  assert.equal(rows.find((r:any)=>r.key==='read').usage_historical_complete,false);
 });

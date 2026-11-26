@@ -2,6 +2,7 @@ import {waitForHumanInput,interruptHumanInputs,reconcileHumanInputs} from '../db
 import {acquireRuntimeResources,resourceScope,type RuntimeResourceLease} from './runtime-resources.js';
 import {prepareToolLoading} from '../agent/tool-loading.js';
 import {assertToolBinding} from '../agent/tool-registry.js';
+import {customToolRegistration} from '../tools/custom.js';
 import {skillReadAccess} from '../agent/resources.js';
 import {platformPolicy,validatePlatformRunner} from '../pi/platform-policy.js';
 import {resolveRolePrompt,hostProtocol} from '../agent/prompts.js';
@@ -13,13 +14,12 @@ import {resolveModelProfiles} from '../pi/modelResolver.js';
 import {registerNativeActivityRun} from './native-activity-recovery.js';
 import { trackWorkspaceFileWrites } from '../pi/workspace-file-changes.js';
 import { lockTaskWorkspace } from '../db/task-workspace-lock.js';
-import {readSessionPreferences,applySessionTools} from '../db/session-preferences.js';
 
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export async function configuredRole(db:Database,taskID:number,role:string,conversationID?:number,sessionKey?:string){
  const agent=await db.platform().getAgentByKey(role);
  const prompt=await resolveRolePrompt(db,role);
- const tools=(await db.query('SELECT key,enabled,description,exec FROM tools WHERE agents ? $1 ORDER BY key',[role])).rows;
+ const tools=(await db.query('SELECT key,enabled,description,exec,deferred FROM tools WHERE agents ? $1 ORDER BY key',[role])).rows;
  const resources=(await db.query(`SELECT v.resource_kind,v.resource_id,v.mcp_tool_name,v.enabled,m.enabled AS server_enabled,m.transport,m.url,m.command,m.args,m.env,m.insecure
   FROM agent_visibility v JOIN agents a ON a.id=v.agent_id LEFT JOIN mcp_servers m ON m.id=v.resource_id
   WHERE a.key=$1 ORDER BY v.resource_id,v.mcp_tool_name`,[role])).rows;
@@ -46,8 +46,6 @@ export async function createTrackedRunner(db:Database,taskID:number,role:string,
 async function createAdmittedRunner(db:Database,taskID:number,role:string,options:AgentRunnerOptions&{resourceLease:RuntimeResourceLease},conversationID:number|undefined,ownsResource:boolean){
  await options.resourceLease.beginInitialization(options.signal);
  options.signal?.throwIfAborted();
- const preferences=await readSessionPreferences(db,{taskID,conversationID,sessionKey:options.intentID?`intent:${options.intentID}`:options.mainSegment!==undefined?`main:${options.mainSegment}`:['planner','goals'].includes(role)?'plan':undefined});
- options={...options,...applySessionTools(options,preferences.tool_preset)};
  const configured=await configuredRole(db,taskID,role,conversationID,options.intentID?`intent:${options.intentID}`:options.mainSegment!==undefined?`main:${options.mainSegment}`:undefined),id=randomUUID();
  if(options.nativeActivity&&!options.inMemory)options={...options,nativeActivityRuntime:id};
  if(options.mcpEntries?.length){
@@ -66,11 +64,12 @@ async function createAdmittedRunner(db:Database,taskID:number,role:string,option
   }) };
  }
  options={...options,...await prepareToolLoading(db,role,options,configured.platform_policy.builtinLoading==='direct',configured.platform_policy.fallback)};
+ const registrations = new Map(options.customTools?.map(tool => [tool.name, customToolRegistration(tool)]));
  options.modelPolicy?.setRuntimeID?.(id);
  options.modelPolicy?.setScope?.({intentID:options.intentID,mainSegment:options.mainSegment,turnID:options.turnID});
  const controller=new AbortController();
  const signal=options.signal?AbortSignal.any([options.signal,controller.signal]):controller.signal;
- const effective={resource_reservation:{id:options.resourceLease.id,bytes:options.resourceLease.bytes,lane:options.resourceLease.lane},usage_scope:{intentID:options.intentID,mainSegment:options.mainSegment,turnID:options.turnID},goals_phase:options.goalsPhase,tool_loading:options.toolLoading,context_layout:options.contextLayout??'legacy',collaboration_policy:'blackboard-v1',platform_policy:configured.platform_policy,max_turns:options.maxTurns??null,max_duration_ms:options.maxDurationMs??null,wrapup_max_turns:options.maxWrapupTurns??null,
+ const effective={run_kind:options.runtimeKind??'agent',resource_reservation:{id:options.resourceLease.id,bytes:options.resourceLease.bytes,lane:options.resourceLease.lane},usage_scope:{intentID:options.intentID,mainSegment:options.mainSegment,turnID:options.turnID},goals_phase:options.goalsPhase,tool_loading:options.toolLoading,context_layout:options.contextLayout??'legacy',collaboration_policy:'blackboard-v1',platform_policy:configured.platform_policy,max_turns:options.maxTurns??null,max_duration_ms:options.maxDurationMs??null,wrapup_max_turns:options.maxWrapupTurns??null,
   model:configured.model,model_route:{provider:options.model.provider,id:options.model.id},streaming:options.streaming!==false,
   prompt_hash:digest(options.systemPrompt??''),tools:options.toolAllowlist??[],skills:options.allowedSkills??[],mcp:(options.mcpEntries??[]).map(e=>e.name)};
  const guard=options.guard;
@@ -92,7 +91,7 @@ async function createAdmittedRunner(db:Database,taskID:number,role:string,option
    const updated=await db.query(`UPDATE runtime_role_configs SET effective=effective||jsonb_build_object(
     'last_request_size',$2::jsonb,'first_request_size',COALESCE(effective->'first_request_size',$2::jsonb),
     'request_count',COALESCE((effective->>'request_count')::int,0)+1,
-    'last_request_purpose',$3::text,'active_tools',$4::jsonb,'prompt_diagnostics',$5::jsonb,
+    'last_request_purpose',$3::text,'active_tools',$4::jsonb,'tools_observed_at',clock_timestamp(),'prompt_diagnostics',$5::jsonb,
     'compaction_request_count',COALESCE((effective->>'compaction_request_count')::int,0)+CASE WHEN $3='compaction' THEN 1 ELSE 0 END) WHERE id=$1 AND finished_at IS NULL AND expires_at>clock_timestamp() RETURNING id`,[id,JSON.stringify(size),purpose??'conversation',JSON.stringify(runner.activeToolNames),JSON.stringify(runner.promptDiagnostics)]);
    if(!updated.rowCount){controller.abort('执行器已过期');throw new Error('执行器已过期，禁止发起模型请求');}
   },
@@ -101,7 +100,7 @@ async function createAdmittedRunner(db:Database,taskID:number,role:string,option
    const agent=(await db.query<{enabled:boolean;id:string;interactive_shell:boolean}>('SELECT enabled,id,interactive_shell FROM agents WHERE key=$1',[role])).rows[0];
    if(g.toolName.startsWith('shell_')&&agent?.interactive_shell!==true)return {block:true,reason:'交互终端已禁用'};
    if(agent?.enabled===false)return {block:true,reason:'角色已禁用'};
-   try{await assertToolBinding(db,role,g.toolName);}catch{return {block:true,reason:'工具或规范入口已禁用或解除角色绑定'};}
+   try{await assertToolBinding(db,role,g.toolName,registrations.get(g.toolName));}catch(error){return {block:true,reason:String(error)};}
    const tool=(await db.query('SELECT enabled,agents FROM tools WHERE key=$1',[g.toolName])).rows[0];
    if(tool&&(tool.enabled===false||!Array.isArray(tool.agents)||!tool.agents.includes(role)))return {block:true,reason:'工具已禁用或解除角色绑定'};
    const skillAccess=g.toolName==='read'&&typeof g.args.path==='string'
@@ -112,7 +111,7 @@ async function createAdmittedRunner(db:Database,taskID:number,role:string,option
   discoveryGuard:async name=>{
    if(name.startsWith('shell_')&&!(await db.query('SELECT 1 FROM agents WHERE key=$1 AND enabled AND interactive_shell',[role])).rowCount)
     throw new Error('交互终端已禁用');
-   await assertToolBinding(db,role,name);
+   await assertToolBinding(db,role,name,registrations.get(name));
    await options.discoveryGuard?.(name);
   },
   mcpGuard:async(server,method,tool)=>{
@@ -129,7 +128,7 @@ async function createAdmittedRunner(db:Database,taskID:number,role:string,option
    if(!allowed.rowCount)throw new Error('MCP 服务或工具已禁用或解除角色绑定');
    await options.mcpGuard?.(server,method,tool);
   }});
- Object.assign(effective,{context_policy:options.contextPolicy,active_tools:runner.activeToolNames,prompt_diagnostics:runner.promptDiagnostics,prompt_source:configured.prompt_source,prompt_version:configured.prompt_version});
+ Object.assign(effective,{run_kind:options.runtimeKind??'agent',tools_observed_at:new Date().toISOString(),context_policy:options.contextPolicy,active_tools:runner.activeToolNames,prompt_diagnostics:runner.promptDiagnostics,prompt_source:configured.prompt_source,prompt_version:configured.prompt_version});
   await db.query('UPDATE runtime_role_configs SET effective=$2::jsonb WHERE id=$1',[id,JSON.stringify(effective)]);
   if(options.nativeActivityRuntime)await registerNativeActivityRun(db,id,runner,options.nativeActivity!,options.flushNativeSession);
  }

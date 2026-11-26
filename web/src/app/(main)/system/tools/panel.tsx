@@ -19,10 +19,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { api } from "@/lib/api";
-import type { Agent, Tool, RoleToolPreview } from "@/lib/types";
+import type { Agent, CustomToolKind, Tool, RoleToolPreview } from "@/lib/types";
 
-const historic = (t: Tool) => t.implementation_status === "retired" || t.implementation_status === "unsupported";
-const stateLabel = { active: "当前实现", compatibility: "兼容入口", retired: "已退役", unsupported: "无当前实现" };
 // Show both platform and pi tools; MCP resources remain in MCP settings.
 // Older catalogs may omit source.
 const NON_PLATFORM_LEGACY_KEYS = new Set([
@@ -52,8 +50,7 @@ function ToolEditor({
   onClose: () => void;
 }) {
   // traffic tools can't be bound/enabled until the global 流量捕获 switch is on.
-  const readOnly = historic(tool);
-  const trafficGated = readOnly || TRAFFIC_TOOL_KEYS.has(tool.key) && !captureOn;
+  const trafficGated = TRAFFIC_TOOL_KEYS.has(tool.key) && !captureOn;
   const initialDescription = tool.description_source === "builtin" ? "" : tool.description;
   const [description, setDescription] = React.useState(initialDescription);
   const previews = roles.filter((r) => r.schemas?.[tool.key]);
@@ -100,8 +97,7 @@ function ToolEditor({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4">
-        {readOnly && <p className="text-muted-foreground text-sm">历史配置仅供查看，此工具不能启用或执行。</p>}
-        {trafficGated && !readOnly && (
+        {trafficGated && (
           <div className="border-amber-500/40 bg-amber-500/10 text-muted-foreground rounded-md border px-3 py-2 text-xs">
             该工具依赖<b>流量捕获</b>。请先在「系统配置」开启流量捕获，才能绑定给 Agent 并启用。
           </div>
@@ -127,7 +123,7 @@ function ToolEditor({
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <Switch disabled={readOnly} checked={enabled} onCheckedChange={setEnabled} id={`en-${tool.key}`} />
+            <Switch checked={enabled} onCheckedChange={setEnabled} id={`en-${tool.key}`} />
             <Label htmlFor={`en-${tool.key}`} className="text-sm">
               启用
             </Label>
@@ -142,7 +138,6 @@ function ToolEditor({
             className="font-mono text-xs"
             rows={6}
             value={description}
-            readOnly={readOnly}
             onChange={(e) => setDescription(e.target.value)}
           />
         </Field>
@@ -175,10 +170,10 @@ function ToolEditor({
 
       <Separator className="mt-4" />
       <div className="flex flex-wrap gap-2 p-4">
-        <Button size="sm" onClick={save} disabled={saving || readOnly}>
+        <Button size="sm" onClick={save} disabled={saving}>
           <SaveIcon /> 保存
         </Button>
-        <Button size="sm" variant="outline" disabled={saving || readOnly} onClick={reset}>
+        <Button size="sm" variant="outline" disabled={saving} onClick={reset}>
           <RotateCcwIcon /> 恢复默认说明
         </Button>
       </div>
@@ -205,11 +200,10 @@ function ToolGridCard({ tool, onClick }: { tool: Tool; onClick: () => void }) {
             自定义·{tool.kind}
           </Badge>
         )}
-        {tool.implementation_status && <Badge variant="outline">{stateLabel[tool.implementation_status]}</Badge>}
         {tool.canonical_name && tool.canonical_name !== tool.key && <span className="text-xs text-muted-foreground">→ {tool.canonical_name}</span>}
         {tool.deferred && (
           <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
-            deferred
+            默认按需
           </Badge>
         )}
         {!tool.enabled && (
@@ -285,11 +279,9 @@ export default function ToolsPage() {
     },
     [query],
   );
-  const currentPlatformTools = platformTools.filter((t) => !historic(t) && t.implementation_status !== "compatibility");
-  const historicPlatformTools = platformTools.filter((t) => historic(t) || t.implementation_status === "compatibility");
+  const currentPlatformTools = platformTools.filter((t) => t.implementation_status === "active" || !t.implementation_status);
   const systemTools = currentPlatformTools.filter(matchTool);
   const customTools = tools.filter((t) => !t.system && matchTool(t));
-  const historyTools = historicPlatformTools.filter(matchTool);
   const allSystemCount = currentPlatformTools.length;
   const allCustomCount = tools.filter((t) => !t.system).length;
   // clicking a built-in tool opens the binding drawer; a custom tool opens its full editor.
@@ -333,7 +325,6 @@ export default function ToolsPage() {
       <Tabs defaultValue="system">
         <TabsList>
           <TabsTrigger value="system">现行工具</TabsTrigger>
-          <TabsTrigger value="history">历史与兼容</TabsTrigger>
           <TabsTrigger value="custom">自定义工具</TabsTrigger>
         </TabsList>
 
@@ -363,25 +354,6 @@ export default function ToolsPage() {
           </Card>
         </TabsContent>
 
-        <TabsContent value="history">
-          <Card>
-            <CardHeader>
-              <CardTitle>平台历史与兼容工具</CardTitle>
-              <CardDescription>
-                {query.trim() ? `${historyTools.length} / ${historicPlatformTools.length} 个匹配。` : `共 ${historicPlatformTools.length} 个。`}
-                兼容入口保留旧绑定和子能力开关；已退役及无实现条目不可运行，原配置仍可查阅。
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {historyTools.map((t) => <ToolGridCard key={t.key} tool={t} onClick={() => openTool(t)} />)}
-              {historyTools.length === 0 && (
-                <p className="text-muted-foreground text-sm">
-                  {query.trim() ? "没有匹配的平台历史工具" : "暂无平台历史与兼容工具"}
-                </p>
-              )}
-            </CardContent>
-          </Card>
-        </TabsContent>
         <TabsContent value="custom">
           <Card>
             <CardHeader>
@@ -390,8 +362,8 @@ export default function ToolsPage() {
                   <CardTitle>自定义工具</CardTitle>
                   <CardDescription>
                     {query.trim()
-                      ? `shell/command/script/http，${customTools.length} / ${allCustomCount} 个匹配，点击卡片编辑`
-                      : `shell(bash 声明) / command(命令) / script(Python) / http(API)，共 ${allCustomCount} 个，点击卡片编辑`}
+                      ? `${customTools.length} / ${allCustomCount} 个匹配，点击卡片编辑`
+                      : `command（命令） / script（Python） / http（API），共 ${allCustomCount} 个，点击卡片编辑`}
                   </CardDescription>
                 </div>
                 <Button size="sm" onClick={() => setCustomEdit("new")}>
@@ -440,7 +412,6 @@ export default function ToolsPage() {
 
       <CustomToolDialog
         edit={customEdit}
-        tools={tools}
         agents={agents}
         onClose={() => setCustomEdit(null)}
         onSaved={() => {
@@ -467,13 +438,11 @@ type ExecState = {
 };
 
 function CustomToolDialog({
-  tools,
   edit,
   agents,
   onClose,
   onSaved,
 }: {
-  tools: Tool[];
   edit: Tool | "new" | null;
   agents: Agent[];
   onClose: () => void;
@@ -483,9 +452,7 @@ function CustomToolDialog({
   const tool = edit && edit !== "new" ? edit : null;
   const [key, setKey] = React.useState("");
   const [description, setDescription] = React.useState("");
-  const [kind, setKind] = React.useState<"shell" | "command" | "script" | "http">("shell");
-  const [executable, setExecutable] = React.useState("");
-  const [testCommand, setTestCommand] = React.useState("");
+  const [kind, setKind] = React.useState<CustomToolKind>("command");
   const testAbort = React.useRef<AbortController | null>(null);
   React.useEffect(
     () => () => {
@@ -493,9 +460,6 @@ function CustomToolDialog({
     },
     [],
   );
-  const [directory, setDirectory] = React.useState("");
-  const [usageHelp, setUsageHelp] = React.useState("");
-  const [whenToUse, setWhenToUse] = React.useState("");
   const [ex, setEx] = React.useState<ExecState>({
     command: "",
     code: "",
@@ -527,16 +491,11 @@ function CustomToolDialog({
     if (!edit) return;
     setParamsText("");
     setTestResult(null);
-    setTestCommand("");
     setTesting(false);
     if (edit === "new") {
       setKey("");
       setDescription("");
-      setKind("shell");
-      setExecutable("");
-      setDirectory("");
-      setUsageHelp("");
-      setWhenToUse("");
+      setKind("command");
       setEx({
         command: "",
         code: "",
@@ -558,11 +517,7 @@ function CustomToolDialog({
     const e = (t.exec ?? {}) as Record<string, unknown>;
     setKey(t.key);
     setDescription(t.description);
-    setKind((t.kind as "shell" | "command" | "script" | "http") ?? "shell");
-    setExecutable(t.executable ?? "");
-    setDirectory(t.directory ?? "");
-    setUsageHelp(t.usage_help ?? "");
-    setWhenToUse(t.when_to_use ?? "");
+    setKind(t.kind === "script" || t.kind === "http" ? t.kind : "command");
     setEx({
       command: String(e.command ?? ""),
       code: String(e.code ?? ""),
@@ -580,26 +535,19 @@ function CustomToolDialog({
     setEnabled(t.enabled);
   }, [edit]);
 
-  const commandName = executable.trim() || key;
-  const conflicts = tools.filter(
-    (other) =>
-      other.key !== key &&
-      other.kind === "shell" &&
-      other.enabled &&
-      enabled &&
-      other.agents.some((agent) => bound.includes(agent)) &&
-      ((other.executable?.trim() || other.key) === commandName ||
-        (!(other.executable?.trim() || other.key).includes("/") &&
-          (other.executable?.trim() || other.key) === commandName.split("/").pop()) ||
-        (!commandName.includes("/") && (other.executable?.trim() || other.key).split("/").pop() === commandName)),
-  );
   const toggleAgent = (k: string) => setBound((b) => (b.includes(k) ? b.filter((x) => x !== k) : [...b, k]));
 
   function buildExec(): Record<string, unknown> {
-    if (kind === "shell") return {};
     const t = ex.timeout_ms ? Number(ex.timeout_ms) : undefined;
-    if (kind === "command") return { command: ex.command, timeout_ms: t };
-    if (kind === "script") return { code: ex.code, timeout_ms: t };
+    const previous = tool?.kind === kind ? { ...tool.exec } : {};
+    if (kind === "command") {
+      if (previous.legacy_shell_args === true && ex.command !== String(previous.command ?? "")) {
+        delete previous.legacy_shell_args;
+        delete previous.executable;
+      }
+      return { ...previous, command: ex.command, timeout_ms: t };
+    }
+    if (kind === "script") return { ...previous, code: ex.code, timeout_ms: t };
     let headers: Record<string, string> = {};
     if (ex.headers.trim()) {
       try {
@@ -609,6 +557,7 @@ function CustomToolDialog({
       }
     }
     return {
+      ...previous,
       method: ex.method,
       url: ex.url,
       headers,
@@ -649,19 +598,14 @@ function CustomToolDialog({
       }
     }
     setSaving(true);
-    const isShell = kind === "shell";
     const payload = {
       description,
-      schema: isShell ? {} : schema,
+      schema,
       agents: bound,
       enabled,
       kind,
       exec: buildExec(),
-      deferred: isShell ? false : deferred,
-      executable: isShell ? executable.trim() : "",
-      directory: isShell ? directory.trim() : "",
-      usage_help: isShell ? usageHelp.trim() : "",
-      when_to_use: isShell ? whenToUse.trim() : "",
+      deferred,
     };
     try {
       if (isNew) await api.createCustomTool({ key: key.trim(), ...payload });
@@ -686,7 +630,7 @@ function CustomToolDialog({
   }
   // runTest dry-runs the CURRENT form (unsaved) with the sample params, so a
   // template/script/request can be debugged before saving.
-  async function runTest(action: "check" | "run" = "run") {
+  async function runTest() {
     if (testing) return;
     const controller = new AbortController();
     testAbort.current = controller;
@@ -711,7 +655,7 @@ function CustomToolDialog({
     setTestResult(null);
     try {
       const r = await api.testCustomTool(
-        { kind, exec: buildExec(), params, key, executable, directory, action, command: testCommand },
+        { kind, exec: buildExec(), params },
         controller.signal,
       );
       if (testAbort.current === controller && !controller.signal.aborted) setTestResult(r);
@@ -732,7 +676,7 @@ function CustomToolDialog({
         <SheetHeader className="px-4">
           <SheetTitle>{isNew ? "新建自定义工具" : `编辑 ${tool?.key}`}</SheetTitle>
           <SheetDescription>
-            shell 用于声明 Bash 环境中的工具及调用提示；command/script/http 需填写执行规格。
+            填写执行规格并绑定可使用此工具的 Agent。
           </SheetDescription>
         </SheetHeader>
 
@@ -754,79 +698,19 @@ function CustomToolDialog({
 
           <div className="grid gap-1.5">
             <Label className="text-xs">类型</Label>
-            <Select value={kind} onValueChange={(v) => setKind(v as "shell" | "command" | "script" | "http")}>
+            <Select value={kind} onValueChange={(v) => setKind(v as CustomToolKind)}>
               <SelectTrigger className="w-56">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
                 <SelectGroup>
-                  <SelectItem value="shell">shell（bash 环境声明）</SelectItem>
                   <SelectItem value="command">command（shell 命令模板）</SelectItem>
                   <SelectItem value="script">script（Python 脚本）</SelectItem>
                   <SelectItem value="http">http（API 请求）</SelectItem>
                 </SelectGroup>
               </SelectContent>
             </Select>
-            {kind === "shell" && (
-              <p className="text-muted-foreground text-xs">
-                名称、描述、目录、用法帮助和调用时机会追加到绑定 Agent 的 Bash 工具描述中。
-              </p>
-            )}
           </div>
-
-          {kind === "shell" && (
-            <FieldGroup className="gap-4">
-              <Field>
-                <FieldLabel htmlFor="custom-tool-executable">可执行命令</FieldLabel>
-                <Input
-                  id="custom-tool-executable"
-                  value={executable}
-                  onChange={(e) => setExecutable(e.target.value)}
-                  placeholder={key || "如 nmap 或 /opt/nmap/bin/nmap"}
-                />
-                <FieldDescription>
-                  留空使用 Key；命令名或绝对路径，不含参数。用于检测与 Bash 调用统计。
-                </FieldDescription>
-                {conflicts.length > 0 && (
-                  <p role="alert" className="text-destructive text-xs">
-                    命令归属与 {conflicts.map((tool) => tool.key).join("、")} 存在歧义，匹配多个配置时不计数。
-                  </p>
-                )}
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="custom-tool-directory">工具所在目录</FieldLabel>
-                <Input
-                  id="custom-tool-directory"
-                  className="font-mono"
-                  placeholder="如 /opt/nmap/bin"
-                  value={directory}
-                  onChange={(e) => setDirectory(e.target.value)}
-                />
-                <FieldDescription>检测时优先查找此目录；不会改变 Bash 或其他工具的工作目录。</FieldDescription>
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="custom-tool-usage-help">工具用法帮助</FieldLabel>
-                <Textarea
-                  id="custom-tool-usage-help"
-                  className="font-mono text-xs"
-                  rows={4}
-                  placeholder="如 nmap [options] target"
-                  value={usageHelp}
-                  onChange={(e) => setUsageHelp(e.target.value)}
-                />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="custom-tool-when-to-use">何时调用</FieldLabel>
-                <Textarea
-                  id="custom-tool-when-to-use"
-                  rows={3}
-                  placeholder="如需要探测端口和服务时"
-                  value={whenToUse}
-                  onChange={(e) => setWhenToUse(e.target.value)}
-                />
-              </Field>
-            </FieldGroup>
-          )}
 
           {kind === "command" && (
             <div className="grid gap-1.5">
@@ -913,35 +797,31 @@ function CustomToolDialog({
             </div>
           )}
 
-          {kind !== "shell" && (
-            <div className="flex items-center gap-3">
-              <div className="grid gap-1.5">
-                <Label className="text-xs">超时(ms，空=默认)</Label>
-                <Input
-                  type="number"
-                  className="w-32"
-                  value={ex.timeout_ms}
-                  onChange={(e) => setEx({ ...ex, timeout_ms: e.target.value })}
-                />
-              </div>
-            </div>
-          )}
-
-          {kind !== "shell" && (
+          <div className="flex items-center gap-3">
             <div className="grid gap-1.5">
-              <Label className="text-xs">
-                参数 JSON Schema
-                {kind === "http" ? "（http 工具必填，需含 properties）" : "（留空 = 自动给 {args} 薄壳）"}
-              </Label>
-              <Textarea
-                className="font-mono text-xs"
-                rows={4}
-                value={schemaText}
-                placeholder={'{"type":"object","properties":{"target":{"type":"string"}},"required":["target"]}'}
-                onChange={(e) => setSchemaText(e.target.value)}
+              <Label className="text-xs">超时(ms，空=默认)</Label>
+              <Input
+                type="number"
+                className="w-32"
+                value={ex.timeout_ms}
+                onChange={(e) => setEx({ ...ex, timeout_ms: e.target.value })}
               />
             </div>
-          )}
+          </div>
+
+          <div className="grid gap-1.5">
+            <Label className="text-xs">
+              参数 JSON Schema
+              {kind === "http" ? "（http 工具必填，需含 properties）" : "（留空 = 自动给 {args} 薄壳）"}
+            </Label>
+            <Textarea
+              className="font-mono text-xs"
+              rows={4}
+              value={schemaText}
+              placeholder={'{"type":"object","properties":{"target":{"type":"string"}},"required":["target"]}'}
+              onChange={(e) => setSchemaText(e.target.value)}
+            />
+          </div>
 
           <div className="grid gap-1.5">
             <Label className="text-muted-foreground text-xs">绑定 Agent</Label>
@@ -964,55 +844,33 @@ function CustomToolDialog({
             <label htmlFor="custom-tool-enabled" className="flex items-center gap-2 text-sm">
               <Switch id="custom-tool-enabled" checked={enabled} onCheckedChange={setEnabled} /> 启用
             </label>
-            {kind !== "shell" && (
-              <label htmlFor="custom-tool-deferred" className="flex items-center gap-2 text-sm">
-                <Switch id="custom-tool-deferred" checked={deferred} onCheckedChange={setDeferred} />{" "}
-                deferred（大量不常用工具才开）
-              </label>
-            )}
+            <label htmlFor="custom-tool-deferred" className="flex items-center gap-2 text-sm">
+              <Switch id="custom-tool-deferred" checked={deferred} onCheckedChange={setDeferred} /> 按需加载
+            </label>
           </div>
+
+          <FieldDescription>开启后通过 tool_search 加载，关闭时默认常驻。Agent 的单独设置优先。未启用 tool_search 的 Agent 改用常驻。下次启动或恢复会话时生效。</FieldDescription>
 
           <FieldGroup className="gap-3 rounded-md border p-3">
             <Field>
               <FieldLabel htmlFor="custom-tool-test-input">
-                {kind === "shell" ? "检测与测试" : "测试运行"}（当前表单，不会保存）
+                测试运行（当前表单，不会保存）
               </FieldLabel>
-              {kind === "shell" ? (
-                <>
-                  <Textarea
-                    id="custom-tool-test-input"
-                    className="font-mono"
-                    rows={2}
-                    value={testCommand}
-                    placeholder="填写完整测试命令，例如 nmap --version"
-                    onChange={(e) => setTestCommand(e.target.value)}
-                  />
-                  <FieldDescription>
-                    显式点击才执行；30 秒超时。检测与测试不计入调用次数。目录提示不会改变工作目录。
-                  </FieldDescription>
-                </>
-              ) : (
-                <Textarea
-                  id="custom-tool-test-input"
-                  className="font-mono"
-                  rows={2}
-                  value={paramsText}
-                  placeholder='示例参数 JSON，如 {"target":"example.com"}'
-                  onChange={(e) => setParamsText(e.target.value)}
-                />
-              )}
+              <Textarea
+                id="custom-tool-test-input"
+                className="font-mono"
+                rows={2}
+                value={paramsText}
+                placeholder='示例参数 JSON，如 {"target":"example.com"}'
+                onChange={(e) => setParamsText(e.target.value)}
+              />
             </Field>
             <div className="flex flex-wrap gap-2">
-              {kind === "shell" && (
-                <Button size="sm" variant="outline" onClick={() => runTest("check")} disabled={testing}>
-                  检测可用性
-                </Button>
-              )}
               <Button
                 size="sm"
                 variant="outline"
                 onClick={() => runTest()}
-                disabled={testing || (kind === "shell" && !testCommand.trim())}
+                disabled={testing}
               >
                 <PlayIcon />
                 {testing ? "运行中…" : "测试运行"}
@@ -1041,11 +899,6 @@ function CustomToolDialog({
                   {testResult.output || "（无输出）"}
                 </pre>
               </div>
-            )}
-            {kind === "shell" && (
-              <p className="text-muted-foreground text-xs">
-                调用次数按保留日志中的独立工具调用去重统计。Shell 环境工具经原生 Bash 执行时记在 Bash 名下，不推测脚本内部调用。
-              </p>
             )}
           </FieldGroup>
         </div>

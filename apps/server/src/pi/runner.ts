@@ -129,6 +129,8 @@ export type RunnerActivity = (
 	| { kind: 'queue_update'; steering: readonly string[]; followUp: readonly string[] }) & {native_event?:NativeActivityReference;resource_call?:ResourceCall};
 
 export interface AgentRunnerOptions {
+  /** Observability only: manual compaction must not replace an agent tool snapshot. */
+  runtimeKind?: 'compaction';
   humanInput?:HumanInputHandler;
   resourceOwners?:Map<string,McpOwner>;
   resourceServers?:Map<string,number>;
@@ -721,12 +723,20 @@ export class AgentRunner {
         // or budget-closing loadout. Add today's permitted resident tools while
         // retaining discovered tools; never reactivate an unregistered binding.
         const registered=new Set(session.getAllTools().map(tool=>tool.name));
+        const policy=opts.toolLoading;
+        const prior=policy?sessionManager.getBranch().findLast(entry=>entry.type==='custom'&&entry.customType===policy.version):undefined;
+        const saved=prior?.type==='custom'?(prior.data as {initial_active?:unknown})?.initial_active:undefined;
+        const previousResident=new Set(Array.isArray(saved)?saved.filter((name):name is string=>typeof name==='string'):[]);
+        const deferred=new Set(policy?.deferred);
         session.setActiveToolsByName([...new Set([
-          ...session.getActiveToolNames(),
-          ...declared.filter(name=>!opts.toolLoading?.deferred.includes(name)),
+          ...session.getActiveToolNames().filter(name=>!deferred.has(name)||!previousResident.has(name)),
+          ...declared.filter(name=>!deferred.has(name)),
         ])].filter(name=>permitted(name)&&registered.has(name)));
-        const entries=sessionManager.getEntries();
-        if(opts.toolLoading&&!entries.some(e=>e.type==='message'))sessionManager.appendCustomEntry(opts.toolLoading.version,{initial_active:session.getActiveToolNames()});
+        if(policy){
+          const initial=policy.initialActive.filter(name=>registered.has(name)).sort();
+          if(initial.length!==previousResident.size||initial.some(name=>!previousResident.has(name)))
+            sessionManager.appendCustomEntry(policy.version,{initial_active:initial});
+        }
         // pi restores its transcript loadout and pending MCP names. No host replay of tools or messages.
       }
 			return runner;

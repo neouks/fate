@@ -2,10 +2,11 @@
 
 import * as React from "react";
 
-import { Lightbulb, Loader2, Minimize2, RefreshCw, Square, Volume2, VolumeX, Wrench } from "lucide-react";
+import { Lightbulb, Loader2, Minimize2, RefreshCw, Square, Volume2, VolumeX } from "lucide-react";
 import { toast } from "sonner";
 
 import { ComposerBusyContext } from "@/components/conversation-composer";
+import { SessionToolsControl } from "@/components/session-tools";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -29,13 +30,6 @@ const thinkingDescriptions = {
   high: "高强度推理",
   xhigh: "超高强度推理",
 };
-const toolOptions = [
-  { value: "configured", label: "configured", description: "使用角色配置" },
-  { value: "none", label: "chat-only", description: "仅聊天，无工具" },
-  { value: "read-only", label: "read-only", description: "4 个只读内置工具" },
-  { value: "default", label: "default", description: "4 个默认内置工具" },
-  { value: "full", label: "full", description: "全部内置工具" },
-] as const;
 
 function useCompletionSound({ running, scope }: { running: boolean; scope: string }) {
   const [enabled, setEnabled] = React.useState(false);
@@ -204,7 +198,6 @@ export function SessionControls({
   }
   const locked = [disabled, saving, compacting, !data, Boolean(error)].some(Boolean);
   const option = data?.thinking_options.find((o) => o.value === data.thinking_level);
-  const preset = toolOptions.find((o) => o.value === data?.tool_preset);
   const soundControl = useCompletionSound({ running: running || compacting, scope: url });
   const controls = (
     <>
@@ -238,30 +231,7 @@ export function SessionControls({
           </SelectGroup>
         </SelectContent>
       </Select>
-      <Select
-        value={data?.tool_preset ?? "configured"}
-        onValueChange={(v) => void save({ tool_preset: v as SessionControlSettings["tool_preset"] })}
-        disabled={locked || running}
-      >
-        <SelectTrigger
-          className="pi-composer-control pi-config-trigger"
-          aria-label="切换工具预设"
-          title="工具预设（受角色工具权限约束）"
-        >
-          <Wrench />
-          <SelectValue>{preset?.label ?? "configured"}</SelectValue>
-        </SelectTrigger>
-        <SelectContent side="top" align="end" position="popper" sideOffset={6} className="pi-config-menu pi-tools-menu">
-          <SelectGroup>
-            {toolOptions.map((o) => (
-              <SelectItem key={o.value} value={o.value} textValue={o.label} className="pi-config-option">
-                <span className="pi-option-label">{o.label}</span>
-                <span className="pi-option-description">{o.description}</span>
-              </SelectItem>
-            ))}
-          </SelectGroup>
-        </SelectContent>
-      </Select>
+      <SessionToolsControl key={url} target={target} />
       <Button
         type="button"
         variant="ghost"

@@ -1133,6 +1133,7 @@ function broadcastSummary(node: (typeof D.explorationGraph.nodes)[number]) {
 const mockControls = new Map<string, {thinking_level:string;tool_preset:string;compacting:boolean}>();
 function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Record<string, unknown>): unknown {
   if ((seg[0]==='tasks' && seg[2]==='session-controls') || (seg[0]==='conversations' && seg[2]==='controls')) {
+    if(seg[3]==='tools') return {role:q.get('session')==='plan'?'planner':q.get('session')?.startsWith('intent:')?'worker':seg[0]==='conversations'?'auto':'mainagent',status:'last_run',runtime_id:'mock',started_at:'2026-11-21T00:00:00Z',finished_at:'2026-11-21T00:01:00Z',updated_at:'2026-11-21T00:00:30Z',recorded:true,active:['read','bash','tool_search','web_search'],deferred:['fetch_content','get_search_content']};
     const key=`${seg[0]}:${seg[1]}:${q.get('session')??''}`;
     const value=mockControls.get(key)??{thinking_level:'auto',tool_preset:'configured',compacting:false};
     if(seg[3]==='compact') return {status:seg[4]==='stop'?'stopping':'compacted'};
@@ -2946,7 +2947,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const default_resident = role === "goals" ? ["context_get", "context_search", "set_goals", "set_constraints", "register_user_target"] :
       ["read", "bash", "write", "edit", "tool_search", "context_search", "context_get", "ask_user", ...(role === "planner" ? ["graph_overview"] : ["record_fact"])];
     const available = mockTools.filter(tool => tool.enabled && tool.agents.includes(role));
-    const resident = available.filter(tool => (overrides[tool.key] ?? (default_resident.includes(tool.key) ? "resident" : "deferred")) === "resident").map(tool => tool.key);
+    const resident = available.filter(tool => {
+      const defaultsToResident = tool.system ? default_resident.includes(tool.key) : !tool.deferred;
+      return (overrides[tool.key] ?? (defaultsToResident ? "resident" : "deferred")) === "resident";
+    }).map(tool => tool.key);
     return { overrides, default_resident, default_mode: "deferred", resident, deferred: available.filter(tool => !resident.includes(tool.key)).map(tool => tool.key),
       editable_tools: mockTools.filter(tool => tool.key !== "tool_search" && tool.implementation_status !== "compatibility").map(tool => tool.key), fallback: null, applies_on: "next_run" };
   }
@@ -3061,13 +3065,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/tools" && m === "GET") return { tools: mockTools };
   if (path === "/tools/custom" && m === "POST") {
     const key = String(b.key ?? "custom_tool");
-    const requestedKind = String(b.kind ?? "shell");
-    const kind = (["shell", "command", "script", "http"] as const).includes(
-      requestedKind as "shell" | "command" | "script" | "http",
-    )
-      ? (requestedKind as "shell" | "command" | "script" | "http")
-      : "shell";
-    const isShell = kind === "shell";
+    const kind = String(b.kind ?? "command");
+    if (kind !== "command" && kind !== "script" && kind !== "http") throw new Error("不支持的工具类型");
     mockTools.push({
       key,
       system: false,
@@ -3076,12 +3075,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       agents: Array.isArray(b.agents) ? b.agents.map(String) : [],
       enabled: typeof b.enabled === "boolean" ? b.enabled : true,
       kind,
-      exec: !isShell && b.exec && typeof b.exec === "object" ? (b.exec as Tool["exec"]) : {},
-      deferred: !isShell && b.deferred === true,
-      executable: isShell ? String(b.executable ?? "").trim() : "",
-      directory: isShell ? String(b.directory ?? "").trim() : "",
-      usage_help: isShell ? String(b.usage_help ?? "").trim() : "",
-      when_to_use: isShell ? String(b.when_to_use ?? "").trim() : "",
+      exec: b.exec && typeof b.exec === "object" ? (b.exec as Tool["exec"]) : {},
+      deferred: b.deferred === true,
       calls: 0,
     });
     return { key };
@@ -3090,13 +3085,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const index = mockTools.findIndex((tool) => !tool.system && tool.key === seg[2]);
     if (index < 0) throw new Error("只能编辑自定义工具");
     const current = mockTools[index];
-    const requestedKind = String(b.kind ?? current.kind ?? "shell");
-    const kind = (["shell", "command", "script", "http"] as const).includes(
-      requestedKind as "shell" | "command" | "script" | "http",
-    )
-      ? (requestedKind as "shell" | "command" | "script" | "http")
-      : "shell";
-    const isShell = kind === "shell";
+    const kind = String(b.kind ?? current.kind ?? "command");
+    if (kind !== "command" && kind !== "script" && kind !== "http") throw new Error("不支持的工具类型");
     mockTools[index] = {
       ...current,
       description: String(b.description ?? current.description),
@@ -3104,12 +3094,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       agents: Array.isArray(b.agents) ? b.agents.map(String) : current.agents,
       enabled: typeof b.enabled === "boolean" ? b.enabled : current.enabled,
       kind,
-      exec: !isShell && b.exec && typeof b.exec === "object" ? (b.exec as Tool["exec"]) : {},
-      deferred: !isShell && (typeof b.deferred === "boolean" ? b.deferred : current.deferred),
-      executable: isShell ? String(b.executable ?? "").trim() : "",
-      directory: isShell ? String(b.directory ?? "").trim() : "",
-      usage_help: isShell ? String(b.usage_help ?? "").trim() : "",
-      when_to_use: isShell ? String(b.when_to_use ?? "").trim() : "",
+      exec: b.exec && typeof b.exec === "object" ? (b.exec as Tool["exec"]) : {},
+      deferred: (typeof b.deferred === "boolean" ? b.deferred : current.deferred),
     };
     return { ok: true };
   }
@@ -3119,9 +3105,11 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     return { deleted: seg[2] };
   }
   if (path === "/tools/custom/test") {
-    const missing = String(b.executable ?? b.key ?? "").includes("missing");
-    const failed = missing || String(b.command ?? "").includes("exit 1");
-    return { output: failed ? "（demo）命令不存在或执行失败" : b.action === "check" ? `/usr/bin/${b.executable || b.key}` : "（demo）工具执行输出示例。", is_error: failed, duration_ms: 12 };
+    if (b.kind !== "command" && b.kind !== "script" && b.kind !== "http") {
+      return { output: "不支持的工具类型", is_error: true };
+    }
+    const failed = b.kind === "command" && String((b.exec as Tool["exec"])?.command ?? "").includes("exit 1");
+    return { output: failed ? "（demo）命令执行失败" : "（demo）工具执行输出示例。", is_error: failed, duration_ms: 12 };
   }
 
   // ── mcp ──

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {applySessionTools,preferencePatch,readSessionPreferences,saveSessionPreferences,sessionProfile,thinkingOptions,DEFAULT_SESSION_PREFERENCES} from './session-preferences.js';
+import {preferencePatch,readSessionPreferences,saveSessionPreferences,sessionProfile,thinkingOptions,DEFAULT_SESSION_PREFERENCES} from './session-preferences.js';
 import {buildModelSource} from '../pi/providerFromProfile.js';
 import {profilePolicy} from '../pi/profile-policy.js';
 import {ConversationService} from '../engine/conversations.js';
@@ -9,13 +9,13 @@ test('session configuration rejects unsupported values instead of silently using
  for(const v of [null,[],{}, {thinking_level:'ultra'},{tool_preset:'sudo'}])assert.throws(()=>preferencePatch(v));
  assert.deepEqual(preferencePatch({session:'plan',thinking_level:'off'}),{thinking_level:'off'});
 });
-test('explicit tool presets remove MCP, discovery, extensions and unselected tools',()=>{
- const options:any={toolAllowlist:['read','grep','find','ls','bash','edit','write','mcp__*','tool_search','add_intent'],customTools:[{name:'add_intent'},{name:'read'}],mcpEntries:[{}],extensionFactories:[()=>{}],allowedSkills:['test'],settlementTools:['add_intent']};
- assert.equal(applySessionTools(options,'configured'),options);
- assert.deepEqual(applySessionTools(options,'none').toolAllowlist,[]);
- assert.deepEqual(applySessionTools(options,'read-only').toolAllowlist,['read','grep','find','ls']);
- assert.deepEqual(applySessionTools({...options,toolAllowlist:['read']},'full').toolAllowlist,['read']);
- for(const p of ['none','read-only','default','full'] as const){const next=applySessionTools(options,p);assert.deepEqual(next.mcpEntries,[]);assert.deepEqual(next.extensionFactories,[]);assert.ok(!next.customTools?.some(t=>t.name==='add_intent'));}
+test('legacy PI presets are retired and never silently narrow platform tools',async()=>{
+ for(const preset of ['none','read-only','default','full']){
+  assert.throws(()=>preferencePatch({tool_preset:preset}),{statusCode:400});
+  const db:any={query:async()=>({rows:[{thinking_level:'high',tool_preset:preset}]})};
+  assert.deepEqual(await readSessionPreferences(db,{taskID:1,sessionKey:'main:0'}),{thinking_level:'high',tool_preset:'configured'});
+  assert.equal((await readSessionPreferences(db,{conversationID:1})).tool_preset,'configured');
+ }
 });
 test('session reasoning overrides are resolved by the real provider adapter and preserve global profile',async()=>{
  const profile={id:1,name:'fixture',model:'deepseek-flash',format:'openai',baseURL:'http://127.0.0.1:1',apiKey:'synthetic',contextWindowK:1000,maxTokens:2048,thinkingType:'enabled',reasoningEffort:'high'};
@@ -41,9 +41,9 @@ test('partial updates preserve the other setting and isolate conversations and t
   return {rows:rows.has(key)?[rows.get(key)]:[]};
  }};
  const a={taskID:1,sessionKey:'main:0'},b={taskID:1,sessionKey:'plan'},c={conversationID:1};
- await saveSessionPreferences(db,a,{thinking_level:'low'});await saveSessionPreferences(db,a,{tool_preset:'none'});
+ await saveSessionPreferences(db,a,{thinking_level:'low'});await saveSessionPreferences(db,a,{tool_preset:'configured'});
  await saveSessionPreferences(db,c,{thinking_level:'off'});
- assert.deepEqual(await readSessionPreferences(db,a),{thinking_level:'low',tool_preset:'none'});
+ assert.deepEqual(await readSessionPreferences(db,a),{thinking_level:'low',tool_preset:'configured'});
  assert.deepEqual(await readSessionPreferences(db,b),DEFAULT_SESSION_PREFERENCES);
  assert.deepEqual(await readSessionPreferences(db,c),{thinking_level:'off',tool_preset:'configured'});
 });

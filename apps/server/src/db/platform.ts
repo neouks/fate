@@ -167,13 +167,10 @@ export interface Tool {
   schema: Record<string, unknown>;
   agents: string[];
   enabled: boolean;
-  kind: string; // builtin | shell | command | script | http
+  kind: string; // builtin | command | script | http
   exec: Record<string, unknown>;
   deferred: boolean;
-  directory: string;
-  usageHelp: string;
-  whenToUse: string;
-  executable: string;
+  registrationId: string;
 }
 
 /**
@@ -264,7 +261,7 @@ const AGENT_COLS =
   `COALESCE(trigger_max_parallel,5) AS trigger_max_parallel,llm_profile_id`;
 
 const TOOL_COLS =
-  `key, system, description, schema, agents, enabled, kind, exec, deferred, directory, usage_help, when_to_use, executable`;
+  `key, system, description, schema, agents, enabled, kind, exec, deferred, registration_id`;
 
 // ─── Store ───────────────────────────────────────────────────────────────────
 
@@ -480,10 +477,7 @@ export class PlatformStore {
       kind: String(row["kind"] ?? "builtin"),
       exec: (row["exec"] as Record<string, unknown>) ?? {},
       deferred: row["deferred"] === true,
-      directory: String(row["directory"] ?? ""),
-      usageHelp: String(row["usage_help"] ?? ""),
-      whenToUse: String(row["when_to_use"] ?? ""),
-      executable: String(row["executable"] ?? ""),
+      registrationId: String(row["registration_id"]),
     };
   }
 

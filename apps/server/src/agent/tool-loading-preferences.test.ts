@@ -15,7 +15,7 @@ function fixture() {
   const settings=new Map<string,string>(),disabled=new Set<string>(),unbound=new Set<string>();
   const row=(key:string)=>({key,enabled:!disabled.has(key),agents:unbound.has(key)?[]:['worker','planner','mainagent']});
   const db={query:async(sql:string,args?:unknown[])=>({rows:sql.includes('FROM settings')?settings.has(String(args?.[0]))?[{value:settings.get(String(args?.[0]))}]:[]:
-    sql.includes('WHERE key=$1')?[row(String(args?.[0]))]:['tool_search','context_get','asset_get'].map(row)})} as unknown as Database;
+    sql.includes('WHERE key=$1')?[row(String(args?.[0]))]:['tool_search','context_get','asset_get','report_finding'].map(row)})} as unknown as Database;
   return {db,settings,disabled,unbound};
 }
 test('configuration validates modes, prototype names and bounded maps',()=>{
@@ -41,11 +41,20 @@ test('explicit overrides supersede direct defaults but unavailable search forces
   const f=fixture(),options={customTools:[definition('context_get'),{...definition('asset_get'),exposure:'deferred' as const}],toolAllowlist:['context_get','asset_get']};
   f.settings.set(toolLoadingSettingKey('worker'),JSON.stringify({context_get:'deferred',asset_get:'resident'}));
   const selected=await prepareToolLoading(f.db,'worker',options,true);
-  assert.deepEqual(selected.toolLoading.deferred,['context_get']);assert.equal(selected.toolLoading.idleToolRequests,2);
+  assert.deepEqual(selected.toolLoading.deferred,['context_get']);assert.equal(selected.toolLoading.idleToolRequests,undefined);
   assert.equal(selected.customTools.find(t=>t.name==='asset_get')?.exposure,'direct');
   f.disabled.add('tool_search');assert.deepEqual((await prepareToolLoading(f.db,'worker',options,true)).toolLoading.deferred,[]);
   const fixed=toolLoadout('worker',{toolAllowlist:['tool_search','mcp__example__read','node_detail'],customTools:[]},{legacy:true,overrides:{tool_search:'deferred',node_detail:'deferred'}});
   assert.deepEqual(fixed.toolLoading.deferred,[]);
+});
+test('Worker writeback residency respects existing binding and loading overrides',async()=>{
+  const f=fixture(),name='report_finding';
+  const options={customTools:[definition(name)],toolAllowlist:[name]};
+  assert.deepEqual((await prepareToolLoading(f.db,'worker',options,false)).toolLoading.initialActive,[name]);
+  f.settings.set(toolLoadingSettingKey('worker'),JSON.stringify({[name]:'deferred'}));
+  assert.deepEqual((await prepareToolLoading(f.db,'worker',options,false)).toolLoading.deferred,[name]);
+  f.unbound.add(name);
+  assert.deepEqual((await prepareToolLoading(f.db,'worker',options,false)).toolAllowlist,[]);
 });
 for(const role of ['planner','worker','mainagent'])test(`${role}: custom residency survives idle and changed defaults apply on restored runner`,async()=>{
   const dir=await mkdtemp(join(tmpdir(),'fate-tool-preference-')),f=fixture();
@@ -61,7 +70,7 @@ for(const role of ['planner','worker','mainagent'])test(`${role}: custom residen
     faux.setResponses([fauxAssistantMessage([fauxToolCall('tool_search',{query:'context_get',mode:'exact'})]),fauxAssistantMessage([fauxToolCall('context_get',{})]),fauxAssistantMessage('read')]);
     await runner.prompt('Read fixture');
     for(let i=0;i<3;i++){faux.setResponses([fauxAssistantMessage('idle')]);await runner.prompt('Idle');}
-    assert(runner.activeToolNames.includes('asset_get'));assert(!runner.activeToolNames.includes('context_get'));
+    assert(runner.activeToolNames.includes('asset_get'));assert(runner.activeToolNames.includes('context_get'));
     f.settings.set(toolLoadingSettingKey(role),JSON.stringify({context_get:'resident',asset_get:'deferred'}));
     assert(runner.activeToolNames.includes('asset_get'),'saving does not mutate an active runner');
     await runner.dispose();runner=await AgentRunner.create({...base,...await prepareToolLoading(f.db,role,options,false)});

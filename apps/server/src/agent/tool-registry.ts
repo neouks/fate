@@ -44,14 +44,18 @@ export function toolIdentity(name:string,kind='builtin') {
     aliases:Object.entries(TOOL_ALIASES).filter(([,target])=>target===name).map(([alias])=>alias)};
 }
 
-/** Check the user-configured binding of each canonical capability. */
-export async function assertToolBinding(db:import('../db/index.js').Database,role:string,key:string) {
+export const CUSTOM_TOOL_KINDS: ReadonlySet<string> = new Set(['command', 'script', 'http']);
+
+/** Check the binding and, for a stored custom definition, its original registration. */
+export async function assertToolBinding(db:import('../db/index.js').Database,role:string,key:string,registrationId?:string) {
   // Internal readers may still refer to a historical sub-capability. Its user
   // binding is now the canonical tool; the alias itself is never registered.
-  if(TOOL_ALIASES[key])return assertToolBinding(db,role,TOOL_ALIASES[key]!);
+  if(registrationId===undefined&&TOOL_ALIASES[key])return assertToolBinding(db,role,TOOL_ALIASES[key]!);
   const rejection=nativeToolRejection(role,key);if(rejection)throw new Error(rejection);
   if(RETIRED_TOOLS.has(key))throw new Error(`工具 ${key} 已移除`);
-  const row=(await db.query('SELECT enabled,agents FROM tools WHERE key=$1',[key])).rows[0];
+  const row=(await db.query('SELECT enabled,agents,registration_id FROM tools WHERE key=$1',[key])).rows[0];
+  if(registrationId!==undefined&&row?.registration_id!==registrationId)
+    throw new Error(`自定义工具 ${key} 已删除或重新创建`);
   if(row&&(row.enabled===false||!Array.isArray(row.agents)||!row.agents.includes(role)))
     throw new Error(`工具 ${key} 已禁用或未绑定此 Agent，请检查工具配置`);
 }

@@ -1,6 +1,7 @@
 import {pythonInterpreter,resolveShell,runProgram} from '../../config/execution.js';
 import {targetProxy} from '../../egress/upstream.js';
 import {targetFetch} from '../../evidence/target-transport.js';
+import {CUSTOM_TOOL_KINDS} from '../../agent/tool-registry.js';
 // 批次 C5：自定义工具（tools 表 kind!=builtin 行）CRUD + 一次性测试执行。
 // 对齐前端 web/src/lib/api.ts 的 createCustomTool/updateCustomTool/deleteCustomTool/testCustomTool。
 // GET /api/tools 已由 routes/config.ts 返回全部行（含 custom），此处不重复注册。
@@ -11,8 +12,6 @@ import path from "node:path";
 import type { FastifyInstance } from "fastify";
 
 const TEST_TIMEOUT_MS = 15_000;
-const TEST_OUTPUT_CAP = 64 * 1024;
-const CUSTOM_KINDS = new Set(["shell", "command", "script", "http"]);
 
 interface CustomToolInput {
   key: string;
@@ -23,10 +22,6 @@ interface CustomToolInput {
   kind: string;
   exec: Record<string, unknown>;
   deferred: boolean;
-  directory: string;
-  usage_help: string;
-  when_to_use: string;
-  executable: string;
 }
 
 /** 从请求体解析自定义工具字段（宽松：缺省按零值）。 */
@@ -36,7 +31,7 @@ function parseToolBody(b: Record<string, unknown>, forCreate: boolean): CustomTo
     if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(key)) return { error: "key 仅限字母数字/_/.-/且不以符号开头" };
   }
   const kind = String(b["kind"] ?? "command");
-  if (!CUSTOM_KINDS.has(kind)) return { error: `kind 仅支持 ${[...CUSTOM_KINDS].join("|")}` };
+  if (!CUSTOM_TOOL_KINDS.has(kind)) return { error: `kind 仅支持 ${[...CUSTOM_TOOL_KINDS].join("|")}` };
   return {
     key,
     description: typeof b["description"] === "string" ? b["description"] : "",
@@ -50,10 +45,6 @@ function parseToolBody(b: Record<string, unknown>, forCreate: boolean): CustomTo
       ? (b["exec"] as Record<string, unknown>)
       : {}),
     deferred: b["deferred"] === true,
-    directory: typeof b["directory"] === "string" ? b["directory"] : "",
-    usage_help: typeof b["usage_help"] === "string" ? b["usage_help"] : "",
-    when_to_use: typeof b["when_to_use"] === "string" ? b["when_to_use"] : "",
-    executable: typeof b["executable"] === "string" ? b["executable"] : "",
   };
 }
 
@@ -77,11 +68,10 @@ export function registerCustomToolRoutes(app: FastifyInstance): void {
     const b = (req.body ?? {}) as Record<string, unknown>;
     const parsed = parseToolBody(b, true);
     if ("error" in parsed) return reply.code(400).send({ error: parsed.error });
-    const exists = await db().query(`SELECT 1 FROM tools WHERE key=$1`, [parsed.key]);
-    if (exists.rows.length > 0) return reply.code(409).send({ error: `工具 key ${parsed.key} 已存在` });
-    await db().query(
-      `INSERT INTO tools(key, system, description, schema, agents, enabled, kind, exec, deferred, directory, usage_help, when_to_use, executable)
-       VALUES ($1, false, $2, $3::jsonb, $4::jsonb, $5, $6, $7::jsonb, $8, $9, $10, $11, $12)`,
+    const created = await db().query(
+      `INSERT INTO tools(key, system, description, schema, agents, enabled, kind, exec, deferred)
+       VALUES ($1, false, $2, $3::jsonb, $4::jsonb, $5, $6, $7::jsonb, $8)
+       ON CONFLICT (key) DO NOTHING RETURNING key`,
       [
         parsed.key,
         parsed.description,
@@ -91,26 +81,23 @@ export function registerCustomToolRoutes(app: FastifyInstance): void {
         parsed.kind,
         JSON.stringify(parsed.exec ?? {}),
         parsed.deferred,
-        parsed.directory,
-        parsed.usage_help,
-        parsed.when_to_use,
-        parsed.executable,
       ],
     );
+    if (created.rows.length === 0) return reply.code(409).send({ error: `工具 key ${parsed.key} 已存在` });
     return reply.code(201).send({ key: parsed.key });
   });
 
   app.put("/api/tools/custom/:key", async (req, reply) => {
     const key = (req.params as { key: string }).key;
     const b = (req.body ?? {}) as Record<string, unknown>;
-    const cur = await db().query(`SELECT system FROM tools WHERE key=$1`, [key]);
+    const cur = await db().query(`SELECT system,registration_id FROM tools WHERE key=$1`, [key]);
     if (cur.rows.length === 0) return reply.code(404).send({ error: `工具 ${key} 不存在` });
     if (cur.rows[0]!["system"] === true) return reply.code(400).send({ error: "内置工具不可用自定义工具接口修改" });
     const parsed = parseToolBody({ ...b, key }, false);
     if ("error" in parsed) return reply.code(400).send({ error: parsed.error });
-    await db().query(
+    const updated = await db().query(
       `UPDATE tools SET description=$2, schema=$3::jsonb, agents=$4::jsonb, enabled=$5, kind=$6, exec=$7::jsonb,
-         deferred=$8, directory=$9, usage_help=$10, when_to_use=$11, executable=$12 WHERE key=$1`,
+         deferred=$8 WHERE key=$1 AND registration_id=$9 RETURNING key`,
       [
         key,
         parsed.description,
@@ -120,12 +107,10 @@ export function registerCustomToolRoutes(app: FastifyInstance): void {
         parsed.kind,
         JSON.stringify(parsed.exec ?? {}),
         parsed.deferred,
-        parsed.directory,
-        parsed.usage_help,
-        parsed.when_to_use,
-        parsed.executable,
+        cur.rows[0]!.registration_id,
       ],
     );
+    if (updated.rows.length === 0) return reply.code(404).send({ error: `工具 ${key} 不存在` });
     return { ok: true };
   });
 
@@ -147,7 +132,7 @@ export function registerCustomToolRoutes(app: FastifyInstance): void {
     const action = String(b["action"] ?? "run");
     const started = Date.now();
 
-    if (kind === "command" || kind === "shell") {
+    if (kind === "command") {
       const command =
         typeof b["command"] === "string" && b["command"].trim() !== ""
           ? b["command"].trim()

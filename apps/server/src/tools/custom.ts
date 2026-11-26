@@ -4,6 +4,15 @@ import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent
 import type { ToolRunContext } from "./context.js";
 import type { ToolGuard } from "../pi/runner.js";
 import { clampOutput } from "./define.js";
+import { assertToolBinding, CUSTOM_TOOL_KINDS } from "../agent/tool-registry.js";
+
+// Keep the database identity on the host definition, outside the model schema.
+const registration = Symbol("custom tool registration");
+type RegisteredCustomTool = ToolDefinition & { [registration]: string };
+
+export function customToolRegistration(tool: ToolDefinition): string | undefined {
+  return (tool as Partial<RegisteredCustomTool>)[registration];
+}
 
 export function shellQuote(value: string): string { return "'" + value.replaceAll("'", "'\\''") + "'"; }
 export function renderToolTemplate(template: string, args: Record<string, unknown>, quote = (s: string) => s): string {
@@ -18,7 +27,7 @@ export function renderToolTemplate(template: string, args: Record<string, unknow
 export async function boundCustomTools(db: import('../db/index.js').Database, role: string) {
   const catalog = await db.platform().listTools();
   const reserved = new Set(catalog.filter(t => t.system || t.kind === 'builtin').map(t => t.key));
-  return catalog.filter(t => t.enabled && t.agents.includes(role) && !t.system && t.kind !== 'builtin' && t.kind !== 'shell' && !reserved.has(t.key));
+  return catalog.filter(t => t.enabled && t.agents.includes(role) && !t.system && CUSTOM_TOOL_KINDS.has(t.kind) && !reserved.has(t.key));
 }
 
 /** Custom tools enter the same pi tool pipeline and execution lifecycle as native tools. */
@@ -28,7 +37,7 @@ export async function customWorkerTools(ctx: ToolRunContext, cwd: string, bash?:
   const env=executionEnv??Object.fromEntries(Object.entries(process.env).filter((e):e is [string,string]=>e[1]!==undefined));
   const shell = bash ?? await configuredBash(ctx.db,cwd,env);
   return catalog
-    .map((tool) => defineTool({
+    .map((tool) => ({ ...defineTool({
       name: tool.key, label: tool.key, description: tool.description,
       parameters: (Object.keys(tool.schema).length ? tool.schema : { type: "object", properties: { args: { type: "string" } } }) as never,
       async execute(callID: string, args: Record<string, unknown>, signal, update, extensionContext) {
@@ -38,6 +47,7 @@ export async function customWorkerTools(ctx: ToolRunContext, cwd: string, bash?:
           signal?.throwIfAborted();
           const decision = await guard?.({ toolName, toolCallId: callID, args: input, signal });
           if (decision?.block) throw new Error(decision.reason ?? "当前执行已停止");
+          await assertToolBinding(ctx.db, ctx.role, tool.key, tool.registrationId);
         };
         if (tool.kind === "http") {
           let url = renderToolTemplate(String(spec["url"] ?? ""), args);
@@ -52,13 +62,13 @@ export async function customWorkerTools(ctx: ToolRunContext, cwd: string, bash?:
         if (tool.kind === "script") {
           const code = String(spec["code"] ?? "");
           if (!code.trim()) throw new Error("脚本 code 为空");
-          await check('bash',{custom_tool:tool.key});
           const python=pythonInterpreter(await ctx.db.platform().getSetting('python_interpreter')??'');
+          await check('bash',{custom_tool:tool.key});
           const result=await runProgram(python,['-c',code],{cwd,env,signal,timeoutMs:timeout,input:JSON.stringify(args)});
           return {content:[{type:'text' as const,text:clampOutput(result.output)}],isError:result.exitCode!==0,details:undefined};
-        } else if (tool.kind === "command" && spec["legacy_shell_args"] === true && tool.executable) {
+        } else if (tool.kind === "command" && spec["legacy_shell_args"] === true && typeof spec["executable"] === "string" && spec["executable"]) {
           // Executable is configured by the operator; model supplies an argument string.
-          command = `${shellQuote(tool.executable)} ${String(args["args"] ?? "")}`;
+          command = `${shellQuote(spec["executable"])} ${String(args["args"] ?? "")}`;
         } else {
           command = renderToolTemplate(String(spec["command"] ?? ""), args, shellQuote);
           if (Array.isArray(spec["args"])) command += " " + spec["args"].map((v) => shellQuote(renderToolTemplate(String(v), args))).join(" ");
@@ -67,5 +77,5 @@ export async function customWorkerTools(ctx: ToolRunContext, cwd: string, bash?:
         await check("bash", { command, custom_tool: tool.key });
         return shell.execute(callID, { command, timeout: timeout / 1000 }, signal, update, extensionContext);
       },
-    }) as unknown as ToolDefinition);
+    }), [registration]: tool.registrationId }) as RegisteredCustomTool);
 }
