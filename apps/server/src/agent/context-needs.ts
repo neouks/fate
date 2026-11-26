@@ -139,9 +139,9 @@ export async function contextNeeds(ctx:ToolRunContext,args:{intent_id?:number;li
 }
 
 export async function contextNeedBoundary(ctx:ToolRunContext){
-  const manifest=await contextNeeds(ctx,{limit:6});
-  // Keep short per-request state at the tail; full evidence stays out of the prompt.
-  return '【上下文保留与恢复清单】\n'+JSON.stringify({...manifest,...(ctx.role==='planner'?plannerNeedsContext(manifest.items):{items:manifest.items.map(({summary,...item})=>item)}),
+  const manifest=await contextNeeds(ctx,{limit:4});
+  if(!manifest.total)return '';
+  return '【优先恢复项，有界】\n'+JSON.stringify({total:manifest.total,...plannerNeedsContext(manifest.items),
     lookup:{tool:'context_search',args:{source:'needs'}}});
 }
 

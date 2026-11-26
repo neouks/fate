@@ -1,3 +1,6 @@
+import {migrateSeriesRolePrompts} from '../agent/series-role-migration.js';
+import {HINT_DESCRIPTION} from '../agent/priority-hints.js';
+import {migrateSeriesIncremental} from '../agent/series-incremental-migration.js';
 import {migrateWebAccess} from './web-access-migration.js';
 import {migrateDirectionReasoning} from '../agent/direction-reasoning-migration.js';
 import {migrateIntentGranularity} from '../agent/intent-granularity-migration.js';
@@ -918,6 +921,7 @@ export async function seedBuiltins(db: Database): Promise<void> {
    ['fetch_content','pi-web-access 网页抓取',['worker','planner','mainagent']],
    ['get_search_content','pi-web-access 内容续读',['worker','planner','mainagent']],
    ...['shell_open','shell_send','shell_read','shell_close','shell_list'].map(key=>[key,'当前 PI 执行会话的交互终端',['worker','planner','mainagent']] as [string,string,string[]]),
+   ['add_hint',HINT_DESCRIPTION,['mainagent','planner']],
    ['context_search','检索授权探索节点、执行结果与冷图原文',['worker','planner','mainagent','pentest','auto','goals','reporter']],
    ['context_get','按稳定引用分页读取节点详情与血缘',['worker','planner','mainagent','pentest','auto','goals','reporter']],
    ['read_tool_output','续读完整工具 JSON 原文',['goals','planner','mainagent','worker','auto','pentest','reporter']],
@@ -1038,6 +1042,8 @@ export async function seedBuiltins(db: Database): Promise<void> {
   await migratePlannerStrategy(db);
   await migrateWorkerStrategy(db);
   await migrateDirectionReasoning(db);
+  await migrateSeriesIncremental(db);
+  await migrateSeriesRolePrompts(db);
 
   // 5. 内置 MCP 只是配置预设：disabled 且不授予任何 agent。ON CONFLICT 保证重启不覆盖用户改动。
   await db.query(

@@ -26,7 +26,8 @@ for(const role of ['planner','worker','mainagent'])for(const scenario of ['bound
   const loadout=toolLoadout(role,{customTools:tools,toolAllowlist:[lookup,tick]});
   const sessionFile=join(dir,'session.jsonl');
   const runner=await AgentRunner.create({cwd:dir,agentDir:dir,resumeSessionPath:sessionFile,
-    modelRuntime:runtime,model:faux.getModel(),systemPrompt:'Synthetic local test.',...loadout});
+    modelRuntime:runtime,model:faux.getModel(),systemPrompt:'Synthetic local test.',...loadout,
+    toolLoading:{...loadout.toolLoading,idleToolRequests:2}});
   t.after(async()=>{try{await runner.dispose();}finally{await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100});}});
   const call=(name:string,value:string)=>()=>fauxAssistantMessage([fauxToolCall(name,{value})]);
   const search=()=>fauxAssistantMessage([fauxToolCall('tool_search',{query:lookup,mode:'exact'})]);
@@ -58,7 +59,7 @@ test('all task roles defer large schemas while direct loading retains the full c
     }
     assert(lazy.toolAllowlist.includes('record_fact'),'explicit configuration can enable writeback for every role');
     if(['planner','mainagent'].includes(role))assert(lazy.toolLoading.deferred.includes('add_intent'),role);
-    assert.equal(lazy.toolLoading.idleToolRequests,2);
+    assert.equal(lazy.toolLoading.idleToolRequests,undefined);
     assert.equal(direct.toolLoading.idleToolRequests,undefined);assert.deepEqual(direct.toolLoading.deferred,[]);
     for(const tool of lazy.customTools)assert.deepEqual(tool.parameters,direct.customTools.find(t=>t.name===tool.name)!.parameters);
     const size=(items:ToolDefinition[])=>Buffer.byteLength(JSON.stringify(items.map(t=>({name:t.name,description:t.description,parameters:t.parameters}))));
@@ -74,7 +75,10 @@ for(const role of ['worker','mainagent'])test(role+' read and writeback remain c
   const tools=['context_get','record_fact','fixture_optional'].map(definition);
   const loadout=toolLoadout(role,{customTools:tools,toolAllowlist:['read','bash','write','edit',...tools.map(t=>t.name)]});
   const file=join(dir,'session.jsonl'),events:import('./runner.js').RunnerActivity[]=[];
-  const options={cwd:dir,agentDir:dir,resumeSessionPath:file,modelRuntime:runtime,model:faux.getModel(),systemPrompt:'Synthetic local test.',...loadout,onActivity:(event:import('./runner.js').RunnerActivity)=>{events.push(event);}};
+  let permitted=true;
+  const options={cwd:dir,agentDir:dir,resumeSessionPath:file,modelRuntime:runtime,model:faux.getModel(),systemPrompt:'Synthetic local test.',...loadout,
+    discoveryGuard:async(name:string)=>{if(name==='fixture_optional'&&!permitted)throw new Error('Fixture binding revoked');},
+    onActivity:(event:import('./runner.js').RunnerActivity)=>{events.push(event);}};
   let runner=await AgentRunner.create(options);t.after(()=>runner.dispose());
   const resident=(context:any)=>{
     for(const name of ['context_get','record_fact']){
@@ -94,8 +98,8 @@ for(const role of ['worker','mainagent'])test(role+' read and writeback remain c
     },
     context=>{resident(context);return fauxAssistantMessage('idle two');},
     context=>{
-      resident(context);assert(!runner.activeToolNames.includes('fixture_optional'),'other idle platform tools still expire');
-      assert(!declarations(context).some((tool:any)=>tool.name==='fixture_optional'));
+      resident(context);assert(runner.activeToolNames.includes('fixture_optional'),'discovered platform tools stay active across idle turns');
+      assert(declarations(context).some((tool:any)=>tool.name==='fixture_optional'));
       return fauxAssistantMessage([fauxToolCall('context_get',{value:'corrected evidence'})]);
     },
     context=>{resident(context);return fauxAssistantMessage([fauxToolCall('record_fact',{})]);},
@@ -121,6 +125,20 @@ for(const role of ['worker','mainagent'])test(role+' read and writeback remain c
   assert.equal(failures.length,2,'only the two intentionally invalid arguments may fail');
   for(const event of failures)if(event.kind==='tool_end')assert.match(event.text??'',/Validation failed/);
   for(const name of ['context_get','record_fact'])assert(events.some(e=>e.kind==='tool_end'&&e.toolName===name&&!e.isError));
+  assert(runner.activeToolNames.includes('fixture_optional'),'resume retains authorized discovery');
+  permitted=false;
+  faux.setResponses([
+    context=>{
+      assert(!declarations(context).some((tool:any)=>tool.name==='fixture_optional'));
+      return fauxAssistantMessage([fauxToolCall('tool_search',{query:'fixture_optional',mode:'exact'})]);
+    },
+    context=>{
+      assert(!runner.activeToolNames.includes('fixture_optional'));
+      assert(!declarations(context).some((tool:any)=>tool.name==='fixture_optional'));
+      return fauxAssistantMessage('revocation verified');
+    },
+  ]);
+  await runner.prompt('Resolve the current local fixture binding');
   const audit=await readFile(file,'utf8');
   for(const value of ['first evidence','corrected evidence','saved original evidence'])assert(audit.includes('original evidence: '+value));
 });
@@ -135,7 +153,7 @@ test('an old deferred Main Agent session resumes with resident real contracts an
   })),definition('fixture_optional')];
   const loaded=toolLoadout('mainagent',{customTools:tools,toolAllowlist:tools.map(tool=>tool.name)});
   const old={...loaded,customTools:loaded.customTools.map(tool=>({...tool,exposure:'deferred' as const})),
-    toolLoading:{...loaded.toolLoading,initialActive:[],deferred:tools.map(tool=>tool.name)}};
+    toolLoading:{...loaded.toolLoading,initialActive:[],deferred:tools.map(tool=>tool.name),idleToolRequests:2}};
   const events:import('./runner.js').RunnerActivity[]=[];
   const options={cwd:dir,agentDir:dir,resumeSessionPath:join(dir,'session.jsonl'),modelRuntime:runtime,model:faux.getModel(),systemPrompt:'Synthetic local test.',onActivity:(event:import('./runner.js').RunnerActivity)=>{events.push(event);}};
   let runner=await AgentRunner.create({...options,...old});t.after(()=>runner.dispose());
@@ -189,7 +207,8 @@ test('native discovery loads one tool, keeps repeated use, retires idle help, an
   const tools=[definition('fixture_alpha'),definition('fixture_beta')];
   const loaded=toolLoadout('worker',{customTools:tools,toolAllowlist:tools.map(t=>t.name)});
   const sessionFile=join(dir,'session.jsonl');
-  const options={cwd:dir,agentDir:dir,resumeSessionPath:sessionFile,modelRuntime:runtime,model:faux.getModel(),systemPrompt:'Synthetic local test.',...loaded};
+  const options={cwd:dir,agentDir:dir,resumeSessionPath:sessionFile,modelRuntime:runtime,model:faux.getModel(),systemPrompt:'Synthetic local test.',...loaded,
+    toolLoading:{...loaded.toolLoading,idleToolRequests:2}};
   let runner=await AgentRunner.create(options);
   t.after(()=>runner.dispose());
   const hasAlpha=(context:any)=>{

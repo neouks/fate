@@ -1085,6 +1085,7 @@ CREATE TABLE IF NOT EXISTS conversations (
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMPTZ;
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS thinking_level TEXT NOT NULL DEFAULT 'auto' CHECK (thinking_level IN ('auto','off','minimal','low','medium','high','xhigh'));
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS tool_preset TEXT NOT NULL DEFAULT 'configured' CHECK (tool_preset IN ('configured','none','read-only','default','full'));

@@ -8,6 +8,7 @@ import {join} from 'node:path';
 import {ModelRuntime, type ToolDefinition} from '@earendil-works/pi-coding-agent';
 import {fauxProvider, fauxAssistantMessage, fauxToolCall} from '@earendil-works/pi-ai';
 import {AgentRunner} from './runner.js';
+import {CONTEXT_LAYOUT_VERSION} from '../agent/prompt-context.js';
 
 const body = '证据正文😀'.repeat(1000);
 const assistant = (content: unknown[] = []) => ({role: 'assistant', content});
@@ -130,7 +131,7 @@ test('oversized fresh results become valid indices; errors, images, writes and n
   assert.deepEqual(project(projected), projected);
 });
 
-test('native request projection survives restore and preserves original session entries', async () => {
+for (const stable of [false, true]) test(`native read history survives restore, stable layout: ${stable}`, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'fate-recall-history-'));
   const runtime = await ModelRuntime.create({authPath: join(dir, 'auth.json'), modelsPath: join(dir, 'models.json'), refreshOnCreate: false});
   const faux = fauxProvider({provider: 'recall-fixture'});
@@ -142,11 +143,17 @@ test('native request projection survives restore and preserves original session 
       : name === 'record_fact' ? {fact_id: 42, ref: 'node:42', version: 3} : {ok: true})}], details: {}}),
   }));
   const options = {cwd: dir, agentDir: dir, resumeSessionPath: join(dir, 'session.jsonl'), modelRuntime: runtime,
-    model: faux.getModel(), systemPrompt: 'Local fixture', toolAllowlist: tools.map(t => t.name), customTools: tools};
+    model: faux.getModel(), systemPrompt: 'Local fixture', toolAllowlist: tools.map(t => t.name), customTools: tools,
+    ...(stable ? {contextLayout: CONTEXT_LAYOUT_VERSION} : {})};
   let runner: AgentRunner | undefined;
   const inspect = (context: {messages: unknown[]}) => {
     const serialized = JSON.stringify(context.messages);
-    assert.ok(serialized.includes('content_history_excerpt'));
+    assert.equal(serialized.includes('content_history_excerpt'), !stable);
+    if (stable) {
+      const read = (context.messages as ContextEvent['messages']).find(m => m.role === 'toolResult' && m.toolName === 'context_get');
+      assert(read?.role === 'toolResult');
+      assert.deepEqual(read.content, [{type:'text',text:JSON.stringify({items:[{ref:'node:42',version:3,content:body}]})}]);
+    }
     assert.ok(!serialized.includes('历史调用正文已保存至'));
     assert.ok(serialized.includes(body), 'original write arguments remain available to PI');
     return fauxAssistantMessage('done');

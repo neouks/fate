@@ -12,6 +12,7 @@ import {USAGE_STORAGE_ERROR} from './usage-outbox.js';
 import type {UsageScope} from '../db/usage-ledger.js';
 import {readWorkerTokenBudget} from '../db/worker-token-budget.js';
 import {readSessionPreferences,sessionProfile} from '../db/session-preferences.js';
+import {isOfficialDeepSeekFlash} from './deepseek-pricing.js';
 
 /** The management DTO and all role sessions use this same precedence and ordered chain. */
 export async function resolveModelProfiles(db:Database,taskID:number,role:string,context?:{conversationID?:number;profileID?:number;sessionKey?:string}) {
@@ -111,6 +112,10 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
       }});
     return {modelRuntime:runtime,model:runtime.getModel('series-router',`task-${taskID}-${role}`)!,streaming:profiles[0]?.streaming!==false,modelPolicy:{
       isStreaming(){return profiles[index]?.streaming!==false;},
+      cacheEconomyModel(){
+        const profile=profiles[index]!, model=sources[index]!.model;
+        return isOfficialDeepSeekFlash(profile.model,profile.baseURL)?{id:model.id,provider:model.provider}:undefined;
+      },
       setRuntimeID(id){runtimeID=id;},
       setScope(value){scope={...value};},
       setPurpose(value){purpose=value;},

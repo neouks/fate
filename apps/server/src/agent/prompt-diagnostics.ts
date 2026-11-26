@@ -17,6 +17,9 @@ export function systemPromptSize(system: string, tools: unknown[]) {
   const cwd = system.match(/<cwd>[\s\S]*?<\/cwd>/g)?.join('\n') ?? '';
   const role = system.match(/<role>[\s\S]*?<\/role>/)?.[0] ?? '';
   const protocol = system.match(/<host_protocol>[\s\S]*?<\/host_protocol>/)?.[0] ?? '';
-  const context = system.replace(role,'').replace(protocol,'').replace(skills,'').replace(cwd,'');
-  return { role_body:{...textSize(role),source:'resolved_role'}, host_protocol:{...textSize(protocol),source:'host'},task_context:textSize(context),system: textSize(system), skill_index: textSize(skills), sdk_context: textSize(cwd), tool_schemas: textSize(JSON.stringify(tools)) };
+  const shared = system.match(/<shared_protocol>[\s\S]*?<\/shared_protocol>/)?.[0] ?? '';
+  const context = system.replace(role,'').replace(protocol,'').replace(shared,'').replace(skills,'').replace(cwd,'').trim();
+  return { role_body:{...textSize(role),source:'resolved_role'}, host_protocol:{...textSize(protocol),source:'host'},
+    shared_protocol:{...textSize(shared),source:'host'},task_context:textSize(context),system: textSize(system),
+    skill_index: textSize(skills), sdk_context: textSize(cwd), tool_schemas: textSize(JSON.stringify(tools)) };
 }

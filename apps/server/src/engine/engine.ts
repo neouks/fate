@@ -1,9 +1,10 @@
+import {PriorityHintListener} from './priority-hint-listener.js';
 import {acquireRuntimeResources,withRuntimeResources,runtimeResourceMetrics,type RuntimeResourceLease} from './runtime-resources.js';
 import {ExecutionControlStop,executionControlReason} from '../agent/execution-control.js';
 import {streamChanges} from './stream-changes.js';
 import {ActivityOutbox,type ActivityJournal} from './activity-outbox.js';
 import {NativeActivityRecovery} from './native-activity-recovery.js';
-import {pendingPlannerWakeups,plannerWakeupReady,plannerHeartbeatDue} from './planner-wakeup.js';
+import {pendingPlannerWakeups,plannerWakeupReady,plannerHeartbeatDue,newPriorityHints} from './planner-wakeup.js';
 import {goalsBootstrap} from '../db/goals-bootstrap.js';
 import {blackboardRevision,markWorkerReleased,recoverWorkerSettlements} from '../db/worker-drafts.js';
 import {WorkerReleaseQueue} from './worker-release-queue.js';
@@ -92,6 +93,7 @@ interface TaskRuntime {
   todos: TodoStore;
   /** 单槽唤醒信号量：notify() 置位并唤醒；waitNotify 先消费再等待——防"waiter 注册前 notify 被丢"竞态。 */
   notifyPending: boolean;
+  priorityPending?: boolean;
   notifyWaiters: Array<() => void>;
   workerWaiters: Array<() => void>;
   started: boolean;
@@ -140,6 +142,7 @@ export class Engine {
   private scheduler?: ReturnType<typeof setInterval>;
   private pumping = false;
   private closing = false;
+  private priorityHints:PriorityHintListener;
   private dispatching = false;
   private dispatchWatchdog?:ReturnType<typeof setInterval>;
   private dispatchTimer?: ReturnType<typeof setTimeout>;
@@ -170,7 +173,7 @@ export class Engine {
   }
   private async pumpPlanners(){
     if(this.plannerPumping||this.closing)return;this.plannerPumping=true;
-    try{for(const [id,item] of this.plannerQueue){
+    try{for(const [id,item] of [...this.plannerQueue].sort((a,b)=>Number(!!b[1].rt.priorityPending)-Number(!!a[1].rt.priorityPending))){
       const {rt,resolve,terminal}=item;
       if(rt.stopped||rt.paused||(!terminal&&rt.settling)){this.plannerQueue.delete(id);resolve(false);continue;}
       if(rt.plannerReserved)continue;
@@ -250,6 +253,8 @@ export class Engine {
     this.graphMaintenance=new GraphMaintenance(db,taskID=>{const rt=this.tasks.get(taskID);return !!rt?.started&&!rt.stopped&&!rt.paused&&!rt.settling;});
     this.conversations=new ConversationService(db,modelResolver,dataDir,this,egressAddr);
     this.triggerScheduler=new TriggerScheduler(db);
+    this.priorityHints=new PriorityHintListener(db,taskID=>this.notify(taskID,undefined,{priority:true}));
+    void this.priorityHints.start();
 
   }
 
@@ -448,9 +453,10 @@ export class Engine {
 
   // ─── 唤醒原语 ─────────────────────────────────────────────────────────────
 
-  notify(taskID: number, trigger?: string): void {
+  notify(taskID: number, trigger?: string, options?:{priority?:boolean}): void {
     const rt = this.rt(taskID);
     if (!rt) return;
+    if(options?.priority)rt.priorityPending=true;
     if (trigger){rt.triggers.push('黑板控制状态已变化');void this.db.query("WITH saved AS (INSERT INTO blackboard_wakeups(exploration_id,event_key,kind) VALUES($1,$2,'control_changed') ON CONFLICT DO NOTHING RETURNING id) UPDATE explorations SET published_revision=published_revision+1 WHERE id=$1 AND EXISTS(SELECT 1 FROM saved)",[rt.expID,`control:${randomUUID()}`]).catch(()=>{});}
     rt.notifyPending = true;
     // Local wakeup is only a hint; durable admission and blackboard events decide execution.
@@ -504,14 +510,19 @@ export class Engine {
 
   private async plannerLoop(rt: TaskRuntime): Promise<void> {
     let retryAfter=0,lastPlannedAt=0,lastRevision=-1;
+    const attemptedPriorityHints=new Set<number>();
     while (!rt.stopped) {
       // Poll the durable inbox without invoking an LLM on each poll. Cross-instance
       // facts/checkpoints become visible even if a process-local notification is lost.
       const settings = await this.db.tasks().getTask(rt.taskID);
       await this.waitNotify(rt, Math.min(5000,Math.max(1,settings?.plan_heartbeat_seconds ? settings.plan_heartbeat_seconds * 1000 : this.cfg.heartbeatMs)));
       if (rt.stopped) break;
-      // debounce：吸收 800ms 内的突发变更。
-      await new Promise((r) => setTimeout(r, this.cfg.debounceMs));
+      // High-priority messages bypass debounce; a new notification can also
+      // interrupt a debounce already in progress. Remote events use the inbox.
+      const incoming=await pendingPlannerWakeups(this.db,rt.expID);
+      const priority=newPriorityHints(incoming,attemptedPriorityHints);
+      if(priority.length)rt.priorityPending=true;
+      if(!rt.priorityPending)await this.waitNotify(rt,this.cfg.debounceMs);
       if (rt.stopped || rt.paused || rt.settling) continue;
 
       const s = this.db.exploration(rt.expID);
@@ -534,8 +545,10 @@ export class Engine {
         }
         continue;
       }
-      if(Date.now()<retryAfter)continue;
       const wakeups=await pendingPlannerWakeups(this.db,rt.expID);
+      const newHints=newPriorityHints(wakeups,attemptedPriorityHints);
+      if(Date.now()<retryAfter&&!newHints.length)continue;
+      if(newHints.length)rt.priorityPending=true;
       const revision=await blackboardRevision(this.db,rt.expID);
       const heartbeat=Math.max(1,settings?.plan_heartbeat_seconds?settings.plan_heartbeat_seconds*1000:this.cfg.heartbeatMs);
       const inspect=plannerHeartbeatDue({now:Date.now(),lastPlannedAt,heartbeatMs:heartbeat,running:counts.running,
@@ -551,7 +564,9 @@ export class Engine {
       plannerController.signal.throwIfAborted();
       if(rt.stopped||rt.paused||rt.settling)continue;
       // Refresh after waiting for capacity; queued rounds acknowledge nothing.
-      const wakeups=(await this.db.query('SELECT id,node_id,kind FROM blackboard_wakeups WHERE exploration_id=$1 AND acknowledged_at IS NULL ORDER BY id LIMIT 50',[rt.expID])).rows;
+      const wakeups=await pendingPlannerWakeups(this.db,rt.expID);
+      for(const event of newPriorityHints(wakeups,attemptedPriorityHints))attemptedPriorityHints.add(Number(event.id));
+      rt.priorityPending=false;
       const revision=await blackboardRevision(this.db,rt.expID);
       // Durable settlement/control events are the wakeup authority, including
       // events whose result contains no new fact. Never discard one by a hash.
@@ -616,6 +631,7 @@ export class Engine {
           await acknowledgePlannerContext(db,rt.expID,planningRoundID,deliveredContextIDs);
           await db.query('UPDATE blackboard_wakeups SET acknowledged_at=now() WHERE exploration_id=$1 AND id=ANY($2::bigint[])',[rt.expID,deliveredWakeupIDs]);
         });
+        for(const id of deliveredWakeupIDs)attemptedPriorityHints.delete(Number(id));
         rt.triggers.splice(0,triggerCount);if(moreContext)this.notify(rt.taskID,"继续读取本轮未交付的领域变化");lastPlannedAt=Date.now();lastRevision=revision;retryAfter=0;
       }
       } finally { await turn.finish(); }
@@ -999,6 +1015,7 @@ export class Engine {
   }
 
   async shutdown(): Promise<void> {
+    await this.priorityHints.close();
     this.closing=true;clearInterval(this.scheduler);clearInterval(this.dispatchWatchdog);clearTimeout(this.dispatchTimer);
     for(const item of this.plannerQueue.values())item.resolve(false);this.plannerQueue.clear();
     await this.graphMaintenance.close();

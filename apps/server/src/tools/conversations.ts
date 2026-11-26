@@ -1,3 +1,4 @@
+import {hintTool} from './hints.js';
 import {ToolResultError} from './errors.js';
 import {reporterTrafficTools} from './reporter-traffic.js';
 import {archiveReport,prepareReproduction,attachStepTraffic,assembleReport,reproductionSchema,expandTrafficPackets} from '../evidence/reproduction.js';
@@ -27,7 +28,7 @@ export function conversationDomainTools(ctx:ToolRunContext,engine:Pick<Engine,'a
      },['description','goal']),
      make('pause_task','暂停指定任务',{task_id:{type:'integer'}},async a=>{const n=Number(a.task_id);await ctx.db.tasks().applyTaskPause(n);const result=await engine.pause(n);return {task_id:n,status:result.status,command_id:result.command_id};},['task_id']),
      make('resume_task','恢复指定任务并返回实际准入状态',{task_id:{type:'integer'}},async a=>{const n=Number(a.task_id);await engine.admitTask(n);return {task:await ctx.db.tasks().getTask(n)};},['task_id']),
-     make('add_task_hint','追加任务提示',{task_id:{type:'integer'},message:{type:'string'}},async a=>{const n=Number(a.task_id),t=await ctx.db.tasks().getTask(n);if(!t)throw new Error('任务不存在');const node=await ctx.db.exploration(t.exploration_id).addNode('hint',{text:String(a.message),source:'user_request',conversation_id:id},0,'active','auto',[]);engine.notify(n);await ctx.db.query("WITH saved AS (INSERT INTO blackboard_wakeups(exploration_id,event_key,kind,node_id) VALUES($1,$2,'control_changed',$3) ON CONFLICT DO NOTHING RETURNING id) UPDATE explorations SET published_revision=published_revision+1 WHERE id=$1 AND EXISTS(SELECT 1 FROM saved)",[t.exploration_id,`hint:${node}`,node]);return {saved:true,node_id:node};},['task_id','message']));
+     hintTool({...ctx,hooks:{...ctx.hooks,platform:engine}},'add_task_hint'));
    }
    {
      const reporter=role==='reporter';

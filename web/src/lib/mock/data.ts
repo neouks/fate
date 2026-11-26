@@ -3469,7 +3469,7 @@ export const settings: Settings = {
   python_interpreter: "/usr/bin/python3",
   workers: 3,
   planner_context_budget_tokens: 48000,
-  worker_context_budget_tokens: 0,
+  worker_context_budget_tokens: 64000,
   worker_total_token_limit: 10_000_000,
   llm_pool_enabled: true,
   llm_pool_bind_fallback: false,

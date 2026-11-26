@@ -1,4 +1,4 @@
-import {CONTEXT_ITEM_LIMIT_GUIDANCE,contextItemLimitError} from './input-contracts.js';
+import {contextItemLimitError} from './input-contracts.js';
 import {contextEvidence} from './context-evidence.js';
 import {unicodeLength,unicodeSlice} from '../unicode.js';
 import {ReadSelectionRequired,ReadVersionChanged,fieldReadOptions,type ReadCoordinate} from './read-coordinate.js';
@@ -182,8 +182,8 @@ function checkReadVersion(item:RecallItem,version:number|undefined,view:string){
   throw new ReadVersionChanged(item.version,version,{ref:item.ref,view,version,field:item.field??'',offset:0,...(item.max_chars!==undefined?{max_chars:item.max_chars}:{})});
 }
 export function contextGetTool(c:ToolRunContext){return domainTool<RecallArgs>({name:'context_get',readOnly:true,
-  description:'批量读取 node:ID、activity:ID、operation:ID、output:UUID、attachment:URL编码路径、traffic:UUID:request|response；证据引用按返回 offset_unit/next_item 续读；detail 为完整证据，output 为最终输出，parents 为上游，members 为冷图成员。推荐原样复制 next_item（含 field/version/offset）续读。field 使用 JSON Pointer；省略 field 或 field="" 均读取整个视图 JSON，所有分页语义一致；切换字段须从 offset=0 开始。fact 证据通常为 /payload/evidence，finding 证据通常为 /finding_detail/evidence，以 read_options 为准。offset 按 Unicode 字符计数。来源任务只读。',
-  parameters:{type:'object',properties:{items:{type:'array',minItems:1,maxItems:5,items:{type:'object',properties:{ref:{type:'string',pattern:'^((node|activity|operation):[1-9][0-9]*|session:[a-zA-Z0-9_-]+|(output|attachment|traffic):.+)$'},view:{type:'string',enum:['summary','detail','output','parents','members']},field:{type:'string',default:'',description:'JSON Pointer，例如 /payload/evidence、历史会话 /content。省略或空字符串始终选择整个视图 JSON，包括 offset>0 的续页；其偏移不能用于内嵌证据字段。推荐原样使用 next_item 续读。'},offset:{type:'integer',minimum:0},max_chars:{type:'integer',minimum:1,maximum:24000,description:'本条 Unicode 字符上限，同时受顶层总上限约束。'+CONTEXT_ITEM_LIMIT_GUIDANCE},version:{type:'integer',minimum:0,description:'图节点版本；session: 原文引用不使用此参数。'},cursor:{type:'string',description:'parents/members 关系页游标；按 next_cursor 续读，页内先读完 next_offset'}},required:['ref'],allOf:[{not:{required:['ref','max_chars'],properties:{ref:{pattern:'^(output|attachment|traffic):'}}}}]}},max_chars:{type:'integer',minimum:256,maximum:24000,description:'本次批量读取的总字符上限；items 内可另设每条上限。'}},required:['items']},
+  description:'按引用分页读取。detail=详情，output=输出，parents=上游，members=冷图成员。原样传 next_item 续读；仅在确需更长时指定 max_chars。field 选 JSON Pointer，省略或空串读整个视图，切换字段从 offset=0 开始。证据字段见 read_options。offset 按 Unicode 字符计数；来源任务只读。',
+  parameters:{type:'object',properties:{items:{type:'array',minItems:1,maxItems:5,items:{type:'object',properties:{ref:{type:'string',pattern:'^((node|activity|operation):[1-9][0-9]*|session:[a-zA-Z0-9_-]+|(output|attachment|traffic):.+)$'},view:{type:'string',enum:['summary','detail','output','parents','members']},field:{type:'string',default:'',description:'JSON Pointer，如 /payload/evidence。省略或空串始终读取整个视图；原样使用 next_item。'},offset:{type:'integer',minimum:0},max_chars:{type:'integer',minimum:1,maximum:24000,description:'本条 Unicode 字符上限，限图谱引用。'},version:{type:'integer',minimum:0,description:'图节点版本；session: 不传。'},cursor:{type:'string',description:'关系页游标，沿用 next_item。'}},required:['ref'],allOf:[{not:{required:['ref','max_chars'],properties:{ref:{pattern:'^(output|attachment|traffic):'}}}}]}},max_chars:{type:'integer',minimum:256,maximum:24000,description:'批量总字符上限。'}},required:['items']},
   prepareArguments(input) {
     const args=input as RecallArgs;
     if(Array.isArray(args?.items))for(const [index,item] of args.items.entries()){
@@ -195,7 +195,9 @@ export function contextGetTool(c:ToolRunContext){return domainTool<RecallArgs>({
   async run(args,ctx){
     if(!args.items&&args.ref){const result=await legacyContextGetTool(ctx).execute(ctx.toolCallID??'legacy-read',args as never,ctx.signal,undefined,{} as never);if(result.isError)throw new Error((result.content[0] as {text:string}).text);return JSON.parse((result.content[0] as {text:string}).text);}
     if(!args.items?.length||args.items.length>5)throw new Error('items 需要 1–5 个引用');
-    let budget=Math.min(24000,Math.max(256,args.max_chars??8000)),bytes=18000;
+    const economical=ctx.role==='planner'||ctx.role==='worker';
+    const explicitItemBudget=args.items.some(item=>item.max_chars!==undefined);
+    let budget=Math.min(24000,Math.max(256,args.max_chars??(economical&&!explicitItemBudget?2400:8000))),bytes=18000;
     const items=[];
     for(let i=0;i<args.items.length;i++){
       const item=args.items[i]!,view=item.view??'detail';
@@ -329,5 +331,5 @@ export async function workerLaunchContext(c:ToolRunContext,intentID:number){
     related_directions:peers.map(p=>({ref:`node:${p.id}`,state:p.state,owner:p.owner,summary:p.summary,objective:p.objective})),
     progress:progressSummary((await c.db.query('SELECT progress FROM worker_checkpoints WHERE intent_id=$1',[intentID])).rows[0]?.progress??node?.payload.progress),previous_result:resultSummary(node?.payload.previous_result),execution_stop:stopSummary(node?.payload.execution_stop),
     own_findings:await searchContext(c,{intent_id:intentID,types:['fact','finding'],limit:10}),
-    graph_access:{search:'context_search',detail:'context_get',note:'只执行当前意图；按结论汇总 record_fact，已验证漏洞用 report_finding，最后简洁总结。意图外的新增线索保留依据与未验证部分交回 Planner，不接续执行。private_observations 和 progress 是旧版历史材料，须复核后重新写回，不自动发布。'}};
+    graph_access:{search:'context_search',detail:'context_get',note:'只执行当前意图；执行中及时用 record_fact 保存已形成的结论并合并相关观察，已验证漏洞及时用 report_finding，最后简洁总结。意图外的新增线索保留依据与未验证部分交回 Planner，不接续执行。private_observations 和 progress 是旧版历史材料，须复核后重新写回，不自动发布。'}};
 }

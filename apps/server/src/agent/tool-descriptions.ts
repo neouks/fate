@@ -1,3 +1,5 @@
+import {HINT_DESCRIPTION} from './priority-hints.js';
+import previousIncremental from './fixtures/pre-series-incremental.json' with {type:'json'};
 import {HUMAN_INPUT_RULES} from '../pi/human-input.js';
 import {retireExplorationInstructions} from './retired-exploration-policy.js';
 import {normalizeGoalProofInstructions} from './goal-proof-policy.js';
@@ -19,7 +21,7 @@ export const PREVIOUS_CONTEXT_GET_DESCRIPTION = '按 items 读取引用；summar
 export const TOOL_DESCRIPTIONS: Record<string, string> = {
   add_intent: '创建工作意图。summary 说明要做什么和目的，asset_ids 引用相关资产，parent_ids/contract.basis 引用已有事实。每项只解决一个可独立验收的问题；本问题必要步骤与证据保留，依赖结果的后续工作另行派单，contract 按需填写。实际调用并核对逐项成功回执才算派单；已有相同工作不重复提交，局部交叉先核对已有产出。',
   dispatch_intents: '请求宿主下发已有待执行意图，仅 Main 可用；执行前检查任务状态和意图归属。',
-  record_fact: '保存新增事实。Worker 默认一个意图在收尾时把相关观察总结成一条 fact 一次写回，summary 概括综合结论，detail 汇总观察、方法、细节和限制，evidence 保留关键原文。只有确实独立、无法归并的结论才拆分。单条传 summary 等顶层字段；独立结论批量只传 facts 数组，不混用。asset_ids 仅列实际涉及资产，scope 描述实际验证范围。核对逐项回执，部分成功只重试失败项。',
+  record_fact: '执行中及时保存已形成的新结论，提交成功立即入图，不等意图结束。相关观察合并为一条 fact，summary 概括该结论，detail 汇总观察、方法、条件和限制，evidence 保留关键原文。只写增量，已保存内容引用即可；独立结论可分次写回，不按请求拆碎。单条传 summary 等顶层字段；独立结论批量只传 facts 数组，不混用。asset_ids 仅列实际涉及资产，scope 描述实际验证范围。核对逐项回执，部分成功只重试失败项。',
   asset_search: '检索本任务及直接来源资产摘要。普通检索提供 DSL，untested=true 查无明确范围测试记录的资产，不代表从未测试；legacy_tested 提示历史范围待核实。用 next_offset 续页，详情用 asset_get。',
   asset_get: '按 ids 和字段组读取资产；identity/fingerprint 默认返回，dns/params/auth/extra 按需选择。field 使用 JSON Pointer；next 参数原样续读 Unicode 正文。',
   insert_assets: '边发现边用 assets 数组登记资产。按 Schema 填写各类型字段：record_value 必须为数组，endpoint 使用 url/method/params，HTTP service 使用 url 和指纹，app 使用 app_name。results/errors 逐项返回，成功即入图，探索结论用 record_fact。',
@@ -52,6 +54,7 @@ const PREVIOUS_READ_CONTRACT_DESCRIPTIONS:Record<string,string> = {
   search_finding_traffic:'报告前按漏洞所属任务查找已有 HTTP 流量；query 为 URL 关键词。核对内容后才可绑定，不发起网络请求。',
 };
 Object.assign(TOOL_DESCRIPTIONS,{
+  add_hint:HINT_DESCRIPTION,add_task_hint:HINT_DESCRIPTION,
   asset_get:'按 ids 和字段组读取资产；identity/fingerprint 默认返回，dns/params/auth/extra 按需选择。field 必须位于选中的 fields 中。deferred 字段按其 read 原样读取，分页按 next 原样续读；切换字段不能沿用父级 index/offset。任一项失败则调用标为失败，成功项保留，只重试失败项。',
   read_tool_output:'按 output_ref 和 UTF-16 offset 读取工具 JSON 原文；next_offset 为下一页偏移，未读取的内容不能当作已确认信息。',
   search_worker_traces:'按 query 检索 Worker 活动（不含思考），返回命中片段；next_cursor 填入 before_id，或直接使用 next 续页。完整正文用 get_worker_trace 按 step_id 读取。',
@@ -75,7 +78,7 @@ export function effectiveToolDescription(name: string, code: string, stored?: un
   if(name==='add_intent'&&typeof stored==='string')stored=retireExplorationInstructions('add_intent',stored);
   if(name==='steer_work'&&stored==='给所属运行中 Worker 追加纠偏，PI 在工具回合边界交付；不扩大授权。')stored=undefined;
   // Exact known test placeholder only; preserve intentional custom descriptions.
-  if(name==='record_fact'&&[PREVIOUS_FACT_DESCRIPTION,describeToolContract('record_fact',PREVIOUS_FACT_DESCRIPTION),'EDITED DESC','边发现边按结论写回，成功立即入图；同一结论的相关观察合并，不按请求拆节点。asset_ids 明确实际涉及资产，缺省不继承意图范围；scope 简述实际验证、未测和限制，observation_type 区分实测、推断、负面或未知。缺项仍保存但不计覆盖，evidence 保留真实证据。'].includes(String(stored)))stored=undefined;
+  if(name==='record_fact'&&[previousIncremental.fact_description,describeToolContract('record_fact',previousIncremental.fact_description),PREVIOUS_FACT_DESCRIPTION,describeToolContract('record_fact',PREVIOUS_FACT_DESCRIPTION),'EDITED DESC','边发现边按结论写回，成功立即入图；同一结论的相关观察合并，不按请求拆节点。asset_ids 明确实际涉及资产，缺省不继承意图范围；scope 简述实际验证、未测和限制，observation_type 区分实测、推断、负面或未知。缺项仍保存但不计覆盖，evidence 保留真实证据。'].includes(String(stored)))stored=undefined;
   if(stored===PRE_CONVERGENCE_TOOL_DESCRIPTIONS[name] || name==='prove_goal'&&stored===REVIEWED_CONVERGENCE_PROVE_GOAL)stored=undefined;
   if(name==='report_finding'&&isPreviousFindingDescription(stored))stored=undefined;
   if(name==='report_conversation_finding'&&stored==='绑定任务的 Pentest 原子提交有证据的漏洞')stored=undefined;

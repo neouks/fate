@@ -20,6 +20,67 @@ test('legacy domain configuration resolves to PI native compression without chan
   }
 });
 
+for (const mode of ['split', 'unified', 'truncated'] as const) test(`${mode}: mid-turn compaction keeps the native cut and carries the current request`, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'fate-compaction-cut-'));
+  const runtime = await ModelRuntime.create({authPath:join(dir,'auth.json'),modelsPath:join(dir,'models.json'),refreshOnCreate:false});
+  const faux = fauxProvider({provider:'local-compaction-cut'});
+  await runtime.registerNativeProvider(faux.provider);
+  const runner = await AgentRunner.create({
+    cwd:dir,agentDir:dir,inMemory:true,modelRuntime:runtime,model:faux.getModel(),
+    systemPrompt:'Stable local fixture.',toolAllowlist:[],contextLayout:mode==='split'?'stable-prefix-v4':'stable-prefix-v5',
+    platform:{role:'planner',taskID:1,policy:{version:'domain-v1',compaction:'native',mcpLoading:'direct'}},
+    compactionSettings:{keepRecentTokens:128},
+    compactionInstructions:'FIXTURE_RULE_START\nKeep the inventory references.',
+  });
+  try {
+    faux.setResponses([fauxAssistantMessage('EARLIER_FACT'),fauxAssistantMessage('RECENT_RESPONSE '.repeat(150))]);
+    await runner.prompt('Earlier synthetic request');
+    await runner.prompt('CURRENT_REQUIREMENT');
+    const final = runner.sessionEntries.findLast(entry=>entry.type==='message'&&entry.message.role==='assistant');
+    assert(final);
+    const summarize = (context:{messages:unknown}) => {
+      const text=JSON.stringify(context.messages);
+      assert.match(text,/CURRENT_REQUIREMENT/);
+      assert.equal(text.split('FIXTURE_RULE_START').length,2);
+      return fauxAssistantMessage('KEEP_CURRENT_REQUIREMENT');
+    };
+    const combined = (context:{messages:unknown}) => {
+      assert.match(JSON.stringify(context.messages),/EARLIER_FACT/);
+      if(mode==='truncated'){
+        assert.match(JSON.stringify(context.messages),/CURRENT_REQUIREMENT/);
+        return fauxAssistantMessage('TRUNCATED_COMBINED_CHECKPOINT',{stopReason:'length'});
+      }
+      return summarize(context);
+    };
+    const earlier = (context:{messages:unknown}) => {
+      const text=JSON.stringify(context.messages);
+      assert.match(text,/EARLIER_FACT/);
+      assert.doesNotMatch(text,/CURRENT_REQUIREMENT/);
+      assert.equal(text.split('FIXTURE_RULE_START').length,2);
+      return fauxAssistantMessage('KEEP_EARLIER_FACT');
+    };
+    faux.setResponses(mode==='unified'?[combined]:[...(mode==='truncated'?[combined]:[]),earlier,summarize]);
+    await runner.compact();
+    assert.equal(runner.compactionDiagnostics.requests,mode==='unified'?1:mode==='truncated'?3:2);
+    const checkpoint=runner.sessionEntries.findLast(entry=>entry.type==='compaction');
+    assert.equal(checkpoint?.firstKeptEntryId,final.id);
+    assert.match(checkpoint?.summary??'',/KEEP_CURRENT_REQUIREMENT/);
+    assert.doesNotMatch(checkpoint?.summary??'',/TRUNCATED_COMBINED_CHECKPOINT/);
+    const original = runner.sessionEntries.find(entry=>entry.id===final.id);
+    assert.deepEqual(original,final);
+    faux.setResponses([context=>{
+      assert.match(JSON.stringify(context.messages[0]),/Stable local fixture/);
+      assert.match(JSON.stringify(context.messages),/KEEP_CURRENT_REQUIREMENT/);
+      assert.match(JSON.stringify(context.messages),/RECENT_RESPONSE/);
+      return fauxAssistantMessage('continued');
+    }]);
+    await runner.prompt('Continue the synthetic request');
+  } finally {
+    await runner.dispose();
+    await rm(dir,{recursive:true,force:true,maxRetries:3});
+  }
+});
+
 for (const [stopReason, expected] of [
   ['length', /达到模型输出长度上限.*原始会话已保留/],
   ['pending', /摘要模型请求失败/],

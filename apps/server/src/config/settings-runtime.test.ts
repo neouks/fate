@@ -87,7 +87,7 @@ test('settings drive native PI execution, task egress and live revocation',{skip
   const runner=await createTrackedRunner(db,task,role,{cwd:dir,agentDir:dir,inMemory:true,modelRuntime:runtime,model:faux.getModel(),systemPrompt:'Synthetic context fixture.',toolAllowlist:[],boundaryContext:()=>boundary.context()});
   try{for(const flag of [true,false,true]){await save({[`constraints_inject_${role}`]:flag});assert.ok(await boundary.guard('http_request'));faux.setResponses([context=>{seen.push(JSON.stringify(context));return fauxAssistantMessage('done');}]);await runner.prompt('check');assert.equal(seen.at(-1)!.includes('synthetic-constraint-marker'),flag);assert.equal(await boundary.guard('http_request'),undefined);}}
   finally{await runner.dispose();}
-  const policy=roleContextPolicy(role,128000,'16000');assert.equal(policy.thresholdTokens,16000);assert.equal(roleContextPolicy(role,128000,'0').mode,'capacity');
+  const policy=roleContextPolicy(role,128000,'16000');assert.equal(policy.thresholdTokens,16000);assert.equal(roleContextPolicy(role,128000,'0').mode,'working_set');
  });
  await t.test('Reporter loads automatic binding tools only when enabled, uses same-task evidence, and revocation stops writes',async()=>{
   const finding=Number((await db.query("INSERT INTO findings(task_id,name,vulnclass,severity,status,evidence) VALUES($1,'fixture','fixture','low','confirmed','local') RETURNING id",[task])).rows[0]!.id);

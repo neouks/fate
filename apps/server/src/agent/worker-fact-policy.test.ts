@@ -4,6 +4,7 @@ import historical from './fixtures/historical-assignment-prompts.json' with {typ
 import type {Database} from '../db/index.js';
 import {WORKER_PROMPT,systemRolePrompt} from './prompts.js';
 import {WORKER_FACT_GUIDANCE,WORKER_COMPLETION_GUIDANCE,normalizeWorkerInstructions,migrateWorkerFactPrompt,migrateWorkerInstructionCleanup} from './worker-fact-policy.js';
+import previousIncremental from './fixtures/pre-series-incremental.json' with {type:'json'};
 import {effectiveToolDescription} from './tool-descriptions.js';
 import {describeToolContract} from './tool-description-policy.js';
 
@@ -37,7 +38,7 @@ test('existing Worker default upgrades once and custom templates retain their hi
   assert.deepEqual(custom.versions,[]);
 });
 
-test('custom Worker prompts and closing overrides receive the fact summary contract',async () => {
+test('custom Worker prompts and closing overrides receive the incremental writeback contract',async () => {
   const db = {platform:() => ({getAgentByKey:async () => ({id:'worker'}),currentPrompt:async () => old+'\n用户补充要求'})} as unknown as Database;
   for (const override of [undefined,'仅收尾']) {
     const prompt = await systemRolePrompt(db,'worker',{},false,override);
@@ -49,10 +50,10 @@ test('custom Worker prompts and closing overrides receive the fact summary contr
 
 test('persisted fact tool descriptions upgrade raw and schema-expanded defaults',() => {
   const previous = '保存新增事实，相关观察合并为同一结论。单条传 summary 等顶层字段；批量只传 facts 数组，不混用。asset_ids 仅列实际涉及资产，缺省不继承意图范围；scope 描述实际验证范围。核对逐项回执。';
-  for (const stored of [previous,describeToolContract('record_fact',previous)]) {
+  for (const stored of [previous,describeToolContract('record_fact',previous),previousIncremental.fact_description,describeToolContract('record_fact',previousIncremental.fact_description)]) {
     const resolved = effectiveToolDescription('record_fact','unused',stored);
     assert.equal(resolved.source,'builtin');
-    assert.match(resolved.description,/一条 fact 一次写回/);
+    assert.match(resolved.description,/不等意图结束/);
   }
   assert.equal(effectiveToolDescription('record_fact','unused','用户自定义工具说明').source,'custom');
 });
@@ -61,11 +62,12 @@ const oldHeading='**边发现边写回**（写进图才算数，脑子/文字里
 const oldFact='同一结论的相关观察合并保存；独立结论分别写回，不规定一意图通常只能写一条事实。';
 test('selected custom/old prompts lose only shipped conflicts; current completion policy occurs once',async()=>{
  const custom='用户要求：关键结论必须独立复核两次；原始证据逐字保留。';
- for(const template of [oldHeading+'\n'+oldFact+'\n'+custom,WORKER_PROMPT,WORKER_PROMPT+'\n'+WORKER_COMPLETION_GUIDANCE]){
+ for(const template of [previousIncremental.worker_fact+'\n'+previousIncremental.worker_strategy+'\n'+custom,oldHeading+'\n'+oldFact+'\n'+custom,WORKER_PROMPT,WORKER_PROMPT+'\n'+WORKER_COMPLETION_GUIDANCE]){
   const db={platform:()=>({getAgentByKey:async()=>({id:'worker'}),currentPrompt:async()=>template})} as unknown as Database;
   for(const override of [undefined,oldHeading+'\n仅保存已有结果']){
    const prompt=await systemRolePrompt(db,'worker',{},false,override);
    assert.ok(!prompt.includes('每得一个结果立刻写'));assert.ok(!prompt.includes('不规定一意图通常只能写一条事实'));
+   assert.ok(!prompt.includes('在完成、受阻或预算收尾时用 record_fact 一次写回'));
    assert.equal(prompt.split(WORKER_FACT_GUIDANCE).length,2);assert.equal(prompt.split(WORKER_COMPLETION_GUIDANCE).length,2);
    assert.match(prompt,/用户明确要求复核、原证据失败或相互矛盾/);
    assert.match(prompt,/可选字段为空/);

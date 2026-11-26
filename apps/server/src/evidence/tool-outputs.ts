@@ -3,9 +3,14 @@ import type {Database} from '../db/index.js';
 import type {PoolClient} from 'pg';
 
 export function outputPage(id:string,body:string,offset=0){
- const start=Math.min(body.length,Math.max(0,Math.floor(Number.isFinite(offset)?offset:0))),end=Math.min(body.length,start+2000);
+ const start=Math.min(body.length,Math.max(0,Math.floor(Number.isFinite(offset)?offset:0)));
+ let end=Math.min(body.length,start+2000);
+ // Preserve UTF-16 offsets for existing callers. The next page starts before
+ // a full code point when the current boundary falls between its surrogates.
+ const high=body.charCodeAt(end-1),low=body.charCodeAt(end);
+ if(high>=0xd800&&high<=0xdbff&&low>=0xdc00&&low<=0xdfff)end--;
  return {ref:`output:${id}`,read:{items:[{ref:`output:${id}`,offset:start}]},output_ref:id,format:'json',offset_unit:'utf16',content:body.slice(start,end),offset:start,total:body.length,next_offset:end<body.length?end:null,
-  hint:'content 是完整工具 JSON 的一段；用 context_get(items=[{ref:"output:"+output_ref,offset:next_offset}]) 续读（UTF-16 偏移），不会省略数组成员。'};
+  hint:'content 为 JSON 原文片段；用 context_get 的 ref 和 next_offset（传入 offset）续读。'};
 }
 async function authorizationFingerprint(db:Database,taskID:number){
  const owners=[taskID,...(await db.query('SELECT source_task_id FROM task_relations WHERE task_id=$1 ORDER BY source_task_id',[taskID])).rows.map(r=>Number(r.source_task_id))];

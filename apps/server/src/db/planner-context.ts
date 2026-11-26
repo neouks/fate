@@ -15,7 +15,7 @@ export async function pendingPlannerContext(db:Database,taskID:number,expID:numb
     length(COALESCE(p.summary,p.text,''))>160 summary_truncated,
     jsonb_build_object('positive',left(n.payload->'follow_up'->>'positive',500),'question',left(n.payload->'follow_up'->>'question',500),'blocker',left(n.payload->'follow_up'->>'blocker',40)) follow_up,
     n.payload ? 'follow_up' has_follow_up,
-    left(p.observation_type,40) observation_type,n.payload->'scope' IS NOT NULL has_scope,
+    left(p.observation_type,40) observation_type,left(p.confidence,40) confidence,left(p.from_intent,32) from_intent,n.payload->'scope' IS NOT NULL has_scope,
     CASE WHEN jsonb_typeof(p.writeback)='object' THEN jsonb_strip_nulls(jsonb_build_object(
      'version',p.writeback->'version','asset_binding',left(p.writeback->>'asset_binding',40),
      'scope_status',left(p.writeback->>'scope_status',40),'coverage_eligible',p.writeback->'coverage_eligible',
@@ -38,7 +38,7 @@ export async function pendingPlannerContext(db:Database,taskID:number,expID:numb
      'recorded_at',left(p.execution_stop->>'recorded_at',64))) END execution_stop
     FROM exploration_nodes n
     CROSS JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(n.payload)='object' THEN n.payload ELSE '{}'::jsonb END)
-      p(summary text,text text,observation_type text,writeback jsonb,progress jsonb,execution_result jsonb,execution_stop jsonb)
+      p(summary text,text text,observation_type text,confidence text,from_intent text,writeback jsonb,progress jsonb,execution_result jsonb,execution_stop jsonb)
     JOIN tasks t ON t.exploration_id=n.exploration_id
     JOIN tasks current ON current.id=$1 AND current.exploration_id=$2 AND current.deleted_at IS NULL
     WHERE n.id=ANY($3::bigint[]) AND t.deleted_at IS NULL
@@ -54,7 +54,9 @@ export async function pendingPlannerContext(db:Database,taskID:number,expID:numb
       const progress=progressSummary(n.progress);if(progress)progress.attempted_count=Number(n.attempted_count);
       change={ref:`node:${n.id}`,source_task_id:Number(n.source_task_id),version:Number(n.content_version),kind:n.kind,state:n.state,
        summary:n.summary,...(n.summary_truncated?{summary_truncated:true}:{}),
-       ...(['fact','finding'].includes(String(n.kind))?{observation_type:n.observation_type??'unknown',writeback:n.writeback??{scope_status:'legacy_unspecified'},
+       ...(['fact','finding'].includes(String(n.kind))?{observation_type:n.observation_type??'unknown',confidence:n.confidence??'unknown',
+        ...(Number.isSafeInteger(Number(n.from_intent))&&Number(n.from_intent)>0?{intent_id:Number(n.from_intent)}:{}),
+        evidence_read:{ref:`node:${n.id}`,view:'detail',field:n.kind==='finding'?'/finding_detail/evidence':'/payload/evidence',version:Number(n.content_version)},writeback:n.writeback??{scope_status:'legacy_unspecified'},
         ...(n.has_follow_up?{follow_up:n.follow_up}:{}),
         ...(n.has_scope?{scope_read:{ref:`node:${n.id}`,field:'/payload/scope',version:Number(n.content_version)}}:{})}:{}),
        progress,result:resultSummary(n.result),execution_stop:stopSummary(n.execution_stop)};

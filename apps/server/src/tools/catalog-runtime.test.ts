@@ -89,6 +89,11 @@ test('catalog, native declarations and partial-read outcomes share one contract'
   const invoke=async(items:unknown[],max_chars?:number)=>tool.execute('read',validateToolArguments(tool,{type:'toolCall',id:'read',name:tool.name,arguments:{items,...(max_chars?{max_chars}:{})}}),undefined,undefined,{} as never);
   const explicit=await invoke([{ref:'node:'+long,offset:3000,version:0,view:'detail',field:''}]);assert.notEqual(explicit.isError,true);
   assert.deepEqual(rootContinuation,JSON.parse((explicit.content[0] as {text:string}).text).items[0]);
+  for(const maxChars of [undefined,2800]){
+   const page=await invoke([{ref:'node:'+long,max_chars:maxChars}]);
+   assert.notEqual(page.isError,true);
+   assert.equal(JSON.parse((page.content[0] as {text:string}).text).items[0].next_offset,maxChars??(role==='reporter'?3000:2400));
+  }
   const first=await invoke([{ref:'node:'+long},{ref:'node:'+short}]);assert.notEqual(first.isError,true);
   const pages=JSON.parse((first.content[0] as {text:string}).text);assert.equal(pages.items[0].field,'');assert.equal(pages.items[0].read_receipt.coordinate.field,'');
   assert(pages.items[0].next_item);assert.equal(pages.items[0].next_item.field,'');assert.match(pages.items[1].content,/saved local evidence/);

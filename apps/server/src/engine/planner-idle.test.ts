@@ -86,7 +86,15 @@ test('isolated 4898 idle reproduction, native model rounds, recovery and control
     const f=await fixture();
     const run=()=>runPlannerRound({db,taskID:f.task,expID:f.exp,goal:'核验合成结果',model,dataDir:dir,hooks:{},maxTurns:8,todos:new TodoStore(db),triggersText:'合成派单',onActivity:()=>{}});
     for(const expected of [1,0]){
-      faux.setResponses([fauxAssistantMessage([fauxToolCall('add_intent',{intents:[{summary:'核验用户提供的合成文本'}]})]),fauxAssistantMessage('已核对回执')]);
+      faux.setResponses([context=>{
+        if(expected===0){
+          const original=context.messages.findIndex(message=>message.role==='assistant'&&message.content.some(block=>block.type==='text'&&block.text==='已核对回执'));
+          assert(original>=0,'the next model request must keep the original final message');
+          const checked=context.messages.findIndex(message=>message.role==='user'&&JSON.stringify(message.content).includes('planner_receipt'));
+          assert(checked>original,'the checked receipt must follow the original final message');
+        }
+        return fauxAssistantMessage([fauxToolCall('add_intent',{intents:[{summary:'核验用户提供的合成文本'}]})]);
+      },fauxAssistantMessage('已核对回执')]);
       const result=await run();assert.match(result.lastAssistantText!,new RegExp(`提交意图 ${expected} 条`));
     }
     assert.equal((await db.query("SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind='intent'",[f.exp])).rows[0]!.count,'1');

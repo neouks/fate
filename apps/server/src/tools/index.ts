@@ -1,3 +1,4 @@
+import {hintTool} from './hints.js';
 import { conversationDomainTools } from './conversations.js';
 import {askUserTool} from '../pi/human-input.js';
 import {trafficSearchTool} from './traffic-search.js';
@@ -23,7 +24,7 @@ export function availableDomainTools(ctx: ToolRunContext, conversationOptions: P
   const tools: ToolDefinition[] = [askUserTool(), ...webAccessTools(ctx), contextGetTool(ctx),
     ...conversationDomainTools(ctx, ctx.hooks.platform, conversationOptions)];
   if (ctx.taskID > 0 && ctx.expID > 0) tools.push(
-    trafficSearchTool(ctx), contextSearchTool(ctx), graphOverviewTool(ctx, {forWorker: ctx.role === 'worker'}),
+    hintTool(ctx), trafficSearchTool(ctx), contextSearchTool(ctx), graphOverviewTool(ctx, {forWorker: ctx.role === 'worker'}),
     httpRequestTool(ctx), recordFactTool(ctx), insertAssetsTool(ctx), reportFindingTool(ctx),
     {...recordFactTool(ctx), name:'record_conversation_fact'}, {...reportFindingTool(ctx), name:'report_conversation_finding'},
     assetSearchTool(ctx), assetGetTool(ctx), listFindingsTool(ctx), addIntentTool(ctx), proveGoalTool(ctx),

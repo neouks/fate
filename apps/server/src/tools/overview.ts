@@ -85,7 +85,7 @@ async function buildGraphProjection(c:ToolRunContext,opts:OverviewOptions):Promi
   const smallNodes=async(kind:string,limit:number)=> (await c.db.query(`SELECT id,content_version,state,
    jsonb_build_object('text',left(payload->>'text',180),'summary',left(COALESCE(payload->>'summary',payload->>'body',''),1201),
     'member_count',CASE WHEN jsonb_typeof(payload->'member_ids')='array' THEN jsonb_array_length(payload->'member_ids') ELSE 0 END) payload
-   FROM exploration_nodes WHERE exploration_id=$1 AND kind=$2 AND ($2<>'digest' OR state='active')
+   FROM exploration_nodes WHERE exploration_id=$1 AND kind=$2 AND ($2 NOT IN ('digest','hint') OR state='active')
     AND exploration_node_readable($1,id) ORDER BY id DESC LIMIT $3`,[c.expID,kind,limit])).rows.map(r=>({id:Number(r.id),content_version:Number(r.content_version),state:String(r.state),payload:r.payload as Record<string,unknown>}));
   const goals=await smallNodes('goal',30),hints=await smallNodes('hint',10),digests=opts.currentOnly?[]:await smallNodes('digest',20);
   digests.sort((a,b)=>a.id-b.id);
@@ -179,7 +179,7 @@ async function buildGraphProjection(c:ToolRunContext,opts:OverviewOptions):Promi
     facts_total: factsCount,
     facts_total_hint: "使用 context_search 按 fact 类型检索摘要，context_get 按引用读取所需字段",
     findings_total: findingsCount,
-    active_hints: hints.filter((h) => h.state === "active").map((h) => ({ id: h.id, text: String(h.payload["text"]??"") })),
+    active_hints: hints.filter((h) => h.state === "active").map((h) => ({ id: h.id, text: String(h.payload["text"]??""), preview:true, read:{items:[{ref:`node:${h.id}`,field:"/payload/text",version:h.content_version,offset:0}]} })),
     cold_digests: digests
       .filter((d) => d.state === "active")
       .map((d) => {

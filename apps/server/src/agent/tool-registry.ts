@@ -14,7 +14,7 @@ export const DOMAIN_TOOL_NAMES = [
   'ask_user',
   'traffic_search','search_finding_traffic','bind_finding_traffic','web_search','fetch_content','get_search_content','context_search','context_get','graph_overview','asset_search','asset_get','insert_assets',
   'record_fact','report_finding','list_findings','http_request','add_intent','dispatch_intents',
-  'prove_goal','kill_work','steer_work','add_task_scope','todo_write','set_goals','set_constraints','register_user_target',
+  'add_hint','prove_goal','kill_work','steer_work','add_task_scope','todo_write','set_goals','set_constraints','register_user_target',
   'list_tasks','get_task','list_llm_profiles','spawn_task','pause_task','resume_task','add_task_hint',
   'get_finding','update_finding_report','record_conversation_fact','report_conversation_finding',
   'shell_open','shell_send','shell_read','shell_close','shell_list',
@@ -26,7 +26,9 @@ const supported = new Set([...NATIVE_TOOLS,...DOMAIN_TOOL_NAMES,...Object.keys(T
 // residency never grants a tool. Goals retains its fixed bootstrap protocol.
 const common = ['context_search','ask_user','context_get','record_fact'];
 const core:Record<string,string[]>={
-  worker:common,
+  // Keep the authorized writeback contract stable through the run. Adding its
+  // schema after a long history has accumulated can invalidate the cache.
+  worker:[...common,'report_finding'],
   planner:[...common,'graph_overview'],
   mainagent:common,
   goals:['context_search','context_get','set_goals','set_constraints','register_user_target'],

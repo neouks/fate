@@ -1,10 +1,11 @@
-import {directionFollowUps} from './direction-review.js';
+import {priorityHintContext} from './priority-hints.js';
+import {directionFollowUpContext,directionFollowUps} from './direction-review.js';
 import {nativeToolNames} from './native-tools.js';
 import {pendingHumanInputSources} from '../db/human-input.js';
 import {normalizeWorkerInstructions} from './worker-fact-policy.js';
 import {stoppedWorkerCriteria} from './worker-correction.js';
-import {workerMandate,plannerDispatchReminder,WORK_COORDINATION_GUIDANCE} from './worker-assignment.js';
-import {plannerConvergenceState} from './planner-convergence.js';
+import {stoppedAcceptanceIndices,plannerDispatchReminder,WORK_COORDINATION_GUIDANCE} from './worker-assignment.js';
+import {plannerConvergenceContext,plannerConvergenceState} from './planner-convergence.js';
 import {resolveShell} from '../config/execution.js';
 import {targetProxy} from '../egress/upstream.js';
 import {withRuntimeResources,type RuntimeResourceLease} from '../engine/runtime-resources.js';
@@ -16,7 +17,7 @@ import {beginPlannerDisplayRound,finishPlannerDisplayRound} from '../db/planner-
 import {goalsBootstrap,activeBootstrap,saveBootstrapGoals,noteGoalsToolResult,SERIES_GOALS_POLICY,type GoalsPhase} from '../db/goals-bootstrap.js';
 import {GOALS_STAGE_TOOLS,GOALS_STAGE_PROTOCOL,goalsStageVariables} from './goals-policy.js';
 import {assertActiveRole} from '../agent/retired-roles.js';
-import {plannerGrounding,plannerGroundingContext,plannerReceipt,projectPlannerReceipts} from './planner-grounding.js';
+import {plannerReceipt,plannerReceiptContext} from './planner-grounding.js';
 import {readPlannerDispatchPage} from '../db/planner-receipts.js';
 import {createPlannerStateReader} from './planner-live-state.js';
 import {WorkerOperationJournal} from '../db/operation-journal.js';
@@ -111,7 +112,7 @@ export interface ModelSource {
 
 /** 领域工具豁免 guard 的名单（写工具自行鉴权 / 只读无外联）。 */
 const GUARD_SKIP_TOOLS = new Set([
-  "tool_search",
+  "tool_search", "add_hint", "add_task_hint",
   'context_search','context_get','steer_work','kill_work',
   "insert_assets", "record_fact", "report_finding", "add_intent", "dispatch_intents",
   "prove_goal", "set_goals", "set_constraints", "register_user_target", "add_task_scope",
@@ -126,6 +127,7 @@ export function workerIntentToolRestriction(allowedTools: readonly string[] | un
   return {block:true,reason:'工具不在当前意图 allowed_tools 内'};
 }
 
+const WORKER_FINAL_JSON='调用工具时省略旁白。结束只返回 {"summary":"一句话结果或阻塞原因"}，summary 最多 160 字，无代码围栏，不复述回执。';
 /** Closing reads existing evidence; it cannot launch commands, MCP or custom exploration. */
 const WORKER_SETTLEMENT_TOOLS = [
   'record_fact','report_finding','insert_assets','asset_search','asset_get',
@@ -275,6 +277,7 @@ async function runWorkerSession(input:WorkerRunInput,active:NativeRunSession):Pr
   const overview = await workerLaunchContext(ctx,intent.id);
   const firstUser =
     `【意图相关上下文摘要（完整节点按引用查询）】\n${clampOutput(JSON.stringify(overview))}\n\n` +
+    `【锚定资产索引】\n${assetsJSON}\n\n` +
     `开始执行你的意图 #${intent.id}。`;
 
   // The native session owns progress persistence; writes go straight to the graph.
@@ -297,8 +300,15 @@ async function runWorkerSession(input:WorkerRunInput,active:NativeRunSession):Pr
     summaryTargetTokens:contextPolicy.summaryTargetTokens,
     reserveSettlementTurns: 2,
     stopOnFinalResponse: true,
-    boundaryContext: async()=>workerMandate(intent.id,intent.payload,contract,assetsJSON,
-      await stoppedWorkerCriteria(db,expID,intent.id))+'\n'+await constraints.context()+'\n'+await contextNeedBoundary(ctx),
+    contextPrefix:()=>constraints.context(),
+    assignmentContext:'【当前意图】\n'+JSON.stringify({intent_id:intent.id,summary:intent.payload.summary,contract,
+      ...(anchored.length?{anchor_asset_ids:anchored.slice(0,20),anchor_assets_total:anchored.length}:{})}),
+    persistBoundaryContext:true,
+    boundaryContext: async()=>{
+      const stopped = stoppedAcceptanceIndices(contract, await stoppedWorkerCriteria(db,expID,intent.id));
+      const needs=await contextNeedBoundary(ctx);
+      return [await priorityHintContext(ctx),JSON.stringify({stopped_acceptance:stopped}),needs].filter(Boolean).join('\n');
+    },
     compactionInstructions:CONTEXT_RETENTION_RULES,
     intentID:intent.id,
     cwd: runDir,
@@ -308,7 +318,7 @@ async function runWorkerSession(input:WorkerRunInput,active:NativeRunSession):Pr
     model: model.model,
     thinkingLevel: model.thinkingLevel,
     streaming: model.streaming,
-    systemPrompt: system+'\n\n'+CONTEXT_RETENTION_RULES,
+    systemPrompt: system+'\n\n'+CONTEXT_RETENTION_RULES+'\n宿主的 stopped_acceptance 列出已停止的原验收项下标，从 0 开始。停止的项不重做、不追加替代工作。纠偏仅可调整原目标和原授权内的方法、缩减验收范围或引用证据。\n'+WORKER_FINAL_JSON,
     customTools: tools,
     extensionFactories:execution.extensions,
     ...await roleResources(db, "worker", agentEnv.skillsDir),
@@ -321,7 +331,7 @@ async function runWorkerSession(input:WorkerRunInput,active:NativeRunSession):Pr
     wrapup: async ({reason}) => {
       // Natural completion ends immediately, including runs with no new observations.
       if (reason === 'settled') return undefined;
-      return { prompt: normalizeWorkerInstructions(input.wrapupPromptOverride ?? (rc.wrapupPrompt || WORKER_WRAPUP)) };
+      return { prompt: normalizeWorkerInstructions(input.wrapupPromptOverride ?? (rc.wrapupPrompt || WORKER_WRAPUP))+'\n'+WORKER_FINAL_JSON };
     },
     maxWrapupTurns: rc.wrapupMaxTurns || 2,
     settlementTools: WORKER_SETTLEMENT_TOOLS,
@@ -437,7 +447,7 @@ async function runPlannerSession(input:PlannerRoundInput,history?:PlannerHistory
   const ctx: ToolRunContext = runContext(db, taskID, expID, "planner", { todos, hooks: input.hooks,planningRoundID });
   const constraints=new ConstraintBoundary(db,expID,text=>input.onActivity?.({kind:'host_status',phase:'constraints',text},{worker:'planner'}),'planner');
   const executionGuard=roleExecutionGuard(ctx,input.extraGuard);
-  const tools = await applyToolBindings(db, "planner", plannerTools(ctx).filter((t) => !input.terminalOnly || !["add_intent", "add_task_scope", "steer_work", "kill_work"].includes(t.name)));
+  const tools = await applyToolBindings(db, "planner", plannerTools(ctx).filter((t) => !input.terminalOnly || !["add_intent", "add_hint", "add_task_hint", "add_task_scope", "steer_work", "kill_work"].includes(t.name)));
   const disabled = await disabledBuiltinTools(db, "planner");
   const prc = await agentRunConfig(db, "planner");
   const plannerBudget = agentBudgets(prc,{maxTurns:input.maxTurns,maxDurationMs:120_000});
@@ -447,7 +457,7 @@ async function runPlannerSession(input:PlannerRoundInput,history?:PlannerHistory
     plannerBudget.maxTurns=plannerBudget.maxTurns>0?Math.min(plannerBudget.maxTurns,input.maxTurns):input.maxTurns;
     plannerBudget.maxDurationMs=plannerBudget.maxDurationMs>0?Math.min(plannerBudget.maxDurationMs,120_000):120_000;
   }
-  const system = await systemRolePrompt(db, "planner", { Goal: goal }, input.terminalOnly, input.terminalOnly ? input.wrapupPromptOverride : undefined)+'\n\n'+PLANNER_READING_RULES+'\n'+PLANNER_TITLE_PROTOCOL+'\n'+WORK_COORDINATION_GUIDANCE;
+  const system = await systemRolePrompt(db, "planner", { Goal: '见宿主当前状态的 task_goal' }, input.terminalOnly, input.terminalOnly ? input.wrapupPromptOverride : undefined)+'\n\n'+PLANNER_READING_RULES+'\n'+PLANNER_TITLE_PROTOCOL+'\n'+WORK_COORDINATION_GUIDANCE;
 
   const overview = await buildGraphOverview(ctx);
   overview.asset_readers=tools.filter(t=>['asset_search','asset_get'].includes(t.name)).map(t=>t.name);
@@ -468,9 +478,9 @@ async function runPlannerSession(input:PlannerRoundInput,history?:PlannerHistory
     contextLayout: CONTEXT_LAYOUT_VERSION,
     cwd: workDir,
     extensionFactories:execution.extensions,
-    projectMessages:messages=>projectPlannerReceipts(messages,sessionEntries(),sessionEntries),
     guard:async g=>{await active?.flush();return (await constraints.guard(g.toolName))??await executionGuard(g);},
     settlementTools:[...GUARD_SKIP_TOOLS,"read","read_tool_output","read_attachment","traffic_body","shell_read","shell_list","shell_close"],
+    contextPrefix:()=>constraints.context(),
     boundaryContext:async()=>{
       await input.hooks.assertOwnership?.(db);
       const task=(await db.query('SELECT *,task_display_status(id) AS display_status FROM tasks WHERE id=$1 AND deleted_at IS NULL',[taskID])).rows[0];
@@ -478,7 +488,14 @@ async function runPlannerSession(input:PlannerRoundInput,history?:PlannerHistory
       const state=plannerCurrentState(await buildGraphOverview(ctx,{currentOnly:true}),todos.get(expID));
       const waiting=await pendingHumanInputSources(db,taskID);
       if(waiting.length)state.waiting_for_input=waiting;
-      return await constraints.context()+'\n【宿主当前状态，优先于历史摘要】\n'+JSON.stringify({task_status:task.display_status,paused:task.display_status==='paused',...state,grounding:plannerGroundingContext(await plannerGrounding(ctx,sessionEntries()))})+'\n【证据收敛与待确认状态】\n'+JSON.stringify(await plannerConvergenceState(db,taskID,expID))+'\n【重要线索与方向复核】\n'+JSON.stringify(await directionFollowUps(ctx))+'\n'+await contextNeedBoundary(ctx)+(waiting.length?'\nwaiting_for_input 中的执行正在等待用户回答；不要因等待而纠偏追加工作、重复派单或认定方向无意义。':'');
+      const convergence=await plannerConvergenceState(db,taskID,expID,{forPrompt:true});
+      const followUps=await directionFollowUps(ctx);
+      const needs=await contextNeedBoundary(ctx);
+      const hints = await priorityHintContext(ctx);
+      if (hints) delete state.active_hints;
+      return hints+'\n【宿主当前状态，优先于历史摘要】\n'+JSON.stringify({task_goal:task.goal??goal,task_status:task.display_status,...state})+
+        '\n【证据与方向索引】\n'+JSON.stringify({...plannerConvergenceContext(convergence),...(followUps.total?{follow_ups:directionFollowUpContext(followUps)}:{})})+'\n'+needs+
+        (waiting.length?'\nwaiting_for_input 正在等待用户回答；不要重复派单或因等待而纠偏。':'');
     },
     agentDir: path.join(dataDir, "pi-agent"),
     modelRuntime: model.modelRuntime,
@@ -500,7 +517,7 @@ async function runPlannerSession(input:PlannerRoundInput,history?:PlannerHistory
     summaryTargetTokens:contextPolicy.summaryTargetTokens,
     compactionInstructions:PLANNER_COMPACTION_RULES+'\n'+CONTEXT_RETENTION_RULES,
     wrapup: async ({reason}) => {
-      if(reason!=='settled')return {prompt:input.wrapupPromptOverride??(input.terminalOnly?PLANNER_TASK_TIMEOUT_WRAPUP:prc.wrapupPrompt||PLANNER_WRAPUP)};
+      if(reason!=='settled')return {prompt:(input.wrapupPromptOverride??(input.terminalOnly?PLANNER_TASK_TIMEOUT_WRAPUP:prc.wrapupPrompt||PLANNER_WRAPUP))+'\n'+PLANNER_TITLE_PROTOCOL};
       if(input.terminalOnly||dispatchReminded)return;
       dispatchReminded=true;
       const prompt=await plannerDispatchReminder(db,taskID,expID);
@@ -548,13 +565,14 @@ async function runPlannerSession(input:PlannerRoundInput,history?:PlannerHistory
     const savedInput=await ctx.plannerState();
     if(!savedInput||!(await readPlannerDispatchPage(db,savedInput,delivery.id,{leafID:runner.sessionLeafId})).input_saved)
       await runner.appendContextOnce(`planner:${delivery.id}`,delivery.input);
-    const res = await runner.prompt('处理本轮已交付的变化。以宿主当前状态为准，需要时读取图谱和历史原文，完成规划后直接总结。');
+    const res = await runner.prompt('按最新宿主状态处理本轮变化，完成后返回约定的短 JSON。');
     const checked=await plannerReceipt(ctx,runner.sessionEntries,delivery.id,res.stopReason??'completed');
     runner.appendSessionEntry('planner_grounded_result',checked);
     res.lastAssistantText=checked.summary;
     await plannerCounter.wrapped({...finalActivity,kind:'assistant_message_end',text:checked.summary,final:true}, {worker:'planner'});
     if(!res.aborted&&res.stopReason==='completed'){
       await input.hooks.assertOwnership?.(db);
+      await runner.appendContextOnce(`planner-receipt:${delivery.id}`,plannerReceiptContext(checked));
       runner.appendSessionEntry('planner_delivery_completed',{deliveryID:delivery.id,result:{aborted:res.aborted,stopReason:res.stopReason,lastAssistantText:res.lastAssistantText}});
     }
     await runner.acknowledgeNativeActivities();
@@ -599,7 +617,7 @@ async function runMainSession(input:MainChatInput,active:NativeRunSession):Promi
   const ctx: ToolRunContext = runContext(db, taskID, expID, "mainagent", { hooks,mainSegment:input.segment??0,userMessage:input.message });
   const tools = await applyToolBindings(db, "mainagent", mainTools(ctx));
   const disabled = await disabledBuiltinTools(db, "mainagent");
-  const system = await systemRolePrompt(db, "mainagent", { Goal: goal });
+  const system = await systemRolePrompt(db, "mainagent", { Goal: '见宿主当前状态的 task_goal' });
   const workDir = path.resolve(dataDir, "tasks", String(taskID));
   mkdirSync(workDir, { recursive: true });
   ctx.agentSessionState=active.snapshot;
@@ -610,16 +628,17 @@ async function runMainSession(input:MainChatInput,active:NativeRunSession):Promi
   const runner = await createTrackedRunner(db,taskID,"mainagent",{
     resourceLease:input.resourceLease,nativeActivity:input.nativeActivity,
     turnID:input.turnID,mainSegment:input.segment??0,
+    contextLayout: CONTEXT_LAYOUT_VERSION,
     stopWhen:async()=>receipts.length>0,
     guard:async g=>{await active.flush();return roleExecutionGuard(ctx,input.extraGuard)(g);},
     extensionFactories:execution.extensions,
     boundaryContext:async()=>{
       // A restored Main transcript can contain an old overview. Supply current
       // lifecycle state through PI's existing context hook, without another turn.
-      const task=(await db.query('SELECT task_display_status(id) AS status,task_display_reason(id) AS reason FROM tasks WHERE id=$1 AND deleted_at IS NULL',[taskID])).rows[0];
+      const task=(await db.query('SELECT goal,task_display_status(id) AS status,task_display_reason(id) AS reason FROM tasks WHERE id=$1 AND deleted_at IS NULL',[taskID])).rows[0];
       const goals=await db.query("SELECT id,goal_display_state(id) state FROM exploration_nodes WHERE exploration_id=$1 AND kind='goal' ORDER BY id LIMIT 10",[expID]);
-      return hostProtocol("mainagent")+constraintBlock(await loadConstraints(db,expID))+
-        '\n【当前任务实时状态；历史会话中的旧状态不能覆盖此状态】\n'+JSON.stringify({task_status:task?.status,status_reason:task?.reason,paused:task?.status==='paused',goals:goals.rows});
+      return constraintBlock(await loadConstraints(db,expID))+
+        '\n【当前任务实时状态】\n'+JSON.stringify({task_goal:task?.goal??goal,task_status:task?.status,status_reason:task?.reason,paused:task?.status==='paused',goals:goals.rows});
     },
     settlementTools:[...GUARD_SKIP_TOOLS,"read","read_tool_output","read_attachment","traffic_body","shell_read","shell_list","shell_close"],
     cwd: workDir,

@@ -59,7 +59,10 @@ export async function validateDirectionReviews(ctx:ToolRunContext,todos:TodoItem
 
 /** Unresolved positive observations survive recent-work windows and compaction. */
 export async function directionFollowUps(ctx:Pick<ToolRunContext,'db'|'taskID'|'expID'>){
- const rows=(await ctx.db.query(`SELECT n.id,n.content_version version,n.payload ? 'scope' has_scope,n.payload ? 'detail' has_detail,
+ const rows=(await ctx.db.query<{
+  id:string|number;version:number;has_scope:boolean;has_detail:boolean;positive:string|null;question:string|null;blocker:string|null;
+  review:{state:string;scope:string;reason:string;recovery:string;preview:boolean}|null;total:string|number;
+ }>(`SELECT n.id,n.content_version version,n.payload ? 'scope' has_scope,n.payload ? 'detail' has_detail,
   left(n.payload->'follow_up'->>'positive',240) positive,
   left(n.payload->'follow_up'->>'question',240) question,
   left(n.payload->'follow_up'->>'blocker',40) blocker,CASE WHEN decision.review IS NOT NULL THEN jsonb_build_object('state',decision.review->>'state','scope',left(decision.review->>'scope',240),'reason',left(decision.review->>'reason',240),'recovery',left(decision.review->>'recovery',160),'preview',true) END review,count(*) OVER() total
@@ -74,4 +77,11 @@ export async function directionFollowUps(ctx:Pick<ToolRunContext,'db'|'taskID'|'
  return {items:rows.map(({total,has_scope,has_detail,...r})=>({...r,scope_status:has_scope?'reported':'unspecified',ref:`node:${r.id}`,read_options:['/payload/evidence',...(has_scope?['/payload/scope']:[]),...(has_detail?['/payload/detail']:[])].map(field=>({ref:`node:${r.id}`,view:'detail',field,version:Number(r.version),offset:0}))})),
   total:Number(rows[0]?.total??0),has_more:Number(rows[0]?.total??0)>rows.length,
   meaning:'重要正向线索的有界摘要，完整内容按 read_options 读取。review 是模型决策且只适用于其 scope。关闭某种方法不会删除正向观察；不自动认定推测影响成立。结合当前待办、授权及活跃意图选择推进或暂缓；有更多时用 context_search 查询 follow_up 字段并读取原文。'};
+}
+
+export function directionFollowUpContext(value:Awaited<ReturnType<typeof directionFollowUps>>){
+ return {total:value.total,items:value.items.map(({id,read_options,review,...item})=>({...item,
+  fields:read_options.map(option=>option.field),
+  ...(review?{review:{state:review.state,scope:review.scope,reason:review.reason,recovery:review.recovery}}:{})})),
+  read_more:'用 context_get 按 ref、version 和 fields 读取原文；其余线索用 context_search 查询 follow_up。复核只适用于所列 scope。'};
 }

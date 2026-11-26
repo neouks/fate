@@ -97,13 +97,6 @@ export async function plannerGrounding(ctx:ToolRunContext,entries:readonly Sessi
   };
 }
 export type PlannerGrounding=Awaited<ReturnType<typeof plannerGrounding>>;
-/** Prompt-only projection. Exact hashes/intervals remain, but the coordinate
- * already repeated by each read row is represented once, not twice. The full
- * checked receipt is still stored in the native session and durable index. */
-export function plannerGroundingContext(value:PlannerGrounding){
-  return {...value,reads:value.reads.map(({coordinate,...read})=>coordinate?
-    {...read,offset_unit:coordinate.unit,format:coordinate.format}:read)};
-}
 export interface PlannerReceipt {
   version:1;delivery_id:string;raw_ref?:string;raw_message_hash?:string;summary:string;grounding:PlannerGrounding;
   planning_title?:string|null;submitted_intent_ids:number[];goals:Array<{id:number;state:string}>;
@@ -152,21 +145,15 @@ export async function plannerReceipt(ctx:ToolRunContext,entries:readonly Session
     unfinished_goal_total:unfinished,waiting_reason:waitingReason,
     ...(indexed?{dispatch_read:{ref:indexed.delivery_ref,view:'output'},unresolved_dispatch_total:indexed.unresolved_total,unresolved_dispatch_refs:indexed.unresolved_refs}:{}),goals,goals_total:goalsTotal,goals_truncated:goalsTotal>goals.length};
 }
-/** Project checked host receipts for subsequent requests. Never rewrite the JSONL.
- * Tool calls/results remain paired and untouched; originals stay recallable. */
-const receiptIndexes=new WeakMap<object,SessionIndex<Map<string|undefined,PlannerReceipt>>>();
-export function projectPlannerReceipts<T extends {role:string}>(messages:T[],entries:readonly SessionEntry[],owner?:object):T[]{
-  let index=owner?receiptIndexes.get(owner):undefined;
-  if(!index){index=new SessionIndex(()=>new Map<string|undefined,PlannerReceipt>(),(checked,e)=>{
-    if(e.type==='custom'&&e.customType==='planner_grounded_result'){const r=e.data as PlannerReceipt;checked.set(r.raw_message_hash,r);}
-  });if(owner)receiptIndexes.set(owner,index);}
-  const checked=index.update(entries);
-  return messages.map(m=>{
-    const r=m.role==='assistant'?checked.get(hash(m)):undefined;
-    if(!r)return m;
-    // A completed tool round still needs all its original toolCall blocks.
-    const content=(m as T&{content?:Array<{type:string}>}).content;
-    if(content?.some(b=>b.type==='toolCall'))return m;
-    return {...m,content:[{type:'text',text:r.summary}]};
-  });
+/** Append the checked result after the model's original final message. */
+export function plannerReceiptContext(receipt:PlannerReceipt){
+  return JSON.stringify({planner_receipt:{
+    planning_title:receipt.planning_title,
+    submitted_intent_total:receipt.submitted_intent_total,
+    unfinished_goal_total:receipt.unfinished_goal_total,
+    incomplete_reads:receipt.grounding?.incomplete_total,
+    waiting_reason:receipt.waiting_reason,
+    dispatch_read:receipt.dispatch_read,
+    raw_ref:receipt.raw_ref,
+  }});
 }

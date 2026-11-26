@@ -1,4 +1,5 @@
 import { availableDomainTools } from '../tools/index.js';
+import { CONTEXT_LAYOUT_VERSION } from '../agent/prompt-context.js';
 import {nativeToolNames} from '../agent/native-tools.js';
 import {acquireRuntimeResources,type RuntimeResourceLease} from './runtime-resources.js';
 import type {ActivityJournal} from './activity-outbox.js';
@@ -179,7 +180,6 @@ export class ConversationService {
    const attachment=await prepareAttachments(this.db,this.dataDir,id,claimed.run.attachments,'conversation');
    if(attachment.images.length&&!model.model.input.includes('image'))throw new Error('模型未启用图片输入');
    const prompt=await systemRolePrompt(this.db,role);
-   const taskContext=task?`\n\n【当前绑定任务】\n任务 #${taskID}：${task.description}\n用户目标：${task.goal}`:'';
    runner=await createTrackedRunner(this.db,taskID,role,{resourceLease,turnID,...model,...resources,cwd,agentDir:path.join(this.dataDir,'pi-agent'),resumeSessionPath:activeSession.file,signal:controller.signal,
     nativeActivity:{source:{scope:'conversation',scopeID:id,runID,token:lease.token,turnID},worker:'assistant',turn_id:turnID},flushNativeSession:activeSession.flush,
     canonicalSessionPath:activeSession.canonical,onSessionCompacted:async manager=>{await activeSession!.compact(manager);},archiveDiagnostics:activeSession.diagnostics,
@@ -187,7 +187,16 @@ export class ConversationService {
     ...agentBudgets(config,{maxTurns:30,maxDurationMs:1200_000}),maxWrapupTurns:config.wrapupMaxTurns||2,
     wrapup:()=>role==='reporter'&&pendingReports.size?{prompt:config.wrapupPrompt||hostProtocol('reporter')}:undefined,
     extensionFactories:execution?.extensions,
-    systemPrompt:prompt+taskContext+(task?constraintBlock(await loadConstraints(this.db,task.exploration_id)):''),customTools:bound,
+    contextLayout:CONTEXT_LAYOUT_VERSION,systemPrompt:prompt,customTools:bound,
+    boundaryContext:task?async()=>{
+      const current=(await this.db.query<{description:string;goal:string}>(
+        'SELECT description,goal FROM tasks WHERE id=$1 AND exploration_id=$2 AND deleted_at IS NULL',
+        [taskID,task.exploration_id],
+      )).rows[0];
+      if(!current)throw new Error('当前绑定任务已删除或变更');
+      return '【当前绑定任务】\n'+JSON.stringify({task_id:taskID,description:current.description,task_goal:current.goal})+
+        constraintBlock(await loadConstraints(this.db,task.exploration_id));
+    }:undefined,
     toolAllowlist:[...(execution?.names??[]),...bound.map(t=>t.name),...nativeToolNames(role,!!task).filter(n=>!disabled.has(n)),...(resources.mcpEntries?.length?['mcp__*']:[])],
     guard:async g=>{await activeSession!.flush();await lease.assert();await agentRunConfig(this.db,role);const permitted=await applyToolBindings(this.db,role,[{name:g.toolName}]);if(!permitted.length)return {block:true,reason:'工具已禁用或解除绑定'};return task?roleExecutionGuard(ctx)(g):undefined;},onActivity:persist},id);
    await this.db.query('UPDATE conversations SET session_file=$2 WHERE id=$1',[id,runner.sessionFile??path.join(cwd,'session.jsonl')]);

@@ -102,6 +102,11 @@ test('failed model calls reserve their ceiling and retry without replaying succe
   assert.ifError(transportAssertion);assert.equal(calls,1);assert.equal(requests,3);
   const measured=(await aggregateUsage(db,{taskID,intentID}))[0]!;
   assert.equal(measured.unknown_usage_calls,1);assert.equal(measured.usage_complete,false);
+  const wire = (await db.query("SELECT usage->'_wire' wire FROM llm_usage_ledger WHERE task_id=$1 ORDER BY created_at",[taskID])).rows.map(row=>row.wire);
+  assert.equal(wire.length,3);
+  assert.equal(wire[0].max_output_tokens,256);
+  assert.equal(wire[2].compared_to_previous,true);
+  assert(wire[2].system.shared_blocks>0);
   const occupied=(await budget())!;
   assert.equal(occupied.unverifiedReserve,ceiling);
   assert.equal(occupied.used,measured.input_tokens+measured.output_tokens+ceiling);

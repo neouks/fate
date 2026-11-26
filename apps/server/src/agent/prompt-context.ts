@@ -1,6 +1,6 @@
 import {clampOutput} from '../tools/define.js';
 
-export const CONTEXT_LAYOUT_VERSION = 'stable-prefix-v1';
+export const CONTEXT_LAYOUT_VERSION = 'stable-prefix-v7';
 
 /** Stable information first; current events last. Never drop a fact/version to gain cache hits. */
 export function plannerRoundMessage(overview:Record<string,unknown>,todos:unknown,changes:unknown[],events:unknown[],triggers:string):string {

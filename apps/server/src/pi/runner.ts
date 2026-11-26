@@ -19,7 +19,8 @@ import { platformMcpExtension,declaredToolNames,toolDiscoveryInstructions } from
 import {nativeCompactionExtension,type CompactionHealth} from './native-compaction.js';
 import {validatePlatformRunner,type PlatformPolicy} from './platform-policy.js';
 import {requestSize,systemPromptSize,textSize} from '../agent/prompt-diagnostics.js';
-import {stableToolPayload,hostTaskContext} from './request-prefix.js';
+import {compactHostTaskContext,createToolOrder,hostTaskContext,TOOL_ORDER_ENTRY} from './request-prefix.js';
+import {boundarySnapshot} from './boundary-snapshot.js';
 import {restrictRegisteredTools,wrapRegisteredTools} from './operation-tools.js';
 import {operationFingerprint} from '../db/operation-journal.js';
 import { randomUUID } from "node:crypto";
@@ -63,6 +64,18 @@ export type PiModel = NonNullable<CreateAgentSessionOptions['model']>;
 /** 思考级别（等价 pi-agent-core 的 ThinkingLevel） */
 export type PiThinkingLevel = Extract<AgentSessionEvent, { type: 'thinking_level_changed' }>['level'];
 
+export interface RunnerModelPolicy {
+  isStreaming?(): boolean;
+  cacheEconomyModel?(): {id: string; provider: string} | undefined;
+  onResponse(message: unknown): Promise<void>;
+  retry(signal?: AbortSignal): Promise<boolean>;
+  setPurpose?(purpose: 'conversation' | 'compaction'): void;
+  setRuntimeID?(id: string): void;
+  setScope?(scope: import('../db/usage-ledger.js').UsageScope): void;
+  finish?(): Promise<void>;
+  workerTokenBudget?(): Promise<WorkerTokenBudget | undefined>;
+}
+
 /** 工具门控决定：block=true 时工具不执行，reason 会作为错误工具结果返回给模型 */
 export interface ToolGuardDecision {
 	block: boolean;
@@ -104,6 +117,7 @@ export type WrapupBudget = (context: WrapupContext) => WrapupDecision | undefine
 type ClosingState = { active: boolean; reason?: WrapupContext['reason'];
   control?: {reason:GuardSettlementReason;prompt:string;limit:number;announced:boolean;excludedTool?:string} };
 const CLOSING_RULE = '已进入收尾阶段，停止新探索。bash、外部请求、MCP 等探索工具已停用，不要重试或排查工具环境。被宿主拒绝的调用未执行，不能当作目标响应或实测证据。仅读取已有证据、整理并提交本角色的最终结果；未完成的条件如实标记，不能继续探测来补齐。';
+const WORKSPACE_TOOLS = new Set(['bash','read','write','edit','find','grep','ls','shell_open']);
 function closingToolError(name: string, text: string | undefined, closing: ClosingState, tools?: readonly string[]) {
   // pi resolves inactive tools before tool_call. Preserve the real failure but
   // explain deliberate host deactivation in both the transcript and activity UI.
@@ -145,14 +159,20 @@ export interface AgentRunnerOptions {
   writeWorkspaceFile?: (absolutePath: string, content: string) => Promise<void>;
   /** Unknown external effects end at the native batch boundary, without a retry loop. */
   stopOnRecoveryBlock?:()=>boolean;
-  contextLayout?: 'stable-prefix-v1';
-  /** Host mandate at the request tail; rebuilt on session restore, never compacted away. */
+  contextLayout?: 'stable-prefix-v1' | 'stable-prefix-v2' | 'stable-prefix-v3' | 'stable-prefix-v4' | 'stable-prefix-v5' | 'stable-prefix-v6' | 'stable-prefix-v7';
+  /** Host mandate rebuilt on restore, never compacted away; v7 keeps it before history. */
   taskContext?: string;
   /** Host-owned durable completion; checked after paired tool results are saved. */
   stopWhen?: () => Promise<boolean>;
   /** Bounded Workers finish on a natural final response; queued input must not reopen them. */
   stopOnFinalResponse?: boolean;
   reserveSettlementTurns?: number;
+  /** Current, mostly invariant host state, placed after role policy and before conversation. */
+  contextPrefix?: () => Promise<string>;
+  /** Per-child assignment follows the shared task prefix, before its isolated PI history. */
+  assignmentContext?: string;
+  /** Commit changed Worker state through native PI boundaries; unchanged state is not resent. */
+  persistBoundaryContext?: boolean;
   boundaryContext?: () => Promise<string>;
   /** Request-only projection; native transcript stays immutable, including during compaction. */
   projectMessages?: (messages:import('@earendil-works/pi-coding-agent').ContextEvent['messages']) => import('@earendil-works/pi-coding-agent').ContextEvent['messages'];
@@ -177,7 +197,7 @@ export interface AgentRunnerOptions {
   boundedRunHistory?:boolean;
   onRequestSize?: (size: ReturnType<typeof requestSize>,purpose?:'conversation'|'compaction') => void | Promise<void>;
 	mcpGuard?: (server:string,method:string,tool?:string)=>Promise<void>;
-	modelPolicy?: { isStreaming?():boolean; onResponse(message: unknown): Promise<void>; retry(signal?:AbortSignal): Promise<boolean>; setPurpose?(purpose: 'conversation'|'compaction'):void; setRuntimeID?(id:string):void; setScope?(scope:import('../db/usage-ledger.js').UsageScope):void; finish?():Promise<void>; workerTokenBudget?():Promise<WorkerTokenBudget|undefined> };
+	modelPolicy?: RunnerModelPolicy;
 	signal?: AbortSignal;
 	maxTurns?: number;
 	maxDurationMs?: number;
@@ -345,6 +365,10 @@ export class AgentRunner {
         catch(error) { context.abort(); return {block:true,reason:String(error),terminate:true}; }
       });
     };
+    const orderTools = createToolOrder(() => {
+      const entry = sessionManager.getBranch().findLast(item => item.type === 'custom' && item.customType === TOOL_ORDER_ENTRY);
+      return entry?.type === 'custom' ? entry.data : undefined;
+    }, order => { sessionManager.appendCustomEntry(TOOL_ORDER_ENTRY, order); });
     const diagnosticsExtension: ExtensionFactory = api => {
       api.on('session_compact',async(_event,context)=>{
         if(!opts.onSessionCompacted)return;
@@ -354,9 +378,22 @@ export class AgentRunner {
           context.abort();
         }finally{invalidateNativeEntries();}
       });
-      api.on('before_agent_start',async event=>{
+      api.on('before_agent_start',async (event,context)=>{
         if(opts.liveAllowedSkills){const names=await opts.liveAllowedSkills();event.systemPromptOptions.skills=event.systemPromptOptions.skills.filter(s=>names.includes(s.name));}
         if(opts.contextLayout)event.systemPromptOptions.sections.cwd='实际工作目录见本次宿主执行上下文的 cwd；相对路径由工具在该目录解析。';
+        if(opts.persistBoundaryContext)try{
+          const draft=boundarySnapshot(context.sessionManager.buildSessionProjection().messages,await opts.boundaryContext?.()??'');
+          if(draft)return {message:draft};
+        }catch(error){hostContextFailure.error=new Error('宿主状态读取失败，停止模型请求',{cause:error});context.abort();}
+      });
+      api.on('turn_end',async(event,context)=>{
+        // Never reopen a completed run. Native boundary entries follow paired tool
+        // results, and PI commits them before the next assistant request.
+        if(!opts.persistBoundaryContext||!event.toolResults.length||event.outcome!=='completed'||finalResponse.done)return;
+        try{
+          const draft=boundarySnapshot(event.context.contextMessages,await opts.boundaryContext?.()??'');
+          if(draft)return {entries:[draft]};
+        }catch(error){hostContextFailure.error=new Error('宿主状态读取失败，停止模型请求',{cause:error});context.abort();}
       });
       api.on('context_with_system',async(event,context)=>{
         try{
@@ -393,20 +430,55 @@ export class AgentRunner {
         try {
         await refreshTokenBudget();
         // Keep legacy feedback in the audit session, never in Agent coordination.
-        let messages=projectRecallHistory(opts.projectMessages?.(event.messages)??event.messages);
-        if(opts.contextLayout)messages.push({role:'custom',customType:'host_task_context',display:false,timestamp:Date.now(),content:hostTaskContext(opts.cwd,opts.taskContext)});
+        const projected = opts.projectMessages?.(event.messages) ?? event.messages;
+        // A moving read window rewrites an already sent prefix. Native
+        // compaction is the history boundary for stable-layout sessions.
+        const messages = opts.contextLayout ? [...projected] : projectRecallHistory(projected);
+        const sharedLayout = opts.contextLayout === 'stable-prefix-v7';
+        const compactTail = sharedLayout || opts.contextLayout === 'stable-prefix-v3' || opts.contextLayout === 'stable-prefix-v4' || opts.contextLayout === 'stable-prefix-v5' || opts.contextLayout === 'stable-prefix-v6';
+        const prefix: typeof messages = [];
+        const tail: string[] = [];
+        const append = (customType:string,content:string) => {
+          if (compactTail) tail.push(content);
+          else messages.push({ role:'custom', customType, display:false, timestamp:Date.now(), content });
+        };
+        if (compactTail) {
+          // Workspace identity is fixed for the session. Discovery and
+          // closing change the callable tools, not this context segment.
+          const hasWorkspace = (sharedLayout ? declared : api.getActiveTools()).some(name => WORKSPACE_TOOLS.has(name));
+          const task = compactHostTaskContext(hasWorkspace ? opts.cwd : undefined, opts.taskContext);
+          if (task) {
+            if(sharedLayout)prefix.push({role:'custom',customType:'host_task_context',display:false,timestamp:0,content:task});
+            else append('host_task_context', task);
+          }
+        } else if (opts.contextLayout) {
+          append('host_task_context',hostTaskContext(opts.cwd,opts.taskContext));
+        }
         const current=await opts.boundaryContext?.();
-        if(current)messages.push({role:'custom',customType:'blackboard_boundary',content:current,display:false,timestamp:Date.now()});
+        if(opts.persistBoundaryContext){
+          // Recheck immediately before every request, including after compaction.
+          // A racing hint/revocation must take effect even before the next native boundary.
+          const draft=boundarySnapshot(messages,current??'');
+          if(draft)messages.push({role:'custom',customType:draft.customType,content:draft.content,details:draft.details,display:false,timestamp:0});
+        }else if(current)append('blackboard_boundary',current);
+        // Revalidate the authoritative version at each request. The original PI
+        // transcript stays intact, and an actual revision invalidates this prefix once.
+        const fixed=await opts.contextPrefix?.();
+        if(opts.assignmentContext)prefix.unshift({role:'custom',customType:'host_assignment',display:false,timestamp:0,content:opts.assignmentContext});
+        if(fixed)prefix.unshift({role:'custom',customType:'host_context_prefix',display:false,timestamp:0,content:fixed});
+        messages.unshift(...prefix);
         if(opts.settlementTools){
           const budget=wrapupContext(closing.reason??'settled');
           // Current host state takes precedence over old budget notices on resume.
           // This projection does not grow the persisted conversation each turn.
-          messages.push({role:'custom',customType:'execution_budget',display:false,timestamp:Date.now(),content:
+          if (!compactTail || closing.active || tokenClosingPrompt || closing.control ||
+            budget.remainingRequests !== undefined && budget.remainingRequests <= 4) append('execution_budget',
             '【本次执行预算，以此为准】'+(budget.remainingRequests===undefined?'配置为不限模型请求轮数；时间限制、暂停和授权仍生效。':`已用 ${budget.usedRequests} 次，剩余最多 ${budget.remainingRequests} 次模型请求（含收尾和压缩）；工具失败后的重试也占用轮数。`)+
             (closing.active ? CLOSING_RULE : '当前仍在执行阶段；完成本意图即可提交，不必用满预算。')+
             (tokenClosingPrompt ? `\n${tokenClosingPrompt}` : '')+
-            (closing.control?`\n【宿主收尾，以此为准】${closing.control.prompt}；剩余最多 ${Math.max(0,requestLimit()-turns-compactionHealth.requests)} 次请求（含压缩）。写回已有观察并总结，不重试探测。`:'' )});
+            (closing.control?`\n【宿主收尾，以此为准】${closing.control.prompt}；剩余最多 ${Math.max(0,requestLimit()-turns-compactionHealth.requests)} 次请求（含压缩）。写回已有观察并总结，不重试探测。`:''));
         }
+        if (tail.length) messages.push({role:'custom',customType:'host_request_tail',display:false,timestamp:Date.now(),content:'【宿主状态】\n'+tail.join('\n')});
         return {messages};
         } catch(error) {
           // PI reports extension errors, but may otherwise continue with the
@@ -427,7 +499,7 @@ export class AgentRunner {
         if(finalResponse.done){context.abort();return event.payload;}
         if(hostContextFailure.error){context.abort();return event.payload;}
         if(closing.active)enterClosing();
-        const payload=opts.contextLayout?stableToolPayload(event.payload):event.payload;
+        const payload=opts.contextLayout?orderTools(event.payload):event.payload;
         await opts.onRequestSize?.(requestSize(payload));
         return payload;
       });
@@ -815,7 +887,9 @@ export class AgentRunner {
 			}
 			case 'message_end':
 				if (event.message.role === 'assistant') {
-					this.modelError = event.message.stopReason === 'error' ? event.message.errorMessage ?? '模型调用失败' : undefined;
+          this.modelError = event.message.stopReason === 'error'
+            ? event.message.errorMessage ?? '模型调用失败'
+            : event.message.stopReason === 'length' ? '模型响应达到输出上限，返回内容可能不完整' : undefined;
 					const thinking = assistantThinking(event.message);
 					if (thinking) {
 						this.emitActivity({ kind: 'assistant_message_end', text: thinking, streamID: this.streamID, isThinking: true });
@@ -1020,7 +1094,10 @@ export class AgentRunner {
     if(this.hostContextFailure.error)throw this.hostContextFailure.error;
   }
 
-  get compactionDiagnostics(){const {requests,completed,failed,cancelled=0}=this.compactionHealth;return {requests,completed,failed,cancelled};}
+  get compactionDiagnostics(){
+    const {error: _error,cancelled=0,...counts}=this.compactionHealth;
+    return {...counts,cancelled};
+  }
   get runHistoryDiagnostics(){return {...this.runHistory};}
 
   get activeToolNames(){return this.session.getActiveToolNames();}
@@ -1030,7 +1107,9 @@ export class AgentRunner {
     const names = new Set(this.session.getActiveToolNames());
     const tools = this.session.getAllTools().filter(t => names.has(t.name)).map(t => ({name:t.name,description:t.description,parameters:t.parameters}));
     return {...systemPromptSize(this.session.systemPrompt, tools),context_layout:this.opts.contextLayout??'legacy',
-      host_task_context:{...textSize(this.opts.contextLayout?hostTaskContext(this.opts.cwd,this.opts.taskContext):''),source:'host_request_tail'}};
+      host_task_context:{...textSize(this.opts.contextLayout?hostTaskContext(this.opts.cwd,this.opts.taskContext):''),source:this.opts.contextLayout==='stable-prefix-v7'?'host_context_prefix':'host_request_tail'},
+      assignment_context:{...textSize(this.opts.assignmentContext??''),source:'after_shared_task_prefix'},
+      boundary_mode:this.opts.persistBoundaryContext?'native_snapshot_on_change':'request_tail'};
   }
 
 	/** 在当前 runner 之外按路径恢复一个新 runner（同一 modelRuntime 可复用） */

@@ -33,8 +33,8 @@ export function recordFactTool(ctx: ToolRunContext) {
   return domainTool<RecordFactArgs>(
     {
       name: "record_fact",
-      description: "Worker 默认在意图收尾时将相关观察汇总为一条 fact 一次写回，细节放 detail，必须附 evidence。只有确实独立、无法归并的结论才用 facts 批量提交；核对逐项回执。",
-      promptSnippet: "汇总相关观察后写回事实，细节放 detail，附真实证据",
+      description: "执行中及时保存已形成的新结论，成功立即入图，不等意图结束。相关观察合并，独立结论可分次或用 facts 批量写回；只写增量，细节放 detail，必须附 evidence，核对逐项回执。",
+      promptSnippet: "及时写回已形成的结论，合并相关观察，附真实证据",
       parameters: {
         type: 'object',
         additionalProperties: false,

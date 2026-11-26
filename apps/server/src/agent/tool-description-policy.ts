@@ -29,11 +29,12 @@ export function roleToolDescription(name:string,resolved:{description:string;sou
   if (name==='get_finding' && role==='reporter') return resolved.description+' content 为分页 JSON，含原始 evidence、reproduction 和 traffic_evidence 流量绑定；按 next_offset 读完后合并理解。已生成且可由结构化字段精确还原的重复 report 不再返回；其他历史报告保留。';
   if (name === 'update_finding_report') return resolved.description + (role === 'reporter'
     ? ' ' + REPORTER_SAVE_GUIDANCE : ' 提交 report_sections 或兼容的非空 report。');
+  if (name==='context_get') return mandatoryToolContract(name,
+    '批量读取授权引用。summary=索引，detail=详情，output=结果，parents=上游，members=冷图成员。来源任务只读。'+
+    (role==='planner'?' session: 原文用 field=/content。':''));
   let description = resolved.description;
   if (role !== 'planner' && name === 'context_search')
     description = description.replace(' Planner 可用 source=planner_session 检索本任务历史规划原文；历史不能代替实时图查询。','');
-  if (role !== 'planner' && name === 'context_get')
-    description = description.replace(' Planner 可读本任务 session: 条目，field=/content 续读历史原文。','');
   return description;
 }
 
@@ -47,6 +48,11 @@ export const CONTEXT_READ_PAGING_GUIDANCE = '省略 field 或 field="" 始终读
 
 /** Runtime requirements cannot be replaced by editable business guidance. */
 export function mandatoryToolContract(name: string, description: string): string {
+  if(name==='steer_work'){
+    const guidance='纠偏提交后立即取消当前模型或工具调用，确认停止后在原会话应用；不等待回合自然结束，不重放已完成操作。';
+    description=description.replaceAll('运行中纠偏（不打断）','立即中断并纠偏');
+    return description.includes(guidance)?description:description+' '+guidance;
+  }
   const contract = name === 'context_get' ? CONTEXT_ITEM_LIMIT_GUIDANCE : name === 'add_intent' ? INTENT_RETRY_GUIDANCE : undefined;
   if(!contract)return description;
   // Replace only the exact shipped suffix; retain user-authored business guidance.

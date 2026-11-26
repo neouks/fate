@@ -1,10 +1,48 @@
 import {createAssistantMessageEventStream} from '@earendil-works/pi-ai';
-import {compact,type ExtensionFactory} from '@earendil-works/pi-coding-agent';
+import {compact,estimateTokens,type ExtensionFactory,type SessionEntry} from '@earendil-works/pi-coding-agent';
 import type {AgentRunnerOptions} from './runner.js';
 import {TOKEN_LIMIT_REACHED,TOKEN_USAGE_UNCERTAIN} from '../db/worker-token-budget.js';
 import {requestSize} from '../agent/prompt-diagnostics.js';
+import {projectRecallHistory} from './recall-history.js';
+import {flashPeakCost} from './deepseek-pricing.js';
+import {HOST_BOUNDARY_SNAPSHOT} from './boundary-snapshot.js';
 
-export interface CompactionHealth {error?:Error; requests:number; completed:number; failed:number; cancelled?:number;}
+export interface CompactionHealth {error?:Error; requests:number; completed:number; failed:number; cancelled?:number;deferred?:number;cacheDeferred?:number;}
+const DEFERRED_COMPACTION='fate_compaction_deferred_v1';
+const DEFER_INTERVAL_MS=120_000;
+type DeferredCompaction={model:string;provider:string;tokens:number;retryAt:number};
+
+class CompactionLengthError extends Error {
+  constructor(){super('摘要未完整生成（达到模型输出长度上限），原始会话已保留');}
+}
+
+function reuseWarmContext(opts:AgentRunnerOptions, entries:readonly SessionEntry[], tokens:number, window:number, remaining:number):boolean {
+  const policy=opts.contextPolicy, route=opts.modelPolicy?.cacheEconomyModel?.();
+  if(!route||policy?.mode!=='working_set'||policy.budgetSource!=='automatic')return false;
+  // Only a bounded extension of the working set. Explicit budgets, manual
+  // checkpoints and overflow recovery remain under the SDK's original policy.
+  if(tokens<=0||tokens>=Math.min(policy.thresholdTokens*2,Math.floor(window/4)))return false;
+  for(let i=entries.length-1;i>=0;i--){
+    const entry=entries[i]!;
+    if(entry.type==='compaction')return false;
+    if(entry.type!=='message'||entry.message.role!=='assistant')continue;
+    const message=entry.message;
+    if(message.model!==route.id||message.provider!==route.provider||!['stop','toolUse'].includes(message.stopReason))return false;
+    const {input,cacheRead,cacheWrite}=message.usage;
+    const total=input+cacheRead+cacheWrite;
+    const ratio=cacheRead/total;
+    if(!Number.isFinite(total)||total<=0||!Number.isFinite(ratio)||ratio<0.95||ratio>1)return false;
+    // Compare a short continuation with a cold pass over the removed history.
+    // The hit ratio also charges the portion likely to miss. Summary output
+    // and re-caching are additional costs on the compaction side.
+    const removed=tokens-policy.compactionSettings.keepRecentTokens;
+    const horizon=Math.min(16,remaining);
+    const cached=removed*horizon*ratio;
+    const uncached=removed*horizon*(1-ratio);
+    return removed>0&&horizon>0&&flashPeakCost(cached,uncached,0)<flashPeakCost(0,removed,0);
+  }
+  return false;
+}
 
 /** Native pi owns the cut point, retained tool pairs, transcript and compaction entry. */
 export function nativeCompactionExtension(opts:AgentRunnerOptions,health:CompactionHealth,remaining:()=>number=()=>Infinity):ExtensionFactory {
@@ -13,67 +51,128 @@ export function nativeCompactionExtension(opts:AgentRunnerOptions,health:Compact
       opts.modelPolicy?.setPurpose?.('compaction');
       health.error=undefined;
       const signal=AbortSignal.any([event.signal,AbortSignal.timeout(60_000),...(opts.signal?[opts.signal]:[])]);
+      const model=ctx.model??opts.model;
+      const resilient=opts.contextLayout==='stable-prefix-v7'||opts.contextLayout==='stable-prefix-v6'||opts.runtimeKind==='compaction';
+      const tokens=event.preparation.tokensBefore;
+      // Threshold maintenance can wait briefly when the real provider window
+      // has ample room. Overflow and manual requests always require a valid checkpoint.
+      const canDefer=resilient&&event.reason==='threshold'&&tokens>0&&tokens<=model.contextWindow/2;
       try{
         signal.throwIfAborted();
-        const model=ctx.model??opts.model;
-        const request=async(context:Parameters<typeof opts.modelRuntime.completeSimple>[1])=>{
-        if(opts.summaryTargetTokens)context={...context,messages:[{role:'system',content:`摘要尽量控制在约 ${opts.summaryTargetTokens} token 内；优先保留必要依据、未完成事项和可召回引用，不复制长篇原文。`,timestamp:Date.now()},...context.messages]};
-        // Native split-turn summaries do not inherit compact() customInstructions.
-        // Apply retention requirements to every physical summary request as well.
-        if(opts.compactionInstructions&&!JSON.stringify(context.messages).includes(opts.compactionInstructions))
-          context={...context,messages:[{role:'system',content:opts.compactionInstructions,timestamp:Date.now()},...context.messages]};
-        for(let attempt=0;attempt<3;attempt++){
-          signal.throwIfAborted();
-          if(remaining()<=0)throw new Error('模型请求预算已用尽，保留原始会话等待恢复');
-          health.requests++;
-          let response;
-          try{
-            response=await opts.modelRuntime.completeSimple(model,context,{signal,reasoning:opts.thinkingLevel==='off'?undefined:opts.thinkingLevel,cacheRetention:'none',
-              onPayload:async payload=>{await opts.onRequestSize?.(requestSize(payload),'compaction');}});
-          }catch{
-            await opts.modelPolicy?.onResponse({stopReason:signal.aborted?'aborted':'error',errorMessage:'摘要模型请求失败'});
-            signal.throwIfAborted();
-            if(attempt<2&&await opts.modelPolicy?.retry(signal))continue;
-            throw new Error('摘要模型请求失败');
-          }
-          // Each attempt, including failed summaries, is audited and counted exactly once.
-          await opts.modelPolicy?.onResponse(response);
-          const u=response.usage;
-          if(u)await opts.onActivity?.({kind:'usage',input:u.input,output:u.output,cacheRead:u.cacheRead,cacheWrite:u.cacheWrite});
-          signal.throwIfAborted();
-          if(response.stopReason==='error'){
-            if(response.errorMessage?.startsWith(TOKEN_LIMIT_REACHED) || response.errorMessage?.startsWith(TOKEN_USAGE_UNCERTAIN))
-              throw new Error(response.errorMessage);
-            if(attempt<2&&await opts.modelPolicy?.retry(signal))continue;
-            throw new Error('摘要模型请求失败');
-          }
-          if(response.content.some(b=>b.type==='toolCall'))
-            throw new Error('摘要返回了工具调用，原始会话已保留');
-          if(response.stopReason!=='stop'){
-            const reason=response.stopReason==='length'?'达到模型输出长度上限':response.stopReason;
-            throw new Error(`摘要未完整生成（${reason}），原始会话已保留`);
-          }
-          const summary=response.content.filter(b=>b.type==='text').map(b=>b.text).join('\n').trim();
-          if(!summary)throw new Error('摘要为空，原始会话已保留');
-          return response;
+        if(event.reason==='threshold'&&reuseWarmContext(opts,event.branchEntries,tokens,model.contextWindow,remaining())){
+          health.cacheDeferred=(health.cacheDeferred??0)+1;
+          return {cancel:true};
         }
+        if(canDefer){
+          const latest=event.branchEntries.findLast(entry=>entry.type==='compaction'||entry.type==='custom'&&entry.customType===DEFERRED_COMPACTION);
+          const deferred=latest?.type==='custom'?latest.data as DeferredCompaction|undefined:undefined;
+          if(deferred?.model===model.id&&deferred.provider===model.provider&&Date.now()<deferred.retryAt&&
+              tokens<deferred.tokens+Math.max(8192,Math.ceil(deferred.tokens/4)))return {cancel:true};
+        }
+        const request=async(context:Parameters<typeof opts.modelRuntime.completeSimple>[1])=>{
+          const target=opts.summaryTargetTokens??4096;
+          const firstLimit=Math.min(model.maxTokens,target);
+          const extendedLimit=Math.min(model.maxTokens,8192,target*2);
+          let maxTokens=firstLimit;
+          if(opts.summaryTargetTokens){
+            const guide=resilient
+              ?`摘要正文目标 ${Math.min(1600,Math.floor(firstLimit*0.55))} token，保留完整状态优先于目标长度。只保留继续执行所需的约束、决定、未完成事项、原始引用、版本与续读位置。已保存的结果只保留足以定位的真实引用和一句结论；没有可读引用的关键事实必须保留。合并重复内容，省略复述的日志、证据长文和回执。`
+              :`摘要尽量控制在约 ${target} token 内；优先保留必要依据、未完成事项和可召回引用，不复制长篇原文。`;
+            context={...context,messages:[{role:'system',content:guide,timestamp:Date.now()},...context.messages]};
+          }
+          // PI passes customInstructions to both the history and split-turn
+          // prompts. Keep one copy there, inside the SDK summary request.
+          for(let attempt=0;attempt<3;attempt++){
+            signal.throwIfAborted();
+            if(remaining()<=0)throw new Error('模型请求预算已用尽，保留原始会话等待恢复');
+            health.requests++;
+            let response;
+            try{
+              response=await opts.modelRuntime.completeSimple(model,context,{signal,maxTokens,cacheRetention:'none',
+                onPayload:async payload=>{await opts.onRequestSize?.(requestSize(payload),'compaction');}});
+            }catch{
+              await opts.modelPolicy?.onResponse({stopReason:signal.aborted?'aborted':'error',errorMessage:'摘要模型请求失败'});
+              signal.throwIfAborted();
+              if(attempt<2&&await opts.modelPolicy?.retry(signal))continue;
+              throw new Error('摘要模型请求失败');
+            }
+            // Each attempt, including failed summaries, is audited and counted exactly once.
+            await opts.modelPolicy?.onResponse(response);
+            const u=response.usage;
+            if(u)await opts.onActivity?.({kind:'usage',input:u.input,output:u.output,cacheRead:u.cacheRead,cacheWrite:u.cacheWrite});
+            signal.throwIfAborted();
+            if(response.stopReason==='error'){
+              if(response.errorMessage?.startsWith(TOKEN_LIMIT_REACHED) || response.errorMessage?.startsWith(TOKEN_USAGE_UNCERTAIN))
+                throw new Error(response.errorMessage);
+              if(attempt<2&&await opts.modelPolicy?.retry(signal))continue;
+              throw new Error('摘要模型请求失败');
+            }
+            if(response.content.some(b=>b.type==='toolCall'))
+              throw new Error('摘要返回了工具调用，原始会话已保留');
+            if(response.stopReason==='length'){
+              if(resilient&&attempt<2&&maxTokens<extendedLimit&&remaining()>0){
+                maxTokens=extendedLimit;
+                continue;
+              }
+              throw new CompactionLengthError();
+            }
+            if(response.stopReason!=='stop')throw new Error(`摘要未完整生成（${response.stopReason}），原始会话已保留`);
+            const summary=response.content.filter(b=>b.type==='text').map(b=>b.text).join('\n').trim();
+            if(!summary)throw new Error('摘要为空，原始会话已保留');
+            return response;
+          }
           throw new Error('摘要重试耗尽');
         };
-        const p={...event.preparation,
-          messagesToSummarize:opts.projectMessages?.(event.preparation.messagesToSummarize)??event.preparation.messagesToSummarize,
-          turnPrefixMessages:opts.projectMessages?.(event.preparation.turnPrefixMessages)??event.preparation.turnPrefixMessages};
+        const project = (messages: typeof event.preparation.messagesToSummarize) => {
+          const projected = opts.projectMessages?.(messages) ?? messages;
+          if(!opts.contextLayout)return projected;
+          // These snapshots are complete replacements. Don't summarize multiple
+          // obsolete copies from this range. Live state is rechecked on continuation.
+          const latest=projected.findLastIndex(m=>m.role==='custom'&&m.customType===HOST_BOUNDARY_SNAPSHOT);
+          return projectRecallHistory(projected.filter((m,i)=>m.role!=='custom'||m.customType!==HOST_BOUNDARY_SNAPSHOT||i===latest));
+        };
+        // PI can split a long turn at an assistant/tool boundary. Summarize its
+        // omitted prefix and earlier history together when there's ample room.
+        // The native cut, shortened working set, and tool pair all stay intact.
+        const {messagesToSummarize,turnPrefixMessages,isSplitTurn,previousSummary}=event.preparation;
+        const supportsCombinedSummary=opts.contextLayout==='stable-prefix-v5'||resilient;
+        const checkpointMessages=isSplitTurn?[...messagesToSummarize,...turnPrefixMessages]:messagesToSummarize;
+        const combined=supportsCombinedSummary&&event.reason!=='overflow'&&isSplitTurn&&turnPrefixMessages.length>0&&
+          (previousSummary?.length??0)+checkpointMessages.reduce((total,message)=>total+estimateTokens(message),0)<model.contextWindow/2;
         // Reuse the SDK's exact summary format/file tracking while auditing each physical request.
         const previous=[...event.branchEntries].reverse().find(e=>e.type==='compaction');
         const details=previous?.type==='compaction'?previous.details as {policy?:string;readFiles?:string[];modifiedFiles?:string[]}|undefined:undefined;
+        const {fileOps}=event.preparation;
         if(details?.policy==='native'){
-          for(const file of details.readFiles??[])p.fileOps.read.add(file);
-          for(const file of details.modifiedFiles??[])p.fileOps.written.add(file);
+          for(const file of details.readFiles??[])fileOps.read.add(file);
+          for(const file of details.modifiedFiles??[])fileOps.written.add(file);
         }
-        const instructions=[event.customInstructions,opts.compactionInstructions].filter(Boolean).join('\n\n')||undefined;
-        const result=await compact(p,model,undefined,undefined,instructions,signal,undefined,
-          async(_model,context)=>{const response=await request(context);const stream=createAssistantMessageEventStream();stream.end(response);return stream;},
-          undefined,{enabled:false,maxRetries:0,baseDelayMs:0});
-        return {compaction:{...result,details:{...result.details as object,policy:'native',version:opts.platform?.policy.version}}};
+        const summarize=(unified:boolean)=>{
+          const preparation={
+            ...event.preparation,
+            messagesToSummarize:project(unified?checkpointMessages:messagesToSummarize),
+            turnPrefixMessages:unified?[]:project(turnPrefixMessages),
+            isSplitTurn:isSplitTurn&&!unified,
+          };
+          const instructions=[event.customInstructions,opts.compactionInstructions,
+            unified?'生成一份可继续执行的检查点。准确保留被截去的当前请求、约束、已执行的动作与回执引用、未读位置，以及接下来要做的事。合并重复事项，每条只写一次，保留原始引用和版本。':undefined,
+          ].filter(Boolean).join('\n\n')||undefined;
+          return compact(preparation,model,undefined,undefined,instructions,signal,undefined,
+            async(_model,context)=>{const response=await request(context);const stream=createAssistantMessageEventStream();stream.end(response);return stream;},
+            undefined,{enabled:false,maxRetries:0,baseDelayMs:0});
+        };
+        let result;
+        let unified=combined;
+        try{result=await summarize(unified);}
+        catch(error){
+          const splitRequests=messagesToSummarize.length?2:1;
+          if(!unified||!(error instanceof CompactionLengthError)||remaining()<splitRequests)throw error;
+          // A single output ceiling may be too small for unusually dense history.
+          // Retry only the summary, under the same remaining request budget.
+          unified=false;
+          result=await summarize(false);
+        }
+        return {compaction:{...result,details:{...result.details as object,policy:'native',version:opts.platform?.policy.version,unified_summary:unified}}};
       }catch(error){
         // A task pause/SDK cancellation may arrive during next-turn compaction.
         // Preserve the original session and report cancellation, not a corrupt
@@ -82,6 +181,14 @@ export function nativeCompactionExtension(opts:AgentRunnerOptions,health:Compact
           health.cancelled=(health.cancelled??0)+1;
           ctx.abort();
           return {cancel:true};
+        }
+        if(canDefer&&error instanceof CompactionLengthError){
+          try{
+            pi.appendEntry<DeferredCompaction>(DEFERRED_COMPACTION,{model:model.id,provider:model.provider,tokens,retryAt:Date.now()+DEFER_INTERVAL_MS});
+            health.deferred=(health.deferred??0)+1;
+            await opts.onActivity?.({kind:'host_status',phase:'compaction_deferred',text:'会话摘要达到输出上限，原始会话已保留。当前上下文仍有余量，继续使用现有历史，稍后重新压缩。'});
+            return {cancel:true};
+          }catch{/* A failed host checkpoint still goes through the explicit cancellation below. */}
         }
         health.error=error instanceof Error?error:new Error('会话压缩失败');health.failed++;
         // Extension exceptions are swallowed by pi; explicitly cancel so default compaction cannot run.
