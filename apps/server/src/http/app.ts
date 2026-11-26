@@ -41,6 +41,7 @@ import { registerAgentConfigRoutes } from "./routes/agents-config.js";
 import { registerMcpMgmtRoutes } from "./routes/mcp-mgmt.js";
 import { registerCustomToolRoutes } from "./routes/custom-tools.js";
 import { registerFindingsExtraRoutes } from "./routes/findings-extra.js";
+import { registerSshRoutes } from "./routes/ssh.js";
 
 declare module "fastify" {
   interface FastifyInstance {
@@ -68,7 +69,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   const app = Fastify({
     logger: {
       level: process.env.SERIES_LOG_LEVEL ?? "info",
-      serializers:{req:(req)=>({method:req.method,url:req.url?.replace(/([?&]token=)[^&]*/g,'$1[redacted]'),host:req.headers.host,remoteAddress:req.ip})},
+      serializers:{req:(req)=>({method:req.method,url:req.url?.replace(/([?&](?:token|ticket)=)[^&]*/g,'$1[redacted]'),host:req.headers.host,remoteAddress:req.ip})},
     },
     bodyLimit: 64 * 1024 * 1024,
   });
@@ -175,6 +176,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   registerAgentConfigRoutes(app);
   registerMcpMgmtRoutes(app);
   registerCustomToolRoutes(app);
+  void app.register(registerSshRoutes);
   registerFindingsExtraRoutes(app);
 
   return app;

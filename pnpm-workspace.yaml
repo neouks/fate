@@ -9,6 +9,9 @@ allowBuilds:
   protobufjs: true
   "@google/genai": true
   node-pty: true
+  # ssh2 has a pure JavaScript fallback for its optional native optimizations.
+  cpu-features: false
+  ssh2: false
 
 patchedDependencies:
   '@earendil-works/pi-agent-core@1.5.2': patches/@earendil-works__pi-agent-core@1.5.2.patch

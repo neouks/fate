@@ -1986,3 +1986,17 @@ CREATE TABLE IF NOT EXISTS engine_planner_slots (
  token TEXT NOT NULL,
  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Operator-managed SSH profiles. Session state and unsaved credentials are memory-only.
+CREATE TABLE IF NOT EXISTS ssh_servers (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    revision    UUID NOT NULL DEFAULT gen_random_uuid(),
+    name        TEXT NOT NULL,
+    host        TEXT NOT NULL,
+    port        INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+    username    TEXT NOT NULL,
+    host_key    TEXT,
+    auth_type   TEXT CHECK (auth_type IN ('password', 'private_key')),
+    credential  TEXT,
+    CHECK ((credential IS NULL) = (auth_type IS NULL))
+);

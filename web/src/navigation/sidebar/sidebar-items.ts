@@ -66,6 +66,7 @@ export const sidebarItems: NavGroup[] = [
       { id: "assets", title: "资产", url: "/function/assets", icon: Network },
       { id: "dashboard", title: "仪表盘", url: "/dashboard", icon: LayoutDashboard },
       { id: "chat", title: "独立会话", url: "/chat", icon: MessageSquare },
+      { id: "servers", title: "服务器交互", url: "/function/servers", icon: Terminal },
     ],
   },
   {
