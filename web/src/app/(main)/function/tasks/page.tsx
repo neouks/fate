@@ -1,6 +1,7 @@
 "use client";
 
-import {tokenMetrics, tokenUsageDetails} from "@/lib/token-usage";
+import { formatTokenCount, tokenBreakdown, tokenSummaryMetrics } from "@/lib/token-usage";
+import { TokenSummary } from "@/components/token-summary";
 import {useVisiblePoll} from "@/hooks/use-visible-poll";
 
 import * as React from "react";
@@ -143,13 +144,6 @@ import { cn } from "@/lib/utils";
 const POLL_MS = 10_000;
 const MAX_TASK_ASSETS = 100;
 const TASK_ASSET_TYPES = ["root_domain", "ip", "subdomain", "app", "service", "endpoint"] as const;
-
-// fmtTokens renders a compact token count (1234 → 1.2k, 2_000_000 → 2M).
-function fmtTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`;
-  if (n >= 1000) return `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k`;
-  return String(n);
-}
 
 // fmtDuration renders a run duration in seconds as a compact human string.
 function fmtDuration(sec: number): string {
@@ -1124,14 +1118,15 @@ function TaskPreviewSheet({ task, nowSec, onClose }: { task: Task | null; nowSec
                   <h3 id="task-preview-token" className="text-sm font-medium">
                     Token
                   </h3>
-                  <dl className="grid grid-cols-2 gap-3" title={tokenUsageDetails(task.tokens)}>
-                    {tokenMetrics(task.tokens).map(({label,value}) => <div key={label} className="flex min-w-0 flex-col gap-1">
+                  <dl className="grid grid-cols-3 gap-3">
+                    {tokenSummaryMetrics(task.tokens).map(({label,value}) => <div key={label} className="flex min-w-0 flex-col gap-1">
                       <dt className="text-muted-foreground text-xs">{label}</dt>
                       <dd className="truncate text-sm font-medium tabular-nums" title={value?.toLocaleString('zh-CN')}>
-                        {value === null ? (task.tokens ? "未知" : "—") : fmtTokens(value)}
+                        {value === null ? (task.tokens ? "未知" : "—") : formatTokenCount(value)}
                       </dd>
                     </div>)}
                   </dl>
+                  {tokenBreakdown(task.tokens).incomplete && <p className="text-xs text-muted-foreground">当前为已记录用量。</p>}
                 </section>
 
                 <Separator />
@@ -1345,20 +1340,9 @@ const TaskRow = React.memo(function TaskRow({
       </TableCell>
       <TableCell
         className="text-right text-xs whitespace-nowrap tabular-nums"
-        title={
-          task.tokens
-            ? `输入 ${task.tokens.input_tokens} · 缓存 ${task.tokens.cache_read_tokens} · 输出 ${task.tokens.output_tokens}`
-            : undefined
-        }
       >
         {task.tokens ? (
-          <span className="text-muted-foreground">
-            入 <span className="text-foreground">{fmtTokens(task.tokens.input_tokens)}</span>
-            {" · 缓 "}
-            <span className="text-foreground">{fmtTokens(task.tokens.cache_read_tokens)}</span>
-            {" · 出 "}
-            <span className="text-foreground">{fmtTokens(task.tokens.output_tokens)}</span>
-          </span>
+          <TokenSummary usage={task.tokens} title={tokenBreakdown(task.tokens).incomplete ? "已记录用量" : undefined} />
         ) : (
           "—"
         )}

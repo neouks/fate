@@ -3,7 +3,8 @@
 import {SystemAuditTimeline} from "./system-audit-timeline";
 import {auditKey,auditHistoryQuery,auditSessionKeys,type AuditFilter} from "@/lib/system-audit";
 
-import {tokenMetrics, tokenUsageDetails} from "@/lib/token-usage";
+import {tokenUsageDetails} from "@/lib/token-usage";
+import {TokenSummary} from "@/components/token-summary";
 import {humanInputSession} from '@/lib/human-input';
 import {HumanInputsContext,HumanInputInbox,useHumanInputs} from '@/components/human-input';
 import {WorkerComposer} from "@/components/worker-composer";
@@ -178,38 +179,6 @@ function statusIcon(status: SessionStatus) {
       return <ZapOffIcon className="size-3.5 text-violet-500" />;
   }
 }
-
-// fmtTokens renders a compact token count (1234 → 1.2k, 2_000_000 → 2M).
-function fmtTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`;
-  if (n >= 1000) return `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k`;
-  return String(n);
-}
-
-const TokenMetrics = React.forwardRef<
-  HTMLSpanElement,
-  React.ComponentPropsWithoutRef<"span"> & {
-    usage: TokenTotal;
-  }
->(({ usage, className, ...props }, ref) => {
-  return (
-    <span
-      ref={ref}
-      className={cn("inline-flex min-w-0 flex-wrap items-center gap-1 text-muted-foreground", className)}
-      {...props}
-    >
-      {tokenMetrics(usage).map(({label, value}) => (
-        <span key={label} className="inline-flex items-center gap-1 whitespace-nowrap">
-          <span>{label}</span>
-          <Badge variant="secondary" className="h-5 px-1.5 font-mono tabular-nums" title={value?.toLocaleString('zh-CN')}>
-            {value === null ? "未知" : fmtTokens(value)}
-          </Badge>
-        </span>
-      ))}
-    </span>
-  );
-});
-TokenMetrics.displayName = "TokenMetrics";
 
 // fmtDuration renders an elapsed milliseconds span compactly (90s → 1m30s).
 function fmtDuration(ms: number): string {
@@ -1673,10 +1642,10 @@ export function SessionsTab({
             {taskTokens && (
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <div className="mt-2 flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground">
+                  <div tabIndex={0} className="mt-2 flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground">
                     <span>任务总计</span>
                     <span>·</span>
-                    <TokenMetrics usage={taskTokens} />
+                    <TokenSummary usage={taskTokens} />
                   </div>
                 </TooltipTrigger>
                 <TooltipContent>
@@ -1944,7 +1913,7 @@ export function SessionsTab({
                 {!isSystem && sessionTokens[activeKey] && (
                   <Tooltip>
                     <TooltipTrigger asChild>
-                      <TokenMetrics usage={activeTokens} />
+                      <TokenSummary usage={activeTokens} tabIndex={0} />
                     </TooltipTrigger>
                     <TooltipContent>{tokenUsageDetails(activeTokens)}</TooltipContent>
                   </Tooltip>

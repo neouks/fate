@@ -1,8 +1,8 @@
 "use client";
 
-import {tokenBreakdown, tokenChartParts, tokenMetrics, tokenUsageDetails, TOKEN_USAGE_NOTE} from "@/lib/token-usage";
+import { TOKEN_SUMMARY_LABELS, cacheSample, formatTokenCount, tokenBreakdown, tokenChartParts, tokenSummaryMetrics } from "@/lib/token-usage";
+import { CacheHitValue } from "@/components/token-summary";
 
-import {cacheHitRate} from '@/lib/model-token-stats';
 
 import * as React from "react";
 
@@ -37,7 +37,6 @@ import type {
   SkillItem,
   Stats,
   Task,
-  TokenTotal,
   Tool,
   TrafficExchange,
   UsageStats,
@@ -47,11 +46,9 @@ import { cn } from "@/lib/utils";
 // ── chart constants ───────────────────────────────────────────────────────────
 
 const dailyTrendConfig = {
-  unknownInput: {label:"输入（口径未知）",color:"var(--muted-foreground)"},
-  input: { label: "非缓存输入", color: "hsl(217 91% 60%)" },
-  output: { label: "输出", color: "hsl(263 70% 60%)" },
-  cacheRead: { label: "缓存读取", color: "hsl(160 60% 45%)" },
-  cacheWrite:{label:"缓存写入",color:"hsl(40 70% 50%)"},
+  input: { label: TOKEN_SUMMARY_LABELS.input, color: "hsl(217 91% 60%)" },
+  cacheRead: { label: TOKEN_SUMMARY_LABELS.cacheRead, color: "hsl(160 60% 45%)" },
+  output: { label: TOKEN_SUMMARY_LABELS.output, color: "hsl(263 70% 60%)" },
 } satisfies ChartConfig;
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -66,12 +63,6 @@ function fmtRel(ts?: string | number): string {
   const h = Math.floor(m / 60);
   if (h < 24) return `${h}h 前`;
   return `${Math.floor(h / 24)}d 前`;
-}
-
-function fmtTokens(n: number): string {
-  if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + "M";
-  if (n >= 1000) return (n / 1000).toFixed(1) + "k";
-  return String(n);
 }
 
 const ASSET_TYPE_LABELS: Record<string, string> = {
@@ -335,21 +326,24 @@ export default function DashboardPage() {
   const [tokenTab,setTokenTab]=React.useState<number|null|'all'>('all');
   const tokenByProfile=new Map((usageStats?.by_profile??[]).map(p=>[p.profile_id==null?null:Number(p.profile_id),p]));
   const selectedUsage=tokenTab==='all'?usageStats?.total:tokenByProfile.get(tokenTab);
-  const selectedBreakdown=tokenBreakdown(selectedUsage);
-  const displayedTokens={input:selectedUsage?.input_tokens??0,output:selectedUsage?.output_tokens??0,cacheRead:selectedUsage?.cache_read_tokens??0,
-    cacheWrite:selectedUsage?.cache_write_tokens??0,taskCount:selectedUsage?.tasks??0,
-    complete:selectedUsage?.usage_complete===true,knownInput:selectedBreakdown.uncached!==null};
-  const dailyTokenData=React.useMemo(()=>{
-    const buckets=new Map<string,ReturnType<typeof tokenChartParts>>();
-    for(const d of usageStats?.daily??[]){
-      if(tokenTab!=='all'&&(d.profile_id==null?null:Number(d.profile_id))!==tokenTab)continue;
-      const prev=buckets.get(d.date)??{input:0,output:0,cacheRead:0,cacheWrite:0,unknownInput:0};
-      const parts=tokenChartParts(d);
-      buckets.set(d.date,{input:prev.input+parts.input,output:prev.output+parts.output,
-        cacheRead:prev.cacheRead+parts.cacheRead,cacheWrite:prev.cacheWrite+parts.cacheWrite,unknownInput:prev.unknownInput+parts.unknownInput});
+  const selectedBreakdown = tokenBreakdown(selectedUsage);
+  const summaryMetrics = tokenSummaryMetrics(selectedUsage);
+  const [totalInput, ...remainingMetrics] = summaryMetrics;
+  const dailyTokenData = React.useMemo(() => {
+    const buckets = new Map<string, ReturnType<typeof tokenChartParts>>();
+    for (const day of usageStats?.daily ?? []) {
+      if (tokenTab !== "all" && (day.profile_id == null ? null : Number(day.profile_id)) !== tokenTab) continue;
+      const previous = buckets.get(day.date) ?? { input: 0, cacheRead: 0, output: 0, incomplete: false };
+      const parts = tokenChartParts(day);
+      buckets.set(day.date, {
+        input: previous.input + parts.input,
+        cacheRead: previous.cacheRead + parts.cacheRead,
+        output: previous.output + parts.output,
+        incomplete: previous.incomplete || parts.incomplete,
+      });
     }
-    return [...buckets].sort(([a],[b])=>a.localeCompare(b)).map(([date,value])=>({date:date.slice(5),...value}));
-  },[usageStats,tokenTab]);
+    return [...buckets].sort(([a], [b]) => a.localeCompare(b)).map(([date, value]) => ({ date: date.slice(5), ...value }));
+  }, [usageStats, tokenTab]);
 
   // activity kind label
   function kindLabel(a: Activity): string {
@@ -446,15 +440,17 @@ export default function DashboardPage() {
         <Card className="gap-1">
           <CardHeader className="pb-0">
             <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-              <ZapIcon className="size-3" /> {displayedTokens.complete?"Token 总量":"Token 总量（已记录）"}
+              <ZapIcon className="size-3" /> {totalInput.label}{selectedBreakdown.incomplete ? "（已记录）" : ""}
             </div>
             <div className="text-2xl font-semibold tabular-nums">
-              {usageStats?fmtTokens(displayedTokens.input+displayedTokens.output):"—"}
+              {totalInput.value === null ? "—" : formatTokenCount(totalInput.value)}
             </div>
           </CardHeader>
           <CardContent className="text-[10px] text-muted-foreground">
-            <div className="flex flex-wrap gap-x-3 gap-y-1" title={tokenUsageDetails(selectedUsage)}>
-              {tokenMetrics(selectedUsage).map(({label,value}) => <span key={label}>{label} {value === null ? (selectedUsage ? "未知" : "—") : fmtTokens(value)}</span>)}
+            <div className="flex flex-wrap gap-x-3 gap-y-1">
+              {remainingMetrics.map(({ label, value }) => (
+                <span key={label}>{label} {value === null ? "—" : formatTokenCount(value)}</span>
+              ))}
             </div>
           </CardContent>
         </Card>
@@ -500,85 +496,45 @@ export default function DashboardPage() {
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-[220px_1fr]">
           {/* Left: key metrics */}
           <div className="flex flex-col gap-4">
-            {/* Total */}
-            <div>
-              <div className="text-[10px] text-muted-foreground">{displayedTokens.complete?"总量":"总量（已记录）"}</div>
-              <div className="mt-0.5 text-3xl font-bold tabular-nums tracking-tight">
-                {usageStats?fmtTokens(displayedTokens.input+displayedTokens.output):"—"}
-              </div>
-              <div className="mt-0.5 text-[10px] text-muted-foreground">{displayedTokens.taskCount} 个任务</div>
-            </div>
-
-            {/* Per-type bars */}
+            <div className="text-[10px] text-muted-foreground">{selectedUsage ? `${selectedUsage.tasks ?? 0} 个任务` : "—"}</div>
             <div className="flex flex-col gap-3">
-              {(() => {
-                // API input 已含缓存；展示互不重叠的四项，未知不伪装为零。
-                const total = displayedTokens.input + displayedTokens.output;
-                return [
-                  {
-                    label: "非缓存输入",
-                    value: selectedBreakdown.uncached,
-                    barColor: dailyTrendConfig.input.color!,
-                    text: "text-blue-400",
-                  },
-                  {
-                    label: "缓存读取",
-                    value: selectedBreakdown.cacheRead,
-                    barColor: dailyTrendConfig.cacheRead.color!,
-                    text: "text-emerald-400",
-                  },
-                  {label:'缓存写入',value:selectedBreakdown.cacheWrite,barColor:'hsl(40 70% 50%)',text:'text-amber-400'},
-                  {
-                    label: "输出",
-                    value: selectedBreakdown.output,
-                    barColor: dailyTrendConfig.output.color!,
-                    text: "text-violet-400",
-                  },
-                ].map(({ label, value, barColor, text }) => {
-                  const pct = displayedTokens.knownInput && value !== null && total > 0 ? (value / total) * 100 : 0;
-                  return (
-                    <div key={label}>
-                      <div className="mb-1 flex items-center justify-between text-[10px]">
-                        <span className="text-muted-foreground">{label}</span>
-                        <span className={cn("font-mono font-semibold tabular-nums", text)}>{value === null ? (selectedUsage ? "未知" : "—") : fmtTokens(value)}</span>
-                      </div>
-                      <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-                        <div
-                          className="h-full rounded-full transition-all duration-500"
-                          style={{ width: `${pct}%`, background: barColor }}
-                        />
-                      </div>
+              {summaryMetrics.map(({ key, label, value }) => {
+                const total = selectedBreakdown.total ?? 0;
+                const pct = !selectedBreakdown.incomplete && value !== null && total > 0 ? (value / total) * 100 : 0;
+                return (
+                  <div key={key}>
+                    <div className="mb-1 flex items-center justify-between text-[10px]">
+                      <span className="text-muted-foreground">{label}</span>
+                      <span className="font-mono font-semibold tabular-nums" title={value?.toLocaleString("zh-CN")}>
+                        {value === null ? "—" : formatTokenCount(value)}
+                      </span>
                     </div>
-                  );
-                });
-              })()}
+                    <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+                      <div
+                        className="h-full rounded-full transition-all duration-500"
+                        style={{ width: `${pct}%`, background: dailyTrendConfig[key].color }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
             </div>
 
-            <p className="text-[10px] text-muted-foreground">{displayedTokens.knownInput ? TOKEN_USAGE_NOTE : "历史输入口径未核定，非缓存输入未知；总量保留已记录值，暂不估算占比。"}</p>
+            <p className="text-[10px] text-muted-foreground">
+              总输入包含缓存输入。{selectedBreakdown.incomplete && "部分用量尚未核定，当前为已记录用量。"}
+            </p>
             {/* Cache hit rate */}
-            {(() => {
-              // input 已含缓存 → 命中率 = 缓存命中 / 总输入。
-              const denominator = displayedTokens.input;
-              const hitPct = denominator > 0 ? Math.round((displayedTokens.cacheRead / denominator) * 100) : 0;
-              const hitLabel=cacheHitRate(displayedTokens.cacheRead,denominator,displayedTokens.knownInput);
-              return (
-                <div className="flex items-center justify-between rounded-lg border bg-muted/20 px-3 py-2 text-[10px]">
-                  <span className="text-muted-foreground">缓存命中率</span>
-                  <span
-                    className={cn("font-semibold tabular-nums", hitPct > 50 ? "text-emerald-400" : "text-amber-400")}
-                  >
-                    {hitLabel}
-                  </span>
-                </div>
-              );
-            })()}
+            <div className="flex items-center justify-between rounded-lg border bg-muted/20 px-3 py-2 text-[10px]">
+              <span className="text-muted-foreground">缓存命中率</span>
+              <CacheHitValue sample={cacheSample(selectedUsage)} />
+            </div>
           </div>
 
           {/* Right: daily bar chart */}
           <div className="flex min-h-0 flex-col">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap gap-3 text-[9px] text-muted-foreground">
-                {(["input", "cacheRead", "cacheWrite", "output", "unknownInput"] as const).filter(k=>k!=="unknownInput"||dailyTokenData.some(d=>d.unknownInput>0)).map((k) => (
+                {summaryMetrics.map(({ key: k }) => (
                   <span key={k} className="flex items-center gap-1">
                     <span
                       className="inline-block size-2 rounded-sm"
@@ -635,7 +591,7 @@ export default function DashboardPage() {
                     interval="preserveStartEnd"
                   />
                   <YAxis
-                    tickFormatter={(v) => fmtTokens(Number(v))}
+                    tickFormatter={(v) => formatTokenCount(Number(v))}
                     tickLine={false}
                     axisLine={false}
                     tick={{ fontSize: 10 }}
@@ -646,23 +602,24 @@ export default function DashboardPage() {
                     content={
                       <ChartTooltipContent
                         indicator="line"
+                        labelFormatter={(date, payload) => (
+                          <>{date}{payload[0]?.payload?.incomplete ? " · 已记录用量" : ""}</>
+                        )}
                         formatter={(value, name) => (
                           <div className="flex w-full items-center justify-between gap-4">
                             <span>
                               {(dailyTrendConfig as Record<string, { label: string }>)[String(name)]?.label ??
                                 String(name)}
                             </span>
-                            <span className="font-mono font-semibold tabular-nums">{fmtTokens(Number(value))}</span>
+                            <span className="font-mono font-semibold tabular-nums">{formatTokenCount(Number(value))}</span>
                           </div>
                         )}
                       />
                     }
                   />
-                  <Bar dataKey="unknownInput" stackId="1" fill="var(--color-unknownInput)" />
-                  <Bar dataKey="input" stackId="1" fill="var(--color-input)" radius={[0, 0, 0, 0]} />
-                  <Bar dataKey="output" stackId="1" fill="var(--color-output)" radius={[0, 0, 0, 0]} />
-                  <Bar dataKey="cacheWrite" stackId="1" fill="var(--color-cacheWrite)" />
-                  <Bar dataKey="cacheRead" stackId="1" fill="var(--color-cacheRead)" radius={[4, 4, 0, 0]} />
+                  {summaryMetrics.map(({ key }) => (
+                    <Bar key={key} dataKey={key} fill={`var(--color-${key})`} radius={[4, 4, 0, 0]} />
+                  ))}
                 </BarChart>
               </ChartContainer>
             )}

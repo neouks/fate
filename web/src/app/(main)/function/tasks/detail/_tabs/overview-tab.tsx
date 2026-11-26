@@ -1,6 +1,7 @@
 "use client";
 
-import {tokenBreakdown, tokenMetrics, tokenUsageDetails, TOKEN_USAGE_NOTE} from "@/lib/token-usage";
+import { cacheSample, formatTokenCount, tokenBreakdown } from "@/lib/token-usage";
+import { CacheHitValue, TokenSummary } from "@/components/token-summary";
 
 import * as React from "react";
 import {ConstraintSource} from "@/components/constraint-source";
@@ -31,7 +32,7 @@ import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Progress } from "@/components/ui/progress";
 import { api } from "@/lib/api";
-import { cacheHitRate, modelTokenTotals } from "@/lib/model-token-stats";
+import { modelTokenTotals } from "@/lib/model-token-stats";
 import type {
   Finding,
   ModelTokenStat,
@@ -48,12 +49,11 @@ function intentSummary(node: TaskNode): string {
   catch { return node.payload || `意图 #${node.id}`; }
 }
 
-// 紧凑格式化 token 数（12345 → 12.3k，2000000 → 2M）。
-function fmtTokens(n: number): string {
-  if (n >= 1_000_000) return (n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1) + "M";
-  if (n >= 1000) return (n / 1000).toFixed(n >= 10000 ? 0 : 1) + "k";
-  return String(n);
-}
+const modelTokenColumns = [
+  { key: "input_tokens", label: "输入" },
+  { key: "output_tokens", label: "输出" },
+  { key: "cache_read_tokens", label: "缓存读" },
+] as const;
 
 // 测试范围一条的显示值：域名 / 网段 / 公司。
 function scopeValue(row: TaskScopeRow): string {
@@ -741,22 +741,15 @@ export function OverviewTab({ taskId }: { taskId: string }) {
             <>
               {/* 合计总览 */}
               <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm">
-                {tokenMetrics({input_tokens:tokenTotals.input,output_tokens:tokenTotals.output,
-                  cache_read_tokens:tokenTotals.cacheRead,cache_write_tokens:tokenTotals.cacheWrite,
-                  uncached_input_tokens:tokenTotals.uncached,input_semantics:tokenTotals.knownInput?'inclusive_cache':'unknown',
-                  usage_complete:modelTokens.every(m=>m.usage_complete!==false)}).map(({label,value}) => <span key={label} className="tabular-nums">
-                    <span className="text-muted-foreground">{label} </span>
-                    <span className="font-semibold" title={value?.toLocaleString('zh-CN')}>{value === null ? "未知" : fmtTokens(value)}</span>
-                  </span>)}
+                <TokenSummary usage={{ input_tokens: tokenTotals.input, cache_read_tokens: tokenTotals.cacheRead, output_tokens: tokenTotals.output }} />
                 <span className="tabular-nums">
                   <span className="text-muted-foreground">缓存命中率 </span>
-                  <span className="font-semibold text-emerald-500">
-                    {cacheHitRate(tokenTotals.cacheRead, tokenTotals.input, tokenTotals.knownInput)}
-                  </span>
+                  <CacheHitValue sample={tokenTotals.cache} />
                 </span>
               </div>
               <p className="text-xs text-muted-foreground">
-                {tokenTotals.knownInput ? `${TOKEN_USAGE_NOTE} 命中率 = 缓存读取 ÷ 含缓存输入。` : "历史记录未保存输入口径、实际模型或逐次调用信息，保留原始用量，不估算命中率。"}
+                总输入包含缓存，命中率 = 缓存读 ÷ 总输入。
+                {!tokenTotals.knownInput && " 部分历史记录的输入口径未核定，当前为已记录用量。"}
               </p>
               {tokenTotals.historyGaps>0&&<p className="text-xs text-muted-foreground">部分历史覆盖或重叠范围未核定，未核定历史用量单列，未重复加入请求汇总。</p>}
               {tokenTotals.knownCalls && <p className="text-xs text-muted-foreground">请求包含 {tokenTotals.compactions} 次压缩、{tokenTotals.failures} 次失败或中断、{tokenTotals.pending} 次进行中。{tokenTotals.unknown > 0 ? `${tokenTotals.unknown} 次请求用量尚未返回或未知；当前为已记录用量。` : ""}</p>}
@@ -767,11 +760,9 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                     <tr className="text-muted-foreground border-b text-left text-xs">
                       <th className="py-1.5 pr-3 font-medium">模型</th>
                       <th className="py-1.5 pr-3 text-right font-medium">调用</th>
-                      <th className="py-1.5 pr-3 text-right font-medium">非缓存输入</th>
-                      <th className="py-1.5 pr-3 text-right font-medium">输出</th>
-                      <th className="py-1.5 pr-3 text-right font-medium">缓存读取</th>
-                      <th className="py-1.5 pr-3 text-right font-medium">缓存写入</th>
-                      <th className="py-1.5 pr-3 text-right font-medium">总量</th>
+                      {modelTokenColumns.map(({ key, label }) => (
+                        <th key={key} className="py-1.5 pr-3 text-right font-medium">{label}</th>
+                      ))}
                       <th className="py-1.5 text-right font-medium">命中率</th>
                     </tr>
                   </thead>
@@ -782,13 +773,14 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                           {m.model}
                         </td>
                         <td className="py-1.5 pr-3 text-right tabular-nums">{m.calls_complete !== false ? m.calls ?? "未记录" : "未记录"}</td>
-                        <td className="py-1.5 pr-3 text-right tabular-nums">{tokenBreakdown(m).uncached === null ? "未知" : fmtTokens(tokenBreakdown(m).uncached!)}</td>
-                        <td className="py-1.5 pr-3 text-right tabular-nums">{fmtTokens(m.output_tokens)}</td>
-                        <td className="py-1.5 pr-3 text-right tabular-nums">{fmtTokens(m.cache_read_tokens)}</td>
-                        <td className="py-1.5 pr-3 text-right tabular-nums">{fmtTokens(m.cache_write_tokens)}</td>
-                        <td className="py-1.5 pr-3 text-right tabular-nums" title={tokenUsageDetails(m)}>{fmtTokens(m.input_tokens + m.output_tokens)}{m.usage_complete === false || m.input_semantics !== "inclusive_cache" ? "（已记录）" : ""}</td>
-                        <td className="py-1.5 text-right tabular-nums text-emerald-500">
-                          {cacheHitRate(m.cache_read_tokens, m.input_tokens, m.input_semantics === "inclusive_cache" && m.input_complete !== false)}
+                        {modelTokenColumns.map(({ key }) => (
+                          <td key={key} className="py-1.5 pr-3 text-right tabular-nums" title={m[key]?.toLocaleString("zh-CN")}>
+                            {m[key] == null ? "未知" : formatTokenCount(m[key])}
+                            {key === "input_tokens" && tokenBreakdown(m).incomplete && "（已记录）"}
+                          </td>
+                        ))}
+                        <td className="py-1.5 text-right tabular-nums">
+                          <CacheHitValue sample={cacheSample(m)} />
                         </td>
                       </tr>
                     ))}

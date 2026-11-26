@@ -6,6 +6,7 @@ import { ArrowDown, ArrowUp, Calculator, Gauge, RefreshCw, X } from "lucide-reac
 
 import { ModelPicker } from "@/components/model-picker";
 import { SessionControls } from "@/components/session-controls";
+import { CacheHitValue } from "@/components/token-summary";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -27,7 +28,7 @@ import {
   type SessionUsage,
   sessionRequestError,
 } from "@/lib/session-usage";
-import { tokenBreakdown } from "@/lib/token-usage";
+import { cacheSample, tokenBreakdown } from "@/lib/token-usage";
 import type { LLMProfile } from "@/lib/types";
 
 export function useSessionInsights(
@@ -344,10 +345,6 @@ export function SessionInsights({ value, onClose }: { value: Insights; onClose: 
 
 /** Compact footer readout; details distinguish the latest context from cumulative usage. */
 export function ContextUsage({ value }: { value: Insights }) {
-  const cacheHit =
-    value.metrics.input && value.metrics.cacheRead !== null && value.metrics.knownInput
-      ? (value.metrics.cacheRead / value.metrics.input) * 100
-      : null;
   let contextLabel = "上下文未记录";
   if (value.contextPercent !== null)
     contextLabel = `${value.contextPercent.toFixed(1)}% / ${compactNumber(value.capacity)}`;
@@ -396,7 +393,7 @@ export function ContextUsage({ value }: { value: Insights }) {
           </div>
           <div>
             <dt>缓存命中率</dt>
-            <dd>{cacheHit === null ? "—" : `${cacheHit.toFixed(1)}%`}</dd>
+            <dd><CacheHitValue sample={cacheSample(value.data?.total)} /></dd>
           </div>
         </dl>
         {value.contextTokens === null && <p className="text-muted-foreground text-xs">{value.contextNote}</p>}
