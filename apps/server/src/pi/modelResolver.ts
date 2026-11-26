@@ -45,16 +45,10 @@ export async function resolveModelProfiles(db:Database,taskID:number,role:string
   }
   const profiles:LLMProfile[]=[];
   for(const id of ids){ const p=await db.platform().profileByID(id);if(p)profiles.push(p); }
-  if(profiles.length){
-    const health=await db.query(`SELECT profile_id FROM llm_profile_health WHERE profile_id=ANY($1::bigint[]) AND open_until>now()`,[profiles.map(p=>p.id)]);
-    const cooling=new Set(health.rows.map(r=>Number(r.profile_id)));
-    const available=profiles.filter(p=>!cooling.has(p.id));
-    profiles.splice(0,profiles.length,...available);
-  }
   const p=profiles[0];
   return {profiles,chain:chain.rows,source,resolution:{profile_id:p?.id,name:p?.name??'',model:p?.model??'',format:p?.format??'',source,
     available:!!p && agent.rows[0]?.enabled!==false,
-    ...(!p?{reason:chain.rows.length?'任务模型候补链已耗尽':'未配置可用 LLM，或配置处于熔断冷却中'}:agent.rows[0]?.enabled===false?{reason:'角色已禁用'}:{})}};
+    ...(!p?{reason:chain.rows.length?'任务模型候补链已耗尽':'未配置可用 LLM'}:agent.rows[0]?.enabled===false?{reason:'角色已禁用'}:{})}};
 }
 
 function cleanError(error:string,profiles:LLMProfile[]){
@@ -107,11 +101,6 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
       contextWindow:Math.min(...sources.map(s=>s.model.contextWindow)),maxTokens:Math.min(...sources.map(s=>s.model.maxTokens)),
       route:async request=>{
         request.signal?.throwIfAborted();
-        const cooling=await db.query(`SELECT profile_id FROM llm_profile_health WHERE profile_id=ANY($1::bigint[]) AND open_until>now()`,[profiles.slice(index).map(p=>p.id)]);
-        const unavailable=new Set(cooling.rows.map(r=>Number(r.profile_id)));
-        const available=profiles.findIndex((p,i)=>i>=index&&!unavailable.has(p.id));
-        if(available<0)throw new Error('模型配置均处于熔断冷却中，请稍后重试或在模型管理中恢复');
-        index=available;
         await reserveRequest(db,profiles[index]!,request.signal);
         request.signal?.throwIfAborted();
         const source=sources[index]!;
@@ -132,17 +121,13 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
       async onResponse(message){
         const m=message as {provider?:string;stopReason?:string;errorMessage?:string;content?:unknown[];usage?:{totalTokens?:number}};
         // pi may emit an aborted synthetic message after a host-completed tool turn.
-        // It has no provider request and must not create failures or alter health.
+        // It has no provider request and must not affect request retry state.
         if(m.stopReason==='aborted'&&!m.content?.length&&!m.usage?.totalTokens)return;
         const physical=sources.findIndex(s=>s.model.provider===m.provider);
         lastResponseIndex=physical>=0?physical:index;
         lastError=m.stopReason==='error'?cleanError(m.errorMessage??'模型调用失败',profiles):'';
         if(lastError.startsWith(USAGE_STORAGE_ERROR))return;
-        if(!lastError){
-          retries=0;
-          await db.query(`INSERT INTO llm_profile_health(profile_id,fails,trips,open_until,last_error,last_at) VALUES($1,0,0,NULL,'',now())
-            ON CONFLICT(profile_id) DO UPDATE SET fails=0,open_until=NULL,last_error='',last_at=now()`,[profiles[lastResponseIndex]!.id]);
-        }
+        if(!lastError)retries=0;
       },
       async retry(signal){
         signal?.throwIfAborted();
@@ -155,18 +140,8 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
           retries++;await delay(rule.delay(retries),undefined,{signal});return true;
         }
         // Invalid payloads cannot be fixed by replaying or selecting another
-        // provider. Keep the original error and do not poison provider health.
+        // provider. Keep the original error.
         if(!hard&&!classification.transient)return false;
-        const health=await db.query<{fails:number;trips:number}>(`SELECT fails,trips FROM llm_profile_health WHERE profile_id=$1`,[p.id]);
-        const fails=Number(health.rows[0]?.fails??0)+1,trips=Number(health.rows[0]?.trips??0);
-        const threshold=Number(retryPolicy.breaker?.attempts)||3;
-        const trip=hard||(threshold>=0&&fails>=threshold);
-        const nextTrips=trip?trips+1:trips;
-        const coolMinutes=[1,5,30][Math.min(nextTrips-1,2)]??30;
-        const interval=Number(retryPolicy.breaker?.interval_ms)||0;
-        const openUntil=trip?new Date(Date.now()+(interval||coolMinutes*60_000)):null;
-        await db.query(`INSERT INTO llm_profile_health(profile_id,fails,trips,open_until,last_error,last_at) VALUES($1,$2,$3,$4,$5,now())
-          ON CONFLICT(profile_id) DO UPDATE SET fails=$2,trips=$3,open_until=$4,last_error=$5,last_at=now()`,[p.id,fails,nextTrips,openUntil,lastError]);
         if(resolved.source==='task_chain')await db.query(`UPDATE task_llm_profiles SET last_error=$3,status=CASE WHEN $4 THEN 'quota_exhausted' ELSE status END,exhausted_at=CASE WHEN $4 THEN now() ELSE exhausted_at END WHERE task_id=$1 AND profile_id=$2`,[taskID,p.id,lastError,hard]);
         const next=Math.max(index,lastResponseIndex+1);
         if(next>=sources.length)return false;

@@ -3,9 +3,9 @@ import {aggregateRecordedRequestUsage} from '../../db/usage-ledger.js';
 import type {FastifyInstance} from 'fastify';
 
 type RetryRule={attempts:number;interval_ms:number};
-type RetryPolicy={connect:RetryRule;empty:RetryRule;stream:RetryRule;breaker:RetryRule;intent:RetryRule};
+type RetryPolicy={connect:RetryRule;empty:RetryRule;stream:RetryRule;intent:RetryRule};
 const rule=():RetryRule=>({attempts:0,interval_ms:0});
-const emptyPolicy=():RetryPolicy=>({connect:rule(),empty:rule(),stream:rule(),breaker:rule(),intent:rule()});
+const emptyPolicy=():RetryPolicy=>({connect:rule(),empty:rule(),stream:rule(),intent:rule()});
 function normalizeRule(value:unknown){
  const raw=(value&&typeof value==='object'?value:{}) as Record<string,unknown>;
  const attempts=Number(raw.attempts),interval=Number(raw.interval_ms);
@@ -14,7 +14,7 @@ function normalizeRule(value:unknown){
 }
 function normalizePolicy(value:unknown):RetryPolicy{
  const raw=(value&&typeof value==='object'?value:{}) as Record<string,unknown>;
- return {connect:normalizeRule(raw.connect),empty:normalizeRule(raw.empty),stream:normalizeRule(raw.stream),breaker:normalizeRule(raw.breaker),intent:normalizeRule(raw.intent)};
+ return {connect:normalizeRule(raw.connect),empty:normalizeRule(raw.empty),stream:normalizeRule(raw.stream),intent:normalizeRule(raw.intent)};
 }
 function record(row:Record<string,unknown>){
  const usage=(row.usage&&typeof row.usage==='object'?row.usage:{}) as Record<string,unknown>;
@@ -39,17 +39,12 @@ export function registerLLMManagementRoutes(app:FastifyInstance){
  const db=app.db;
  const poolStatus=async()=>{
   const enabled=await db.platform().getBool('llm_pool_enabled',false),bindFallback=await db.platform().getBool('llm_pool_bind_fallback',false);
-  const rows=await db.query(`SELECT p.id,p.name,p.model,p.format,p.priority,p.is_default,p.pool_exclude,
-    h.fails,h.trips,h.open_until,h.last_error,h.last_at
-   FROM llm_profiles p LEFT JOIN llm_profile_health h ON h.profile_id=p.id ORDER BY p.is_default DESC,p.priority DESC,p.id`);
-  const now=Date.now();
-  return {enabled,bind_fallback:bindFallback,chain:rows.rows.map(r=>{
-   const remaining=r.open_until?Math.max(0,Math.ceil((new Date(String(r.open_until)).getTime()-now)/1000)):0;
-   const fails=Number(r.fails??0);
-   return {profile_id:String(r.id),name:r.name,model:r.model,format:r.format,priority:Number(r.priority),active:r.is_default===true,
-    excluded:r.pool_exclude===true,state:remaining?'tripped':fails?'degraded':'ok',fails,trips:Number(r.trips??0),cooldown_secs:remaining,
-    ...(r.last_error?{last_error:r.last_error}:{}),...(r.last_at?{last_at:r.last_at}:{})};
-  })};
+  const rows=await db.query(`SELECT p.id,p.name,p.model,p.format,p.priority,p.is_default,p.pool_exclude
+   FROM llm_profiles p ORDER BY p.is_default DESC,p.priority DESC,p.id`);
+  return {enabled,bind_fallback:bindFallback,chain:rows.rows.map(r=>({
+   profile_id:String(r.id),name:r.name,model:r.model,format:r.format,priority:Number(r.priority),active:r.is_default===true,
+   excluded:r.pool_exclude===true,
+  }))};
  };
  app.get('/api/llm/records',async (req,reply)=>{
   reply.header('Cache-Control','no-store');
@@ -103,24 +98,17 @@ export function registerLLMManagementRoutes(app:FastifyInstance){
     response_shape:(row.usage as {_response_shape?:unknown}|undefined)?._response_shape??null};
  });
  app.get('/api/llm/pool',async()=>poolStatus());
- app.post('/api/llm/pool/reset',async req=>{
-  const id=Number((req.body as {id?:unknown}|null)?.id??0);
-  if(!Number.isSafeInteger(id)||id<0)throw Object.assign(new Error('id must be a non-negative integer'),{statusCode:400});
-  if(id)await db.query('DELETE FROM llm_profile_health WHERE profile_id=$1',[id]);
-  else await db.query('DELETE FROM llm_profile_health');
-  return poolStatus();
- });
  app.get('/api/llm/retry-policy',async()=>{
   const raw=await db.platform().getSetting('llm_retry_policy');
-  try{return {...normalizePolicy(raw?JSON.parse(raw):{}),active_layers:['connect','breaker'],inactive_layers:['empty','stream','intent'],application:'next_session'};}catch{return emptyPolicy();}
+  try{return {...normalizePolicy(raw?JSON.parse(raw):{}),active_layers:['connect'],inactive_layers:['empty','stream','intent'],application:'next_session'};}catch{return emptyPolicy();}
  });
  app.post('/api/llm/retry-policy',async req=>{
   const raw=await db.platform().getSetting('llm_retry_policy');
   let old:Record<string,unknown>={};try{old=raw?JSON.parse(raw):{}}catch{}
   const body=(req.body??{}) as Record<string,unknown>;
   for(const key of ['empty','stream','intent'])rejectRetiredRetry(body[key],old[key],key);
-  validateRetryRule(body.connect);validateRetryRule(body.breaker);
-  const policy=normalizePolicy({...old,...(body.connect!==undefined?{connect:body.connect}:{}),...(body.breaker!==undefined?{breaker:body.breaker}:{})});
+  validateRetryRule(body.connect);
+  const policy=normalizePolicy({...old,...(body.connect!==undefined?{connect:body.connect}:{})});
   await db.platform().setSetting('llm_retry_policy',JSON.stringify(policy));
   return policy;
  });

@@ -496,17 +496,21 @@ BEGIN
     END IF;
 END $$;
 
--- LLM 轮询熔断状态：某个配置连续失败(余额不足/key 失效/限流)后进入冷却，冷却期内
--- 轮询直接跳过它。内存态为准，这里落库只为重启后不丢冷却窗口——加载时只取尚未
--- 到期的行(open_until > now)，已到期的自然回到"正常"，等下一次调用半开试探。
-CREATE TABLE IF NOT EXISTS llm_profile_health (
-    profile_id  BIGINT PRIMARY KEY REFERENCES llm_profiles(id) ON DELETE CASCADE,
-    fails       INTEGER NOT NULL DEFAULT 0,  -- 当前连续失败次数(成功即清零)
-    trips       INTEGER NOT NULL DEFAULT 0,  -- 累计熔断次数,用于冷却时间指数退避
-    open_until  TIMESTAMPTZ,                 -- 冷却截止;NULL/过期 = 未熔断
-    last_error  TEXT NOT NULL DEFAULT '',
-    last_at     TIMESTAMPTZ NOT NULL DEFAULT now()
-);
+-- Retire obsolete model availability state and its saved policy.
+DROP TABLE IF EXISTS llm_profile_health;
+DO $$
+DECLARE policy JSONB;
+BEGIN
+    BEGIN
+        SELECT value::jsonb INTO policy FROM settings WHERE key='llm_retry_policy';
+    EXCEPTION WHEN invalid_text_representation THEN
+        RETURN;
+    END;
+    IF jsonb_typeof(policy)='object' AND policy ? 'breaker' THEN
+        UPDATE settings SET value=(policy - 'breaker')::text,updated_at=now()
+        WHERE key='llm_retry_policy';
+    END IF;
+END $$;
 
 -- =====================================================================
 -- D. 任务层

@@ -1172,19 +1172,13 @@ export interface LLMRetryOverride {
   stream: LLMRetryRule; // 同 provider 安全窗口重试：未交付输出前的断流重放
 }
 
-// 全局策略 = 上面三层的默认值 + 两层只有全局的：
-//   breaker 轮询熔断（attempts=连续几次瞬时失败熔断，interval_ms=固定冷却时长）
-//   intent  意图重跑（worker 以 model_error 收场后整条意图重跑）
+// 全局请求重试策略；保留已停用的历史重试字段供兼容读取。
 export interface LLMRetryPolicy extends LLMRetryOverride {
-  breaker: LLMRetryRule;
   intent: LLMRetryRule;
 }
 
 // ---- LLM 轮询（故障转移）----
-// 一个配置在轮询链中的位置与健康状态。state:
-//   ok       正常
-//   degraded 有连续失败但未达熔断阈值
-//   tripped  已熔断，冷却期内被跳过（cooldown_secs 为剩余秒数）
+// 一个配置在候补链中的位置与启用信息。
 export interface LLMPoolMember {
   profile_id: string;
   name: string;
@@ -1193,12 +1187,6 @@ export interface LLMPoolMember {
   priority: number;
   active: boolean; // 是否为当前激活配置（恒为链首）
   excluded: boolean; // pool_exclude：不参与轮询
-  state: "ok" | "degraded" | "tripped";
-  fails: number;
-  trips: number;
-  cooldown_secs: number;
-  last_error?: string;
-  last_at?: string;
 }
 
 export interface LLMPoolStatus {

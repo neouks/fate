@@ -1,6 +1,6 @@
 "use client";
 
-// 仅展示运行端已接入的请求重试与持久熔断；历史字段留在接口中兼容。
+// 仅展示运行端已接入的请求重试；历史字段留在接口中兼容。
 
 import * as React from "react";
 
@@ -21,7 +21,6 @@ export const ZERO_OVERRIDE: LLMRetryOverride = {
 };
 const ZERO_POLICY: LLMRetryPolicy = {
   ...ZERO_OVERRIDE,
-  breaker: ZERO_RULE,
   intent: ZERO_RULE,
 };
 
@@ -55,18 +54,6 @@ export const RETRY_LAYERS = {
     defAttempts: 3,
     defInterval: "0.25s→0.5s→1s 指数（封顶 4s）",
     offHint: "-1 = 一次都不重试，失败立刻上抛",
-  },
-  breaker: {
-    title: "候补熔断",
-    where: "数据库共享 · 每个配置独立累计",
-    trigger:
-      "瞬时失败（429、5xx、网络错误）连续累计到阈值时熔断；余额不足（402）、密钥失效（401 / 403）、模型不存在（404）这类确定性失败不看阈值，第一次就熔断。",
-    skips: "成功一次即清零，所以偶尔抽风的配置不会被慢慢攒到熔断。",
-    desc: "熔断后进入冷却，冷却期内候补直接跳过这个配置。状态落库，重启不丢。",
-    attemptsLabel: "连续失败几次熔断",
-    defAttempts: 3,
-    defInterval: "1min→5min→30min 梯度",
-    offHint: "-1 = 瞬时失败永不熔断（确定性失败仍然熔断）",
   },
 } satisfies Record<string, LayerMeta>;
 
@@ -200,7 +187,7 @@ export function ProfileRetryFields({
         <Label className="text-sm">重试覆盖</Label>
         <p className="text-muted-foreground text-xs">
           只对这个配置生效，覆盖「重试与退避」里的全局默认。每格留空 = 跟随全局；次数填 -1 = 关掉这层重试；
-          间隔填了就用固定间隔取代指数退避。熔断策略在全局配置。空响应、断流分层及意图重跑旧选项已停用。
+          间隔填了就用固定间隔取代指数退避。空响应、断流分层及意图重跑旧选项已停用。
         </p>
       </div>
       {(["connect"] as const).map((k) => (
@@ -218,7 +205,7 @@ export function ProfileRetryFields({
   );
 }
 
-/** 「重试与退避」tab：五层的全局默认值。 */
+/** 「重试与退避」tab：请求重试的全局默认值。 */
 export function RetryPolicyPanel() {
   const [policy, setPolicy] = React.useState<LLMRetryPolicy>(ZERO_POLICY);
   const [loading, setLoading] = React.useState(true);
@@ -245,7 +232,7 @@ export function RetryPolicyPanel() {
     setSaving(true);
     try {
       // 后端会把越界值夹回区间并回传，直接用回传值刷新，所见即所存。
-      const saved = await api.saveLLMRetryPolicy({connect:policy.connect,breaker:policy.breaker});
+      const saved = await api.saveLLMRetryPolicy({connect:policy.connect});
       setPolicy({ ...ZERO_POLICY, ...saved });
       toast.success("已保存，下次会话装配时生效；运行中的会话保持原参数");
     } catch (e) {
@@ -268,7 +255,7 @@ export function RetryPolicyPanel() {
   return (
     <div className="grid gap-4">
       <div className="rounded-lg border bg-muted/30 p-3 text-muted-foreground text-xs leading-relaxed">
-        仅配置模型请求重试与故障候补熔断。次数 0 使用默认值，-1 关闭对应重试或暂时故障熔断；间隔 0 使用默认退避。
+        配置模型请求重试。次数 0 使用默认值，-1 关闭重试；间隔 0 使用默认退避。
         不自动重跑业务意图。旧版空响应、断流分层、意图重跑参数保留历史数据，已移除无效编辑入口。
       </div>
 
@@ -283,7 +270,7 @@ export function RetryPolicyPanel() {
           {saving ? <Loader2Icon className="animate-spin" /> : <SaveIcon />}
           保存
         </Button>
-        <Button variant="outline" onClick={() => setPolicy(p=>({...p,connect:ZERO_RULE,breaker:ZERO_RULE}))} disabled={saving}>
+        <Button variant="outline" onClick={() => setPolicy(p=>({...p,connect:ZERO_RULE}))} disabled={saving}>
           全部恢复默认
         </Button>
       </div>

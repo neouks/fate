@@ -3492,7 +3492,7 @@ export const settings: Settings = {
 };
 
 // ── LLM 轮询（故障转移）──────────────────────────────────────────────────────
-// demo：激活配置正常，备用配置刚因余额不足熔断，正在冷却。
+// demo：激活配置与备用配置按候补顺序展示。
 export const llmPool: LLMPoolStatus = {
   enabled: true,
   bind_fallback: false,
@@ -3505,10 +3505,6 @@ export const llmPool: LLMPoolStatus = {
       priority: 0,
       active: true,
       excluded: false,
-      state: "ok",
-      fails: 0,
-      trips: 0,
-      cooldown_secs: 0,
     },
     {
       profile_id: "2",
@@ -3518,12 +3514,6 @@ export const llmPool: LLMPoolStatus = {
       priority: 10,
       active: false,
       excluded: false,
-      state: "tripped",
-      fails: 0,
-      trips: 1,
-      cooldown_secs: 42,
-      last_error: "openai: status 402: insufficient balance",
-      last_at: T("2026-07-26T00:10:00Z"),
     },
   ],
 };

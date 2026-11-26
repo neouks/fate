@@ -1,5 +1,5 @@
 "use client";
-import {useSettingsPanelActive, SettingsPanelSheet as Sheet} from "@/components/system-settings/panel-scope";
+import {SettingsPanelSheet as Sheet} from "@/components/system-settings/panel-scope";
 
 import * as React from "react";
 
@@ -8,7 +8,6 @@ import {
   PlugZapIcon,
   PlusIcon,
   RefreshCwIcon,
-  RotateCcwIcon,
   SaveIcon,
   StarIcon,
   Trash2Icon,
@@ -29,7 +28,7 @@ import { SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/compo
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
-import type { LLMPoolMember, LLMPoolStatus, LLMProfile, LLMRetryOverride } from "@/lib/types";
+import type { LLMPoolStatus, LLMProfile, LLMRetryOverride } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { ProfileRetryFields, RetryPolicyPanel, ZERO_OVERRIDE } from "./_components/retry";
@@ -68,16 +67,8 @@ const EFFORT_LEVELS: { value: string; label: string }[] = [
   { value: "max", label: "max" },
 ];
 
-function cooldownText(secs: number) {
-  if (secs <= 0) return "";
-  if (secs < 60) return `${secs}s`;
-  return `${Math.ceil(secs / 60)}min`;
-}
-
-// 一个配置在卡片上显示的「是否正常」。没填 Key 的配置根本发不出请求，比熔断更该先说；
-// 其余状态来自候补的熔断记录（候补关着时不会产生新记录，此时「正常」= 没有已知故障）。
-type Health = { label: string; cls: string; hint?: string };
-function healthOf(p: LLMProfile, m?: LLMPoolMember): Health {
+type ConfigurationStatus = { label: string; cls: string; hint?: string };
+function configurationStatus(p: LLMProfile): ConfigurationStatus {
   if (!p.api_key_hint) {
     return {
       label: "未配置 Key",
@@ -85,21 +76,7 @@ function healthOf(p: LLMProfile, m?: LLMPoolMember): Health {
       hint: "未填 API Key，无法调用",
     };
   }
-  if (m?.state === "tripped") {
-    return {
-      label: m.cooldown_secs > 0 ? `已熔断 · ${cooldownText(m.cooldown_secs)}` : "已熔断",
-      cls: "border-destructive/50 text-destructive",
-      hint: m.last_error,
-    };
-  }
-  if (m?.state === "degraded") {
-    return {
-      label: `异常 · 失败 ${m.fails} 次`,
-      cls: "border-amber-500/50 text-amber-600 dark:text-amber-400",
-      hint: m.last_error,
-    };
-  }
-  return { label: "正常", cls: "border-emerald-500/50 text-emerald-600 dark:text-emerald-400" };
+  return { label: "已配置", cls: "border-emerald-500/50 text-emerald-600 dark:text-emerald-400" };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -117,15 +94,7 @@ function PoolSheet({
   pool: LLMPoolStatus | null;
   onReload: () => Promise<void>;
 }) {
-  const active=useSettingsPanelActive();
   const [busy, setBusy] = React.useState(false);
-
-  // 冷却倒计时是后端算出的剩余秒数——抽屉开着且有配置不正常时才定时拉，让它走起来。
-  React.useEffect(() => {
-    if (!active || !open || !pool?.enabled || !pool.chain.some((m) => m.state !== "ok")) return;
-    const t = setInterval(() => void onReload(), 10_000);
-    return () => clearInterval(t);
-  }, [active, open, pool, onReload]);
 
   async function toggle(patch: { llm_pool_enabled?: boolean; llm_pool_bind_fallback?: boolean }) {
     if (busy) return;
@@ -145,21 +114,10 @@ function PoolSheet({
     }
   }
 
-  async function recover(id?: string) {
-    try {
-      await api.resetLLMPool(id);
-      await onReload();
-      toast.success(id ? "已恢复该配置" : "已恢复全部配置");
-    } catch (e) {
-      toast.error(`恢复失败：${(e as Error).message}`);
-    }
-  }
-
   const enabled = pool?.enabled ?? false;
   const chain = pool?.chain ?? [];
   // 参与候补的成员（排除被标记「不参与候补」的），顺序即后端实际的尝试顺序。
   const inChain = chain.filter((m) => m.active || !m.excluded);
-  const tripped = chain.filter((m) => m.state === "tripped");
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -211,11 +169,6 @@ function PoolSheet({
               <div className="grid gap-2">
                 <div className="flex items-center justify-between">
                   <Label className="text-sm">候补顺序</Label>
-                  {tripped.length > 0 && (
-                    <Button size="sm" variant="ghost" onClick={() => void recover()}>
-                      <RotateCcwIcon /> 全部恢复
-                    </Button>
-                  )}
                 </div>
                 {inChain.length < 2 && (
                   <p className="text-muted-foreground text-xs">
@@ -231,7 +184,6 @@ function PoolSheet({
                       className={cn(
                         "grid gap-1 rounded-lg border p-2.5 text-sm",
                         excluded && "opacity-55",
-                        m.state === "tripped" && "border-destructive/40",
                       )}
                     >
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -245,36 +197,11 @@ function PoolSheet({
                           </Badge>
                         )}
                         {excluded && <Badge variant="outline">不参与候补</Badge>}
-                        <div className="ml-auto flex items-center gap-2">
-                          {m.state === "tripped" && m.cooldown_secs > 0 && (
-                            <span className="text-muted-foreground text-xs">冷却 {cooldownText(m.cooldown_secs)}</span>
-                          )}
-                          {m.state === "degraded" && (
-                            <span className="text-muted-foreground text-xs">连续失败 {m.fails} 次</span>
-                          )}
-                          {m.state !== "ok" && (
-                            <Button
-                              size="icon"
-                              variant="ghost"
-                              className="size-7"
-                              aria-label="立即恢复"
-                              title="立即恢复：清除熔断，下次调用重试该配置"
-                              onClick={() => void recover(m.profile_id)}
-                            >
-                              <RotateCcwIcon className="size-3.5" />
-                            </Button>
-                          )}
-                        </div>
                       </div>
                       <div className="flex flex-wrap items-center gap-x-3 pl-7 text-muted-foreground text-xs">
                         <code className="truncate font-mono">{m.model}</code>
                         {!m.active && <span>优先级 {m.priority}</span>}
                       </div>
-                      {m.last_error && (
-                        <p className="truncate pl-7 font-mono text-muted-foreground text-xs" title={m.last_error}>
-                          {m.last_error}
-                        </p>
-                      )}
                     </div>
                   );
                 })}
@@ -286,9 +213,9 @@ function PoolSheet({
               </div>
 
               <div className="rounded-lg border border-dashed p-3 text-muted-foreground text-xs leading-relaxed">
-                激活配置恒为第 1 顺位，其余按优先级从高到低（在各配置里设置）。某个配置失败后进入冷却 （60s → 5min →
-                30min），冷却期内被跳过，恢复后自动切回。上下文窗口装不下当前请求的配置会被跳过。 指定了模型的 Agent
-                与任务默认不参与候补。
+                激活配置为第 1 顺位，其余按优先级从高到低（在各配置里设置）。暂时故障按重试策略重试，
+                重试耗尽或遇到余额、密钥等确定性故障后尝试下一个配置。绑定的配置默认不追加全局候补，
+                可通过上方兜底开关启用；任务独立模型链按任务配置执行。
               </div>
             </>
           )}
@@ -847,13 +774,6 @@ export default function LLMPage() {
     void load();
   }, [load]);
 
-  // 卡片上的健康徽章按 profile id 取候补状态。
-  const health = React.useMemo(() => {
-    const m = new Map<string, LLMPoolMember>();
-    for (const c of pool?.chain ?? []) m.set(c.profile_id, c);
-    return m;
-  }, [pool]);
-
   async function activate(id: string, name: string) {
     try {
       await api.activateLLMProfile(id);
@@ -907,7 +827,7 @@ export default function LLMPage() {
         <TabsContent value="profiles" className="mt-4">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
             {profiles.map((p) => {
-              const h = healthOf(p, health.get(p.id));
+              const h = configurationStatus(p);
               return (
                 // biome-ignore lint/a11y/useSemanticElements: 卡片内含自己的操作按钮，用原生 <button> 会造成按钮嵌套（非法 HTML）
                 <Card
