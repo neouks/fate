@@ -4,6 +4,9 @@ export {configureUsageOutbox,replayUsageOutbox,closeUsageOutbox,usageOutboxMetri
 import {createAssistantMessageEventStream,type Provider,type AssistantMessage,type Model,type SimpleStreamOptions} from '@earendil-works/pi-ai';
 import type {Database} from '../db/index.js';
 import type {UsageScope} from '../db/usage-ledger.js';
+import {createWireDiagnostics, createWireSessionIndex, observeWireRequest} from './wire-diagnostics.js';
+import {captureLLMHTTP,LLMRecording,LLM_RECORD_SETTING,redactLLMCredentials,summarizeResponseShape} from './llm-recording.js';
+import {flashCostEstimate,isOfficialDeepSeekFlash} from './deepseek-pricing.js';
 
 import {checkWorkerTokenBudget, workerRequestMaxTokens} from '../db/worker-token-budget.js';
 
@@ -13,6 +16,8 @@ type Counts=Partial<Record<Field,number>>;
 const number=(v:unknown):number|undefined=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0?v:undefined;
 export class UsageObservation {
  readonly counts:Counts={};seen=false;finalUsage=false;inputTotal:number|undefined;
+ private reasoningOutput:number|undefined;
+ private cacheConflict=false;
  observe(data:unknown,api:string){
   const d=data as any;
   const u=api==='anthropic-messages'?(d?.message?.usage??d?.usage):(d?.response?.usage??d?.usage??d?.choices?.[0]?.usage);
@@ -24,13 +29,26 @@ export class UsageObservation {
    else{put('cacheRead',u.cache_read_input_tokens);put('cacheWrite',u.cache_creation_input_tokens);}
    put('output',u.output_tokens);if(this.counts.input!==undefined&&this.counts.cacheRead!==undefined&&this.counts.cacheWrite!==undefined)this.inputTotal=this.counts.input+this.counts.cacheRead+this.counts.cacheWrite;
   }else{
-   const prompt=number(api==='openai-completions'?u.prompt_tokens:u.input_tokens);
-   const read=number(api==='openai-completions'?(u.prompt_tokens_details?.cached_tokens??u.prompt_cache_hit_tokens??u.cached_tokens):(u.input_tokens_details?.cached_tokens));
+   const completions=api==='openai-completions';
+   const hits=completions?number(u.prompt_cache_hit_tokens):undefined;
+   const misses=completions?number(u.prompt_cache_miss_tokens):undefined;
+   const prompt=number(completions?u.prompt_tokens:u.input_tokens)??(hits!==undefined&&misses!==undefined?number(hits+misses):undefined);
+   const detailsRead=number(completions?(u.prompt_tokens_details?.cached_tokens??u.cached_tokens):u.input_tokens_details?.cached_tokens);
+   const read=detailsRead??hits;
    const write=number((api==='openai-completions'?u.prompt_tokens_details:u.input_tokens_details)?.cache_write_tokens??0);
    if(prompt!==undefined)this.inputTotal=prompt;
-   if(read!==undefined&&(prompt===undefined||read<=prompt))put('cacheRead',read);if(write!==undefined&&(prompt===undefined||write<=prompt))put('cacheWrite',write);
-   if(prompt!==undefined&&read!==undefined&&write!==undefined&&read+write<=prompt){put('input',prompt-read-write);put('cacheRead',read);put('cacheWrite',write);}
-   put('output',api==='openai-completions'?u.completion_tokens:u.output_tokens);
+   const conflict=(hits!==undefined&&detailsRead!==undefined&&hits!==detailsRead)||
+     (prompt!==undefined&&read!==undefined&&((read+(write??0)>prompt)||(misses!==undefined&&read+misses!==prompt)));
+   if(conflict){
+    this.cacheConflict=true;
+    delete this.counts.input;delete this.counts.cacheRead;delete this.counts.cacheWrite;
+   }else if(!this.cacheConflict){
+    put('cacheRead',read);put('cacheWrite',write);
+    if(prompt!==undefined&&read!==undefined&&write!==undefined)put('input',prompt-read-write);
+   }
+   put('output',completions?u.completion_tokens:u.output_tokens);
+   const reasoning=number((completions?u.completion_tokens_details:u.output_tokens_details)?.reasoning_tokens);
+   if(reasoning!==undefined)this.reasoningOutput=reasoning;
   }
  }
  result(native:unknown,notSent=false,interrupted=false){
@@ -42,11 +60,15 @@ export class UsageObservation {
   const consistent=inputTotal===undefined||(c.cacheRead??0)+(c.cacheWrite??0)<=inputTotal;
   const quality=known.length===4&&consistent?(interrupted&&!this.finalUsage?'partial':'complete'):notSent&&!known.length?'not_sent':known.length?'partial':'unknown';
   return {input:c.input??0,output:c.output??0,cacheRead:c.cacheRead??0,cacheWrite:c.cacheWrite??0,
+   ...(this.reasoningOutput!==undefined&&c.output!==undefined&&this.reasoningOutput<=c.output?{reasoningOutput:this.reasoningOutput}:{}),
    inputTotal:inputTotal??0,totalTokens:(inputTotal??((c.input??0)+(c.cacheRead??0)+(c.cacheWrite??0)))+(c.output??0),_input_total_known:inputTotal!==undefined||notSent,_cache_read_known:(c.cacheRead!==undefined||notSent)&&consistent,_quality:quality,_known_fields:quality==='not_sent'?[...fields]:known,_source:'provider',_receipt_seq:1};
  }
 }
 export type MeterContext=UsageScope&{role:string;purpose:string};
-export function meterProvider(db:Database,provider:Provider,profile:{id:number;name:string;model:string;apiKey?:string},context:()=>MeterContext):Provider {
+const sessionWire = createWireSessionIndex();
+export function meterProvider(db:Database,provider:Provider,profile:{id:number;name:string;model:string;apiKey?:string;sessionHeaderValue?:string},context:()=>MeterContext):Provider {
+ const wireByPurpose=new Map<string,ReturnType<typeof createWireDiagnostics>>();
+ const secrets=[profile.apiKey?.trim()??'',profile.sessionHeaderValue??''];
  return new Proxy(provider,{get(target,key){
   if(key!=='stream'&&key!=='streamSimple'){
    const value=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;
@@ -58,14 +80,22 @@ export function meterProvider(db:Database,provider:Provider,profile:{id:number;n
    let budgetCeiling:number|undefined;
    let requestModel=model;
    let lastMessage:AssistantMessage|undefined;
-   const reservation=()=>({_context_window:model.contextWindow,...(budgetCeiling===undefined?{}:{_budget_ceiling:budgetCeiling})});
+   let recording:LLMRecording|undefined;
+   let wire:ReturnType<ReturnType<typeof createWireDiagnostics>>;
+   const reservation=()=>({_context_window:model.contextWindow,...(budgetCeiling===undefined?{}:{_budget_ceiling:budgetCeiling}),...(wire?{_wire:wire}:{})});
    const snapshot=()=>{const value=observation.result(undefined);return {...value,...reservation(),_quality:value._quality==='complete'?'partial':value._quality,_receipt_seq:++sequence};};
    const record=async(message:AssistantMessage)=>{
     if(saved)return;saved=true;lastMessage=message;
-    const status=message.stopReason==='error'?'failed':message.stopReason==='aborted'?'aborted':'completed';
-    const durable=await saveUsageReceipt(db,{requestID,auditID,status,finishedAt:new Date().toISOString(),usage:{...observation.result(message.usage,!attempted,['error','aborted'].includes(message.stopReason)),...reservation(),_receipt_seq:++sequence}});
+    const status=['error','length'].includes(message.stopReason)?'failed':message.stopReason==='aborted'?'aborted':'completed';
+    const usage=observation.result(message.usage,!attempted,['error','aborted'].includes(message.stopReason));
+    const estimate=usage._quality==='complete'&&isOfficialDeepSeekFlash(model.id,model.baseUrl)&&usage.cacheWrite===0
+      ?flashCostEstimate(usage.cacheRead,usage.input,usage.output,usage.reasoningOutput):undefined;
+    const durable=await saveUsageReceipt(db,{requestID,auditID,status,finishedAt:new Date().toISOString(),usage:{...usage,...reservation(),
+      ...(estimate?{_cost_estimate:estimate}:{}),_response_shape:summarizeResponseShape(message),_stop_reason:message.stopReason,_receipt_seq:++sequence}});
     if(!durable)throw new UsageStorageUnavailable();
-    if(message.errorMessage)await db.query('UPDATE llm_request_attempts SET error=$2 WHERE request_id=$1',[requestID,String(message.errorMessage).replaceAll(profile.apiKey||'\0','[redacted]').replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi,'$1[redacted]@').replace(/Bearer\s+[^\s]+/gi,'Bearer [redacted]').replace(/sk-[A-Za-z0-9_-]+/g,'[redacted]').slice(0,1000)]).catch(()=>undefined);
+    const detail=message.errorMessage??(message.stopReason==='length'?'模型响应达到输出上限':undefined);
+    if(detail)await db.query('UPDATE llm_request_attempts SET error=$2 WHERE request_id=$1',[requestID,redactLLMCredentials(detail,secrets).replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi,'$1[redacted]@').replace(/Bearer\s+[^\s]+/gi,'Bearer [redacted]').replace(/sk-[A-Za-z0-9_-]+/g,'[redacted]').slice(0,1000)]).catch(()=>undefined);
+    await recording?.save(db,auditID,message,usage).catch(()=>console.warn('[llm-recording] 无法保存录制正文',requestID));
    };
    void(async()=>{
     try{
@@ -82,14 +112,27 @@ export function meterProvider(db:Database,provider:Provider,profile:{id:number;n
        if(Number.isSafeInteger(ceiling)&&ceiling>0)budgetCeiling=ceiling;
       }
       const audit=await tx.query(`INSERT INTO llm_request_attempts(request_id,task_id,conversation_id,role,profile_id,model,status,purpose,runtime_id,usage)
-       VALUES($1,$2,$3,$4,$5,$6,'running',$7,$8,$9::jsonb) RETURNING id`,[requestID,scope.taskID||null,scope.conversationID??null,scope.role,profile.id>0?profile.id:null,model.id,scope.purpose,scope.runtimeID??null,JSON.stringify(reservation())]);
+       VALUES($1,$2,$3,$4,$5,$6,'running',$7,$8,$9::jsonb) RETURNING id,
+       EXISTS(SELECT 1 FROM settings WHERE key=$10 AND value IN ('true','1')) AS record_bodies`,[requestID,scope.taskID||null,scope.conversationID??null,scope.role,profile.id>0?profile.id:null,model.id,scope.purpose,scope.runtimeID??null,JSON.stringify(reservation()),LLM_RECORD_SETTING]);
       await tx.query(`UPDATE llm_usage_ledger SET profile_name=$2,intent_id=$3,main_seg=$4,turn_id=$5,scope_key=COALESCE(runtime_id,$5,request_id) WHERE request_id=$1`,
        [requestID,profile.name,scope.intentID??null,scope.mainSegment??null,scope.turnID??null]);return audit;
      });
      auditID=Number(row.rows[0]!.id);
+     if(row.rows[0]!.record_bodies===true)recording=new LLMRecording(messages,secrets);
      // Each physical attempt has its own reservation and receipt. Hidden SDK
      // retries must not consume several requests against a single ceiling.
      const inner=(target[key] as any).call(target,requestModel,messages,{...options,maxRetries:0,...(maxTokens===undefined?{}:{maxTokens}),
+      ...(recording?{[captureLLMHTTP]:recording}:{}),
+      [observeWireRequest]:(payload:unknown)=>{
+       if(options.sessionId && (scope.taskID || scope.conversationID)){
+        wire=sessionWire([scope.taskID,scope.conversationID,scope.role,scope.intentID,scope.mainSegment,
+          scope.purpose,profile.id,model.provider,model.id,model.api,options.sessionId],payload);
+        return;
+       }
+       let measure=wireByPurpose.get(scope.purpose);
+       if(!measure){measure=createWireDiagnostics();wireByPurpose.set(scope.purpose,measure);}
+       wire=measure(payload);
+      },
       onPayload:async(payload:unknown,m:Model<any>)=>{const result=await options.onPayload?.(payload,m);attempted=true;return result;},
       onResponse:async(r:any,m:Model<any>)=>{attempted=true;await options.onResponse?.(r,m);},
       onProviderStreamEvent:async(event:unknown,m:Model<any>)=>{const before=JSON.stringify(observation.counts);observation.observe(event,String(model.api));if(observation.seen&&JSON.stringify(observation.counts)!==before)await saveUsageReceipt(db,{requestID,auditID,status:'running',finishedAt:null,usage:snapshot()});await options.onProviderStreamEvent?.(event,m);}});

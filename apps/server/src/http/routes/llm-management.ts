@@ -1,4 +1,5 @@
 import {validateRetryRule,rejectRetiredRetry} from '../../pi/profile-policy.js';
+import {aggregateRecordedRequestUsage} from '../../db/usage-ledger.js';
 import type {FastifyInstance} from 'fastify';
 
 type RetryRule={attempts:number;interval_ms:number};
@@ -17,16 +18,22 @@ function normalizePolicy(value:unknown):RetryPolicy{
 }
 function record(row:Record<string,unknown>){
  const usage=(row.usage&&typeof row.usage==='object'?row.usage:{}) as Record<string,unknown>;
- return {id:Number(row.id),ts:row.created_at,model:String(row.model??''),profile_name:String(row.profile_name??''),
-  purpose:String(row.purpose??'conversation'),session_id:String(row.conversation_id??''),task_id:row.task_id==null?'':String(row.task_id),worker:String(row.role??''),
+ return {id:Number(row.id),request_id:String(row.request_id??''),ts:row.created_at,model:String(row.model??''),profile_name:String(row.profile_name??''),
+  purpose:String(row.purpose??'conversation'),session_id:String(row.conversation_id??row.runtime_id??''),task_id:row.task_id==null?'':String(row.task_id),worker:String(row.role??''),
+  intent_id:row.intent_id==null?null:Number(row.intent_id),recorded:row.recorded===true,
+  reasoning_output_tokens:typeof usage.reasoningOutput==='number'?usage.reasoningOutput:null,
+  cost_estimate:usage._cost_estimate??null,
   latency_ms:Math.max(0,Number(row.latency_ms)||0),version:'usage-v2',input_semantics:'inclusive_cache',usage_complete:['complete','not_sent'].includes(String(row.quality)),quality:row.quality,
+  cache_read_known:usage._cache_read_known===true||(!Object.hasOwn(usage,'_cache_read_known')&&typeof usage.cacheRead==='number'&&row.quality==='complete'),
   uncached_input_tokens:Number(usage.input??usage.inputTokens??0),input_tokens:Number(usage.inputTotal??(Number(usage.input??0)+Number(usage.cacheRead??0)+Number(usage.cacheWrite??0))),
   output_tokens:Number(usage.output??usage.outputTokens??0),cache_read:Number(usage.cacheRead??usage.cache_read??0),
   cache_write:Number(usage.cacheWrite??usage.cache_write??0),status:String(row.status??''),error:String(row.error??'')};
 }
-const RECORD_SELECT=`SELECT a.id,a.purpose,a.created_at,a.task_id,a.conversation_id,a.role,a.model,a.status,a.error,a.usage,
-  l.profile_name,l.quality,EXTRACT(EPOCH FROM (COALESCE(a.finished_at,now())-a.created_at))*1000 AS latency_ms
- FROM llm_request_attempts a LEFT JOIN llm_usage_ledger l ON l.audit_id=a.id`;
+const RECORD_FIELDS=`a.id,a.request_id,a.purpose,a.created_at,a.task_id,a.conversation_id,a.runtime_id,a.role,a.model,a.status,a.error,a.usage,
+  l.profile_name,l.quality,l.intent_id,r.audit_id IS NOT NULL AS recorded,
+  EXTRACT(EPOCH FROM (COALESCE(a.finished_at,now())-a.created_at))*1000 AS latency_ms`;
+const RECORD_FROM=`FROM llm_request_attempts a LEFT JOIN llm_recordings r ON r.audit_id=a.id`;
+const RECORD_USAGE=`LEFT JOIN llm_usage_ledger l ON l.audit_id=a.id`;
 
 export function registerLLMManagementRoutes(app:FastifyInstance){
  const db=app.db;
@@ -44,33 +51,56 @@ export function registerLLMManagementRoutes(app:FastifyInstance){
     ...(r.last_error?{last_error:r.last_error}:{}),...(r.last_at?{last_at:r.last_at}:{})};
   })};
  };
- app.get('/api/llm/records',async req=>{
-  const q=req.query as Record<string,string|undefined>,page=Math.max(0,Math.trunc(Number(q.page)||0)),size=Math.min(200,Math.max(1,Math.trunc(Number(q.size)||50)));
+ app.get('/api/llm/records',async (req,reply)=>{
+  reply.header('Cache-Control','no-store');
+  const q=req.query as Record<string,string|undefined>,page=Math.min(1_000_000,Math.max(0,Math.trunc(Number(q.page)||0))),size=Math.min(200,Math.max(1,Math.trunc(Number(q.size)||50)));
   const where:string[]=[],args:unknown[]=[];
-  for(const [key,sql] of [['model','a.model'],['session','a.conversation_id::text'],['task','a.task_id::text']] as const){
+  if(q.task){args.push(q.task);where.push(/^[1-9]\d*$/.test(q.task)&&Number.isSafeInteger(Number(q.task))
+    ?`a.task_id=$${args.length}::bigint`:`a.task_id::text=$${args.length}`);}
+  for(const [key,sql] of [['model','a.model'],['session','COALESCE(a.conversation_id::text,a.runtime_id)'],['role','a.role'],['status','a.status']] as const){
    if(q[key]){args.push(q[key]);where.push(`${sql}=$${args.length}`);}
   }
+  const usageFilter=where.length?` WHERE ${where.join(' AND ')}`:'';
+  if(q.recorded==='true')where.push('r.audit_id IS NOT NULL');
   const filter=where.length?` WHERE ${where.join(' AND ')}`:'';
-  const count=await db.query(`SELECT count(*)::bigint AS total FROM llm_request_attempts a${filter}`,args);
-  const rows=await db.query(`${RECORD_SELECT}${filter} ORDER BY a.id DESC LIMIT $${args.length+1} OFFSET $${args.length+2}`,[...args,size,page*size]);
-  return {records:rows.rows.map(record),total:Number(count.rows[0]?.total??0)};
+  const [count,rows,usage]=await Promise.all([
+   db.query(`SELECT count(*)::bigint AS total ${RECORD_FROM}${filter}`,args),
+   db.query(`SELECT ${RECORD_FIELDS} ${RECORD_FROM} ${RECORD_USAGE}${filter} ORDER BY a.id DESC LIMIT $${args.length+1} OFFSET $${args.length+2}`,[...args,size,page*size]),
+   q.include_usage==='true'?aggregateRecordedRequestUsage(db,usageFilter,args):undefined,
+  ]);
+  return {records:rows.rows.map(record),total:Number(count.rows[0]?.total??0),...(usage?{usage}: {})};
  });
- app.get('/api/llm/records/tasks',async()=>({tasks:(await db.query(`SELECT task_id::text AS task_id,count(*)::int AS count
-  FROM llm_request_attempts WHERE task_id IS NOT NULL GROUP BY task_id ORDER BY max(id) DESC`)).rows}));
+ app.get('/api/llm/records/tasks',async(req,reply)=>{
+  reply.header('Cache-Control','no-store');
+  const recorded=(req.query as {recorded?:string}).recorded==='true';
+  return {tasks:(await db.query(`SELECT a.task_id::text AS task_id,count(*)::int AS count
+   FROM llm_request_attempts a ${recorded?'JOIN llm_recordings r ON r.audit_id=a.id':''}
+   WHERE a.task_id IS NOT NULL GROUP BY a.task_id ORDER BY max(a.id) DESC`)).rows};
+ });
  app.delete('/api/llm/records',async(req,reply)=>{
   const task=String((req.query as {task?:string}).task??'').trim();
-  if(!task||!/^\d+$/.test(task))return reply.code(400).send({error:'task must be a numeric task id'});
-  return {deleted:(await db.query('DELETE FROM llm_request_attempts WHERE task_id=$1',[task])).rowCount??0,metering_retained:true};
+  if(!/^[1-9]\d*$/.test(task)||!Number.isSafeInteger(Number(task)))return reply.code(400).send({error:'task must be a positive numeric task id'});
+  return {deleted:(await db.query('DELETE FROM llm_recordings r USING llm_request_attempts a WHERE a.id=r.audit_id AND a.task_id=$1',[task])).rowCount??0,metering_retained:true};
+ });
+ app.delete('/api/llm/records/:id',async(req,reply)=>{
+  const id=Number((req.params as {id:string}).id);
+  if(!Number.isSafeInteger(id)||id<1)return reply.code(400).send({error:'invalid id'});
+  return {deleted:(await db.query('DELETE FROM llm_recordings WHERE audit_id=$1',[id])).rowCount??0,metering_retained:true};
  });
  app.get('/api/llm/records/:id',async(req,reply)=>{
   const id=Number((req.params as {id:string}).id);
   if(!Number.isSafeInteger(id)||id<1)return reply.code(400).send({error:'invalid id'});
-  const row=(await db.query(`${RECORD_SELECT} WHERE a.id=$1`,[id])).rows[0];
+  reply.header('Cache-Control','no-store');
+  const row=(await db.query(`SELECT ${RECORD_FIELDS},r.request_body,r.response_body,r.raw_request,r.raw_response,
+    r.http_status,r.response_content_type,r.truncated ${RECORD_FROM} ${RECORD_USAGE} WHERE a.id=$1`,[id])).rows[0];
   if(!row)return reply.code(404).send({error:'not found'});
   const item=record(row);
-  // pi currently exposes normalized messages and usage, not raw HTTP frames. Keep the
-  // legacy detail contract explicit without claiming provider-wire capture.
-  return {...item,request_body:'',response_body:JSON.stringify({status:item.status,error:item.error,usage:row.usage??{}}),raw_request:'',raw_response:''};
+  return {...item,request_body:row.request_body??'',
+    response_body:row.response_body??JSON.stringify({status:item.status,error:item.error,usage:row.usage??{}}),
+    raw_request:row.raw_request??'',raw_response:row.raw_response??'',http_status:row.http_status??null,
+    response_content_type:row.response_content_type??'',truncated:row.truncated??[],
+    wire_diagnostics:(row.usage as {_wire?:unknown}|undefined)?._wire??null,
+    response_shape:(row.usage as {_response_shape?:unknown}|undefined)?._response_shape??null};
  });
  app.get('/api/llm/pool',async()=>poolStatus());
  app.post('/api/llm/pool/reset',async req=>{

@@ -1,14 +1,18 @@
 /** HTTP-only adapter for providers configured without streaming. pi still owns
  * parsing, tools, turns and persistence; a completed response is exposed to its
  * native parser as one finite SSE response, without making a second request. */
-export function nonStreamingFetch(fetcher: typeof fetch, api: string): typeof fetch {
+export function nonStreamingFetch(fetcher: typeof fetch, api: string, observePayload?: (payload: unknown) => void): typeof fetch {
   return async (input, init) => {
     const request = new Request(input, init);
     if (request.method !== 'POST') return fetcher(request);
     const payload = await request.clone().json() as Record<string, unknown>;
-    if (payload.stream !== true) return fetcher(request);
+    if (payload.stream !== true) {
+      observePayload?.(payload);
+      return fetcher(request);
+    }
     payload.stream = false;
     delete payload.stream_options;
+    observePayload?.(payload);
     const headers = new Headers(request.headers);
     headers.delete('content-length');
     const response = await fetcher(new Request(request, { headers, body: JSON.stringify(payload) }));

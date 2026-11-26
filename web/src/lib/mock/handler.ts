@@ -2878,8 +2878,22 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   }
 
   // ── LLM ──
-  if (path === "/llm/records" && m === "GET") return { records: mockLLMRecords, total: mockLLMRecords.length };
-  if (path === "/llm/records" && m === "DELETE") return { deleted: 0 };
+  if (path === "/llm/records" && m === "GET") {
+    const page = Math.max(0, Number(q.get("page")) || 0);
+    const size = Math.max(1, Number(q.get("size")) || 50);
+    const records = mockLLMRecords.filter((record) =>
+      (!q.get("task") || record.task_id === q.get("task")) &&
+      (!q.get("model") || record.model === q.get("model")) &&
+      (!q.get("session") || record.session_id === q.get("session")));
+    return { records: records.slice(page * size, (page + 1) * size), total: records.length };
+  }
+  if (path === "/llm/records" && m === "DELETE") {
+    const task = q.get("task");
+    const kept = mockLLMRecords.filter((record) => record.task_id !== task);
+    const deleted = mockLLMRecords.length - kept.length;
+    mockLLMRecords.splice(0, mockLLMRecords.length, ...kept);
+    return { deleted };
+  }
   if (path === "/llm/records/tasks") {
     const counts = new Map<string, number>();
     for (const record of mockLLMRecords) {
@@ -2889,6 +2903,11 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   }
   if (seg[0] === "llm" && seg[1] === "records" && seg.length === 3 && m === "GET") {
     return D.llmRecordDetail(Number(seg[2]), mockLLMRecords);
+  }
+  if (seg[0] === "llm" && seg[1] === "records" && seg.length === 3 && m === "DELETE") {
+    const index = mockLLMRecords.findIndex((record) => record.id === Number(seg[2]));
+    if (index >= 0) mockLLMRecords.splice(index, 1);
+    return { deleted: index >= 0 ? 1 : 0 };
   }
   if (path === "/llm" && m === "GET") return D.llmConfig;
   if (path === "/llm" && m === "POST") return { ok: true };

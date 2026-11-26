@@ -224,9 +224,17 @@ export function registerTaskRoutes(app: FastifyInstance): void {
 
   app.delete("/api/tasks/:id", async (req) => {
     const id = Number((req.params as { id: string }).id);
+    const deleteRecordings=(req.body as {delete_llm_records?:unknown}|undefined)?.delete_llm_records===true;
     await engineNoop(app.engine.stop(id));
-    await app.db.query(`UPDATE tasks SET deleted_at=now() WHERE id=$1 AND deleted_at IS NULL`, [id]);
-    return { ok: true, id };
+    const markDeleted=`UPDATE tasks SET deleted_at=now() WHERE id=$1 AND deleted_at IS NULL`;
+    let llmRecordsDeleted=0;
+    if(deleteRecordings){
+      llmRecordsDeleted=await app.db.transaction(async tx=>{
+        await tx.query(markDeleted,[id]);
+        return (await tx.query('DELETE FROM llm_recordings r USING llm_request_attempts a WHERE r.audit_id=a.id AND a.task_id=$1',[id])).rowCount??0;
+      });
+    }else await app.db.query(markDeleted,[id]);
+    return { ok: true, id, llm_records_deleted:llmRecordsDeleted };
   });
 
   // POST /api/active — 当前打开的任务 id（前端任务页切换用）。

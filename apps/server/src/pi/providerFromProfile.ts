@@ -11,6 +11,8 @@ import * as openaiCompletions from "@earendil-works/pi-ai/api/openai-completions
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { ModelSource } from "../agent/roles.js";
 import { nonStreamingFetch } from './nonStreaming.js';
+import {observeWireRequest, type WireObserver} from './wire-diagnostics.js';
+import {captureLLMHTTP,type LLMRecording} from './llm-recording.js';
 
 export interface ProfileLike {
   supportsImages?: boolean;
@@ -61,38 +63,42 @@ export function describeModelError(error: unknown, apiKey: string): string {
 
 function configuredStreams(module:unknown,profile:ProfileLike,api:string){
   const source=module as Record<string,unknown>,out={...source};
+  const policy = profilePolicy(profile);
   for(const name of ['stream','streamSimple']){
     const base=source[name];if(typeof base!=='function')continue;
-    out[name]=(model:unknown,context:unknown,options?:Record<string,unknown>)=>{
+    out[name]=(model:unknown,context:unknown,options?:Record<string,unknown> & {[observeWireRequest]?:WireObserver;[captureLLMHTTP]?:LLMRecording})=>{
       const original=options??{},headers={...((original.headers&&typeof original.headers==='object'?original.headers:{}) as Record<string,string|null>)};
       if(profile.sessionHeaderKey&&profile.sessionHeaderValue)headers[profile.sessionHeaderKey]=profile.sessionHeaderValue;
       let fetcher=original.fetch;
       if(profile.proxy){
         fetcher=profileFetch(profile.proxy);
       }
-      if(profile.streaming===false)fetcher=nonStreamingFetch((fetcher??globalThis.fetch) as typeof fetch,api);
+      const capture=original[captureLLMHTTP];
+      if(capture)fetcher=capture.wrap((fetcher??globalThis.fetch) as typeof fetch);
+      const observe=original[observeWireRequest];
+      if(profile.streaming===false)fetcher=nonStreamingFetch((fetcher??globalThis.fetch) as typeof fetch,api,observe);
       const previous=original.onPayload as ((payload:unknown,model:unknown)=>unknown|Promise<unknown>)|undefined;
       const onPayload=async(payload:unknown,selectedModel:unknown)=>{
         let next=(await previous?.(payload,selectedModel))??payload;
         if(!next||typeof next!=='object')return next;
-        next=applyDeepSeekThinking(next as Record<string,unknown>,profile,original,api);
+        const body=applyDeepSeekThinking(next as Record<string,unknown>,profile,original,api);
         const requested=Number(original.maxTokens);
         const explicitLimit=Number.isFinite(requested)&&requested>0;
-        if(profile.maxTokens<=0&&!explicitLimit){
-          // OpenAI accepts an omitted limit. PI's model-capacity default must not
-          // turn an unset profile limit into an application output budget.
-          if(api==='anthropic-messages'&&!profilePolicy(profile).deepseek)return next;
-          const unlimited={...next as Record<string,unknown>};
-          for(const key of ['max_tokens','max_completion_tokens','max_output_tokens',profile.maxTokensField??''])delete unlimited[key];
-          return unlimited;
+        if (!explicitLimit && !profile.maxTokens && api === 'anthropic-messages' && !policy.deepseek) {
+          if(profile.streaming!==false)observe?.(body);
+          return body;
         }
-        // Preserve pi's protocol compatibility detection (e.g. DeepSeek uses
-        // max_tokens). A configured field remains an explicit user override.
-        const nativeField=['max_tokens','max_completion_tokens','max_output_tokens'].find(key=>Object.hasOwn(next as object,key));
-        const field=profile.maxTokensField?.trim()||nativeField||(api==='anthropic-messages'?'max_tokens':api==='openai-responses'?'max_output_tokens':'max_completion_tokens');
-        const result={...next as Record<string,unknown>};
+        const limit = explicitLimit
+          ? Math.min(requested, policy.outputLimit ?? requested)
+          : policy.outputLimit;
+        const result = { ...body };
+        const nativeField=['max_tokens','max_completion_tokens','max_output_tokens'].find(key=>Object.hasOwn(body,key));
         for(const key of ['max_tokens','max_completion_tokens','max_output_tokens'])delete result[key];
-        result[field]=explicitLimit?(profile.maxTokens>0?Math.min(profile.maxTokens,requested):requested):profile.maxTokens;
+        if (limit !== null) {
+          const field=profile.maxTokensField?.trim()||nativeField||(api==='anthropic-messages'?'max_tokens':api==='openai-responses'?'max_output_tokens':'max_completion_tokens');
+          result[field] = limit;
+        }
+        if(profile.streaming!==false)observe?.(result);
         return result;
       };
       return (base as (model:unknown,context:unknown,options:Record<string,unknown>)=>unknown)(model,context,{
@@ -152,6 +158,11 @@ export function buildModelSource(profile: ProfileLike): Promise<ModelSource> {
   })();
 }
 
+const CONNECTIVITY_PROMPT = 'This is a connectivity check. Return only the JSON object {"status":"ok"} without Markdown or explanation.';
+const CONNECTIVITY_MAX_TOKENS = 64;
+// Reasoning may count against the same cap on providers that include it in output usage.
+const CONNECTIVITY_REASONING_MAX_TOKENS = 1536;
+
 /** 一次最小补全用于测试连接：返回 {ok, latency_ms, model, reply, error}。 */
 export async function testProfileConnection(
   profile: ProfileLike,
@@ -161,17 +172,33 @@ export async function testProfileConnection(
   try {
     const source = await buildModelSource(profile);
     if(db){const provider=source.modelRuntime.getProvider(source.model.provider)!;
-      await source.modelRuntime.registerNativeProvider(meterProvider(db,provider,{id:profile.id??0,name:profile.name??'连接诊断',model:profile.model},()=>({role:'system',purpose:'diagnostic'})));}
-    const models = source.modelRuntime as unknown as { completeSimple: (model: unknown, context: unknown, options?: unknown) => Promise<{ stopReason?:string;errorMessage?:string;content?: Array<{ type: string; text?: string }> }> };
-    const result = await models.completeSimple(
+      await source.modelRuntime.registerNativeProvider(meterProvider(db,provider,profile,()=>({role:'system',purpose:'diagnostic'})));}
+    const reasoning = source.thinkingLevel === 'off' ? undefined : source.thinkingLevel;
+    const budget = reasoning ? CONNECTIVITY_REASONING_MAX_TOKENS : CONNECTIVITY_MAX_TOKENS;
+    const maxTokens = Math.min(source.model.maxTokens, budget);
+    const result = await source.modelRuntime.completeSimple(
       source.model,
-      { systemPrompt: "You are a connectivity probe. Reply with the single word: pong", messages: [{ role: "user", content: "ping" }] },
-      { signal:AbortSignal.timeout(60_000), maxTokens: profile.maxTokens > 0 ? Math.min(profile.maxTokens,4096) : 4096, ...(source.thinkingLevel !== 'off' ? {reasoning:source.thinkingLevel} : {}) },
+      { systemPrompt: CONNECTIVITY_PROMPT, messages: [{ role: 'user', content: 'ping', timestamp: 0 }] },
+      { signal: AbortSignal.timeout(60_000), maxTokens, reasoning },
     );
-    if(result.stopReason==='error'||result.stopReason==='aborted')throw new Error(result.errorMessage??'模型请求失败');
-    const reply = (result.content ?? []).filter((b) => b.type === "text").map((b) => b.text ?? "").join("").trim();
-    if(!reply)throw new Error("模型没有返回有效文本");
-    return { ok: true, latency_ms: Date.now() - start, model: profile.model, reply, effective:profilePolicy(profile), diagnostic:'参数与运行共用解析；本次文本连通性测试最多 4096 输出 Token，不验证限速、候补、图片或完整窗口容量' };
+    if (result.stopReason === 'error' || result.stopReason === 'aborted') throw new Error(result.errorMessage ?? '模型请求失败');
+    if (result.stopReason === 'length') throw new Error(`模型达到本次测试的 ${maxTokens} Token 输出上限`);
+    const text = result.content.filter(block => block.type === 'text').map(block => block.text).join('').trim();
+    const expected = { status: 'ok' };
+    let reply: unknown;
+    try {
+      reply = JSON.parse(text);
+    } catch {
+      throw new Error('模型响应不符合连通性测试要求，需返回 JSON 对象 {"status":"ok"}');
+    }
+    if (!reply || typeof reply !== 'object' || !('status' in reply) || reply.status !== expected.status || Object.keys(reply).length !== 1) {
+      throw new Error('模型响应不符合连通性测试要求，需返回 JSON 对象 {"status":"ok"}');
+    }
+    return {
+      ok: true, latency_ms: Date.now() - start, model: profile.model, reply: JSON.stringify(expected),
+      effective: profilePolicy(profile),
+      diagnostic: `本次测试输出上限为 ${maxTokens} Token，要求返回固定 JSON。测试范围为文本连通性与响应格式。`,
+    };
   } catch (err) {
     return { ok: false, latency_ms: Date.now() - start, model: profile.model, error: describeModelError(err, profile.apiKey.trim()) };
   }

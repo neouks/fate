@@ -35,6 +35,10 @@ export async function backfillUsageLedger(db:Database){
 
 /** Priority is per execution, never per task. Ambiguous overlaps remain explicitly visible. */
 const USAGE_DOMAIN="COALESCE('conversation:'||conversation_id,'task:'||task_id,'platform')";
+const USAGE_TOKEN_COLUMNS=`GREATEST(0,COALESCE((usage->>'input')::bigint,0)) i,
+ GREATEST(0,COALESCE((usage->>'output')::bigint,0)) o,
+ GREATEST(0,COALESCE((usage->>'cacheRead')::bigint,0)) cr,
+ GREATEST(0,COALESCE((usage->>'cacheWrite')::bigint,0)) cw`;
 const USAGE_RESOLUTION_CTE=`physical AS MATERIALIZED (
  SELECT * FROM ledger WHERE source IN ('provider','request_audit')
 ), scope_counts AS MATERIALIZED (
@@ -61,8 +65,7 @@ const USAGE_RESOLUTION_CTE=`physical AS MATERIALIZED (
  SELECT l.*,false history_gap FROM ledger l JOIN scope_counts s USING(domain_key,scope_key)
  WHERE l.source='native_response' AND s.physicals=0 AND s.legacies=0
 ), measured AS (
- SELECT *,GREATEST(0,COALESCE((usage->>'input')::bigint,0)) i,GREATEST(0,COALESCE((usage->>'output')::bigint,0)) o,
-  GREATEST(0,COALESCE((usage->>'cacheRead')::bigint,0)) cr,GREATEST(0,COALESCE((usage->>'cacheWrite')::bigint,0)) cw FROM canonical
+ SELECT *,${USAGE_TOKEN_COLUMNS} FROM canonical
 )`;
 
 export const CANONICAL_USAGE_CTE=`ledger AS MATERIALIZED (
@@ -93,8 +96,18 @@ export function selectedUsageCTE(identityWhere:string,selectionWhere:string){
  ), ${USAGE_RESOLUTION_CTE}`;
 }
 
+const TOTAL_INPUT_SQL=`CASE WHEN usage->>'_input_total_known'='true' THEN (usage->>'inputTotal')::bigint
+ ELSE i+CASE WHEN input_semantics='exclusive_cache' THEN cr+cw ELSE 0 END END`;
+const KNOWN_CACHE_SQL=`input_semantics='exclusive_cache' AND
+ (quality IN ('complete','not_sent') OR COALESCE(usage->>'_input_total_known'='true' AND usage->>'_cache_read_known'='true',false))`;
+// Both sums cover exactly the same requests. Unknown or unpaired counts may
+// still appear in usage totals but cannot enter either side of the hit rate.
+const CACHE_SAMPLE_FILTER=`${KNOWN_CACHE_SQL} AND cr<=(${TOTAL_INPUT_SQL})`;
+const CACHE_SAMPLE_SQL=`COALESCE(sum(${TOTAL_INPUT_SQL}) FILTER(WHERE ${CACHE_SAMPLE_FILTER}),0) cache_measured_input_tokens,
+ COALESCE(sum(cr) FILTER(WHERE ${CACHE_SAMPLE_FILTER}),0) cache_measured_read_tokens`;
+
 export const USAGE_SUM_SQL=`count(DISTINCT task_id) tasks,count(*) FILTER(WHERE source<>'legacy_results') calls,
- COALESCE(sum(CASE WHEN usage->>'_input_total_known'='true' THEN (usage->>'inputTotal')::bigint ELSE i+CASE WHEN input_semantics='exclusive_cache' THEN cr+cw ELSE 0 END END),0) input_tokens,
+ COALESCE(sum(${TOTAL_INPUT_SQL}),0) input_tokens,
  COALESCE(sum(i) FILTER(WHERE input_semantics='exclusive_cache'),0) uncached_input_tokens,COALESCE(sum(o),0) output_tokens,
  COALESCE(sum(cr),0) cache_read_tokens,COALESCE(sum(cw),0) cache_write_tokens,
  count(*) FILTER(WHERE source<>'legacy_results' AND quality NOT IN ('complete','not_sent')) unknown_usage_calls,
@@ -106,13 +119,33 @@ export const USAGE_SUM_SQL=`count(DISTINCT task_id) tasks,count(*) FILTER(WHERE 
  count(*) FILTER(WHERE purpose='compaction') compaction_calls,
  bool_and(quality IN ('complete','not_sent') AND NOT history_gap) usage_complete,
  bool_and(source<>'legacy_results') calls_complete,
- bool_and(input_semantics='exclusive_cache' AND (quality IN ('complete','not_sent') OR COALESCE(usage->>'_input_total_known'='true' AND usage->>'_cache_read_known'='true',false)) AND NOT history_gap) input_complete`;
+ bool_and((${CACHE_SAMPLE_FILTER}) IS TRUE AND NOT history_gap) input_complete`;
 
 export function usageDTO(row:Record<string,unknown>={}){
- const keys=['calls','input_tokens','uncached_input_tokens','output_tokens','cache_read_tokens','cache_write_tokens','unknown_usage_calls','legacy_records','pending_calls','failed_calls','compaction_calls','history_gap_requests','tasks','time_unknown_records'] as const;
+ const keys=['calls','input_tokens','uncached_input_tokens','output_tokens','cache_read_tokens','cache_write_tokens','cache_measured_input_tokens','cache_measured_read_tokens','unknown_usage_calls','legacy_records','pending_calls','failed_calls','compaction_calls','history_gap_requests','tasks','time_unknown_records'] as const;
  const counts=Object.fromEntries(keys.map(k=>[k,Number(row[k]??0)])) as Record<typeof keys[number],number>;
  return {...counts,version:USAGE_VERSION,input_semantics:row.input_complete===false?'unknown':'inclusive_cache',
    usage_complete:row.usage_complete!==false,calls_complete:row.calls_complete!==false,input_complete:row.input_complete!==false,source:'usage_ledger'};
+}
+
+/** Matched physical request audit rows, including attempts without stored HTTP bodies. */
+export async function aggregateRecordedRequestUsage(db:Database,filter:string,args:unknown[]){
+ const result=await db.query(`WITH measured AS (
+  SELECT a.task_id,a.status,a.purpose,'request_audit' AS source,
+   COALESCE(l.quality,'unknown') AS quality,COALESCE(l.input_semantics,'unknown') AS input_semantics,
+   COALESCE(l.usage,'{}'::jsonb) AS usage,false AS history_gap
+  FROM llm_request_attempts a LEFT JOIN llm_usage_ledger l ON l.audit_id=a.id${filter}
+ ), totals AS (
+  SELECT *,${USAGE_TOKEN_COLUMNS} FROM measured WHERE quality<>'not_sent'
+ )
+ SELECT ${USAGE_SUM_SQL}, ${CACHE_SAMPLE_SQL},
+  (SELECT count(*) FROM measured WHERE quality='not_sent') AS not_sent_attempts,
+  count(*) FILTER(WHERE usage->>'_stop_reason'='length') AS length_stops
+ FROM totals`,args);
+ const row=result.rows[0], totals=usageDTO(row);
+ const rate=totals.usage_complete&&totals.input_complete&&totals.cache_measured_input_tokens>0
+  ? totals.cache_measured_read_tokens/totals.cache_measured_input_tokens : null;
+ return {...totals,cache_hit_rate:rate,not_sent_attempts:Number(row?.not_sent_attempts??0),length_stops:Number(row?.length_stops??0)};
 }
 
 export async function aggregateUsage(db:Database,scope:UsageScope&{days?:number;since?:string;until?:string;timeKnown?:boolean}={},group?:'model'|'profile'|'day'|'profile_day'|'worker'|'session'|'conversation'|'role'|'task'|'turn'):Promise<Array<Record<string,any>&ReturnType<typeof usageDTO>>>{
@@ -139,7 +172,7 @@ export async function aggregateUsage(db:Database,scope:UsageScope&{days?:number;
   conversation:'conversation_id::text',role:'role',task:'task_id::text',turn:'turn_id'};
  if(group==='conversation')where.push('conversation_id IS NOT NULL');
  if(group==='task')where.push('task_id IS NOT NULL');
- const rows=(await db.query(`WITH ${cte} SELECT ${group?`${expression[group]} bucket, CASE WHEN count(DISTINCT model)=1 THEN max(model) END model,array_agg(DISTINCT model) models,CASE WHEN count(DISTINCT COALESCE(profile_id::text,'unknown'))=1 THEN max(profile_name) END profile_name,CASE WHEN count(DISTINCT COALESCE(profile_id::text,'unknown'))=1 THEN max(profile_id) END profile_id,array_agg(DISTINCT profile_id) profile_ids,CASE WHEN count(DISTINCT COALESCE(task_id::text,'unknown'))=1 THEN max(task_id) END task_id,CASE WHEN count(DISTINCT role)=1 THEN max(role) END role,min(to_char(created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD')) date, min(created_at) created_at,`:''}${USAGE_SUM_SQL}
+ const rows=(await db.query(`WITH ${cte} SELECT ${group?`${expression[group]} bucket, CASE WHEN count(DISTINCT model)=1 THEN max(model) END model,array_agg(DISTINCT model) models,CASE WHEN count(DISTINCT COALESCE(profile_id::text,'unknown'))=1 THEN max(profile_name) END profile_name,CASE WHEN count(DISTINCT COALESCE(profile_id::text,'unknown'))=1 THEN max(profile_id) END profile_id,array_agg(DISTINCT profile_id) profile_ids,CASE WHEN count(DISTINCT COALESCE(task_id::text,'unknown'))=1 THEN max(task_id) END task_id,CASE WHEN count(DISTINCT role)=1 THEN max(role) END role,min(to_char(created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD')) date, min(created_at) created_at,`:''}${USAGE_SUM_SQL}, ${CACHE_SAMPLE_SQL}
   FROM measured ${where.length?'WHERE '+where.join(' AND '):''} ${group?'GROUP BY 1 ORDER BY 1':''}`,params)).rows;
  return rows.map(r=>({...r,...usageDTO(r)}));
 }

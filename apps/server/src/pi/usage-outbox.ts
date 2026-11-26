@@ -5,8 +5,11 @@ import path from 'node:path';
 import {tmpdir} from 'node:os';
 import type {Database} from '../db/index.js';
 import type {UsageObservation} from './usage-meter.js';
+import type {summarizeResponseShape} from './llm-recording.js';
 
-export type UsageReceipt={requestID:string;auditID:number;status:string;usage:ReturnType<UsageObservation['result']>&{_budget_ceiling?:number};finishedAt:string|null};
+export type UsageReceipt={requestID:string;auditID:number;status:string;usage:ReturnType<UsageObservation['result']>&{
+ _budget_ceiling?:number;_stop_reason?:string;_response_shape?:ReturnType<typeof summarizeResponseShape>;
+};finishedAt:string|null};
 const MAX_BYTES=16*1024,MAX_ENTRIES=64,MAX_RECEIPTS=16;
 const uuid='[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}';
 const filePattern=new RegExp(`^(${uuid})(?:\\.(\\d+|legacy-${uuid}))?\\.json$`);

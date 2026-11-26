@@ -17,7 +17,7 @@ export function profilePolicy(p: ProfilePolicyInput) {
     : ['max','ultra'].includes(effort) ? 'xhigh' : effort;
   return {version:'profile-v2', deepseek, mode, effort, level:level as 'off'|'minimal'|'low'|'medium'|'high'|'xhigh',
     contextWindow:p.contextWindowK > 0 ? p.contextWindowK * 1000 : 128_000,
-    outputLimit:p.maxTokens > 0 ? p.maxTokens : p.format === 'anthropic' && !deepseek ? 8192 : null,
+    outputLimit:p.maxTokens > 0 ? p.maxTokens : deepseek || p.format === 'anthropic' ? 8192 : null,
     application:'next_session', rateScope:'profile', legacyThinking:legacy};
 }
 export function validateProfilePolicy(p: ProfilePolicyInput) {

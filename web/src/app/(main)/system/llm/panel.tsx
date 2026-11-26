@@ -709,7 +709,7 @@ function ProfileSheet({
                   输出上限 · max tokens
                 </Label>
                 <p className="text-muted-foreground text-xs">
-                  单次回复最多生成多少 token，随每次请求发出。0 = DeepSeek/OpenAI 不发送上限；其他 Anthropic 模型采用 SDK 默认 8192。连接测试另外限制为最多 4096。
+                  单次回复最多生成多少 token。填 0 时 DeepSeek 和 Anthropic 默认 8192，其他 OpenAI 兼容模型使用供应商默认值。连接测试最多生成 4096。
                   这与上面的「上下文窗口」是两回事：那是模型总容量，只在本地用来算压缩阈值。
                   设太小会让推理模型在思考阶段就被截断，一个字答案都出不来。
                 </p>

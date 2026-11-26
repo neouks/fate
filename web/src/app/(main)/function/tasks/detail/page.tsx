@@ -21,6 +21,7 @@ import {
   CheckIcon,
   PauseIcon,
   PlayIcon,
+  RadioIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -341,6 +342,11 @@ function TaskDetailInner() {
           </Button>
           <Button variant="ghost" size="icon-sm" aria-label="任务设置" onClick={() => navigate({ panel: "settings" })}>
             <Settings2Icon />
+          </Button>
+          <Button asChild variant="ghost" size="icon-sm">
+            <Link href={`/function/llm-records?task=${encodeURIComponent(id)}`} aria-label="任务 LLM 录制">
+              <RadioIcon />
+            </Link>
           </Button>
           <Button
             variant={processOpen && tab === "sessions" && section === "chat" ? "secondary" : "ghost"}

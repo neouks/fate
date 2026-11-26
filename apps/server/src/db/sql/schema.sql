@@ -1514,6 +1514,16 @@ CREATE TABLE IF NOT EXISTS llm_request_attempts (
 -- Platform/Auto/Pentest conversations can call a model without a bound task.
 ALTER TABLE llm_request_attempts ALTER COLUMN task_id DROP NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_llm_attempts_task ON llm_request_attempts(task_id,id DESC);
+CREATE TABLE IF NOT EXISTS llm_recordings (
+  audit_id BIGINT PRIMARY KEY REFERENCES llm_request_attempts(id) ON DELETE CASCADE,
+  request_body TEXT NOT NULL,
+  response_body TEXT NOT NULL,
+  raw_request TEXT NOT NULL DEFAULT '',
+  raw_response TEXT NOT NULL DEFAULT '',
+  http_status INTEGER,
+  response_content_type TEXT NOT NULL DEFAULT '',
+  truncated TEXT[] NOT NULL DEFAULT '{}'
+);
 CREATE TABLE IF NOT EXISTS llm_request_limits (
   profile_id BIGINT PRIMARY KEY REFERENCES llm_profiles(id) ON DELETE CASCADE,
   next_at TIMESTAMPTZ NOT NULL

@@ -1063,7 +1063,7 @@ export interface TrafficHost {
 export interface Settings {
   traffic_capture: boolean;
   agent_traffic_binding: boolean; // Agent 自动绑定流量证据，默认关闭；不影响人工绑定
-  llm_record: boolean; // LLM 录制开关（默认关）；关闭时不记录任何 LLM 调用
+  llm_record: boolean; // LLM 正文录制（默认关闭），每次请求开始时读取
   // Web search. brave_key_set / tavily_key_set reflect whether a key is stored
   // (the values are never returned). On PUT, send the corresponding field to set/clear.
   web_search_enabled: boolean;
@@ -1480,18 +1480,35 @@ export interface ToolStat {
 }
 
 // ---- LLM recording ----
+export interface LLMRecordUsage {
+  calls: number;
+  input_tokens: number;
+  cache_read_tokens: number;
+  output_tokens: number;
+  cache_hit_rate: number | null;
+  usage_complete: boolean;
+  unknown_usage_calls: number;
+  length_stops: number;
+}
+
 export interface LLMRecordItem {
   id: number;
+  request_id?: string;
   ts: string;
   model: string;
   profile_name: string;
   session_id: string;
   task_id: string;
   worker: string;
+  intent_id?: number | null;
+  purpose?: string;
+  recorded?: boolean;
   latency_ms: number;
   input_tokens: number;
   output_tokens: number;
+  reasoning_output_tokens?: number | null;
   cache_read: number;
+  cache_read_known?: boolean;
   cache_write: number;
   status: string;
   error?: string;
@@ -1500,11 +1517,12 @@ export interface LLMRecordItem {
 export interface LLMRecordDetail extends LLMRecordItem {
   request_body: string;
   response_body: string;
-  // provider 实际收发的 HTTP 原文：请求为 buildBody() 发出的完整 body（含工具
-  // schema），响应为原始 SSE 帧。上面的 request_body/response_body 是归一化视图，
-  // 丢弃了工具 schema 与 tool_use 块。旧记录为空。
   raw_request?: string;
   raw_response?: string;
+  http_status?: number | null;
+  response_content_type?: string;
+  truncated?: string[];
+  wire_diagnostics?: unknown;
 }
 
 // One distinct task with its LLM-record count (task picker on the records page).
