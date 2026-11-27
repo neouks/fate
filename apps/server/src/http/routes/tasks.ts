@@ -31,6 +31,10 @@ async function engineNoop(p: unknown): Promise<void> {
   await Promise.resolve(p).catch(() => undefined);
 }
 
+const DISPLAY_STATE_COLUMNS = `task_display_status(id) AS status, task_display_reason(id) AS status_reason,
+  (SELECT min(dep.id) FROM task_relations r JOIN tasks dep ON dep.id=r.task_id
+   WHERE r.source_task_id=tasks.id AND dep.deleted_at IS NULL AND dep.archived_at IS NULL) AS archive_blocker`;
+
 export function registerTaskRoutes(app: FastifyInstance): void {
   registerOperationRoutes(app);
   registerHumanInputRoutes(app);
@@ -38,13 +42,14 @@ export function registerTaskRoutes(app: FastifyInstance): void {
   const tasks = () => app.db.tasks();
   const serializeTask = async (task: Task, batch?:{states:Map<number,Record<string,unknown>>;snapshot:Awaited<ReturnType<typeof executionSnapshots>>}) => {
     const dto = taskDTO(task);
-    const statusRow=batch?batch.states.get(task.id):(await app.db.query('SELECT task_display_status($1) status,task_display_reason($1) status_reason FROM tasks WHERE id=$1',[task.id])).rows[0];
+    const statusRow=batch?batch.states.get(task.id):(await app.db.query(`SELECT ${DISPLAY_STATE_COLUMNS} FROM tasks WHERE id=$1`,[task.id])).rows[0];
     dto.status=statusRow?.status??task.status;
     dto.status_reason=statusRow?.status_reason??'';
     dto.execution_status=dto.status;
     dto.pause_pending=dto.status==='pausing';
     dto.paused=dto.status==='paused';
     dto.queued=dto.status==='queued';
+    if (statusRow?.archive_blocker != null) dto.archive_blocked_by_task_id = String(statusRow.archive_blocker);
     dto.scheduling=batch?batch.snapshot(task.id):await executionSnapshot(app.db,task.id);
     dto.in_flight=(dto.scheduling as {task_active:number}).task_active;
     const occupancy=dto.scheduling as {task_active:number;ready:number;planning:number};
@@ -63,7 +68,7 @@ export function registerTaskRoutes(app: FastifyInstance): void {
     const result=paged?await tasks().listTasksPage({page:Math.max(1,Number(q.page)||1),pageSize:Math.min(100,Math.max(1,Number(q.page_size)||20)),q:q.q,status:q.status,category:q.category,sort:q.sort,direction:q.direction,recent:q.recent==='true'}):{tasks:await tasks().listTasks()};
     const list=result.tasks,ids=list.map(t=>t.id);
     const snapshot=await executionSnapshots(app.db);
-    const states=new Map((await app.db.query('SELECT id,task_display_status(id) status,task_display_reason(id) status_reason FROM tasks WHERE id=ANY($1::bigint[])',[ids])).rows.map(r=>[Number(r.id),r]));
+    const states=new Map((await app.db.query(`SELECT id,${DISPLAY_STATE_COLUMNS} FROM tasks WHERE id=ANY($1::bigint[])`,[ids])).rows.map(r=>[Number(r.id),r]));
     const active = (await app.db.platform().getSetting("active_task")) ?? "";
     // 派生位聚合：findings 四档 / goals 进度 / 在跑 / 最近活动 / 任务级 token。
     const agg = await app.db.query(
@@ -95,7 +100,7 @@ export function registerTaskRoutes(app: FastifyInstance): void {
   });
 
   app.get('/api/tasks/summary',async()=>{
-    const rows=(await app.db.query(`SELECT ${TASK_DISPLAY_STATUS} status,count(*) n FROM tasks WHERE deleted_at IS NULL GROUP BY 1`)).rows;
+    const rows=(await app.db.query(`SELECT ${TASK_DISPLAY_STATUS} status,count(*) n FROM tasks WHERE deleted_at IS NULL AND archived_at IS NULL GROUP BY 1`)).rows;
     const by_status=Object.fromEntries(rows.map(r=>[String(r.status),Number(r.n)]));
     return {total:rows.reduce((n,r)=>n+Number(r.n),0),by_status};
   });
@@ -222,18 +227,18 @@ export function registerTaskRoutes(app: FastifyInstance): void {
     return {...(t?await serializeTask(t):{id}),...(lifecycle?.command_id===undefined?{}:{command_id:lifecycle.command_id})};
   });
 
-  app.delete("/api/tasks/:id", async (req) => {
+  app.delete("/api/tasks/:id", async (req, reply) => {
     const id = Number((req.params as { id: string }).id);
+    if (!await tasks().getTask(id)) return reply.code(404).send({ error: "task not found" });
     const deleteRecordings=(req.body as {delete_llm_records?:unknown}|undefined)?.delete_llm_records===true;
     await engineNoop(app.engine.stop(id));
-    const markDeleted=`UPDATE tasks SET deleted_at=now() WHERE id=$1 AND deleted_at IS NULL`;
-    let llmRecordsDeleted=0;
-    if(deleteRecordings){
-      llmRecordsDeleted=await app.db.transaction(async tx=>{
-        await tx.query(markDeleted,[id]);
-        return (await tx.query('DELETE FROM llm_recordings r USING llm_request_attempts a WHERE r.audit_id=a.id AND a.task_id=$1',[id])).rowCount??0;
-      });
-    }else await app.db.query(markDeleted,[id]);
+    const llmRecordsDeleted = await app.db.transaction(async tx => {
+      const result = await tx.query("UPDATE tasks SET deleted_at=now() WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL", [id]);
+      if (!result.rowCount) return null;
+      if (!deleteRecordings) return 0;
+      return (await tx.query("DELETE FROM llm_recordings r USING llm_request_attempts a WHERE r.audit_id=a.id AND a.task_id=$1", [id])).rowCount ?? 0;
+    });
+    if (llmRecordsDeleted === null) return reply.code(404).send({ error: "task not found" });
     return { ok: true, id, llm_records_deleted:llmRecordsDeleted };
   });
 

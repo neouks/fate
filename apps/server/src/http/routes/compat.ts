@@ -96,7 +96,7 @@ export function registerCompatRoutes(app: FastifyInstance): void {
   /** task id → exploration id（含存在性）。 */
   async function expOf(taskID: number): Promise<number> {
     const res = await db().query<{ exploration_id: number }>(
-      `SELECT exploration_id FROM tasks WHERE id=$1 AND deleted_at IS NULL`,
+      `SELECT exploration_id FROM tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL`,
       [taskID],
     );
     const row = res.rows[0];
@@ -105,7 +105,7 @@ export function registerCompatRoutes(app: FastifyInstance): void {
   }
 
   async function taskRow(taskID: number): Promise<Record<string, unknown> | undefined> {
-    const res = await db().query(`SELECT * FROM tasks WHERE id=$1`, [taskID]);
+    const res = await db().query(`SELECT * FROM tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL`, [taskID]);
     return res.rows[0];
   }
 

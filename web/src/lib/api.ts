@@ -295,12 +295,11 @@ export const api = {
     post<{ id: string; paused: boolean; queued: boolean; status: string; pause_pending?:boolean; execution_status?:string }>(`/tasks/${id}/control`, { action }),
   controlTasksBatch: (taskIds: string[], action: "pause" | "resume") =>
     post<{ items: BatchControlItem[] }>("/tasks/control/batch", { task_ids: taskIds, action }),
-  taskArchives: (input?: { page?: number; size?: number; q?: string; state?: string }) => {
+  taskArchives: (input?: { page?: number; size?: number; q?: string }) => {
     const query = new URLSearchParams();
     query.set("page", String(input?.page ?? 1));
     query.set("size", String(input?.size ?? 20));
     if (input?.q) query.set("q", input.q);
-    if (input?.state) query.set("state", input.state);
     return get<TaskArchivePage>(`/task-archives?${query.toString()}`).then((response) => ({
       ...response,
       items: arr(response.items),
@@ -313,9 +312,6 @@ export const api = {
   restoreTaskArchive: (id: number) => post<TaskArchive>(`/task-archives/${id}/restore`),
   restoreTaskArchives: (archiveIds: number[]) =>
     post<{ items: ArchiveBatchItem[] }>("/task-archives/restore/batch", { archive_ids: archiveIds }),
-  deleteTaskArchive: (id: number) => del<TaskArchive>(`/task-archives/${id}`),
-  deleteTaskArchives: (archiveIds: number[]) =>
-    post<{ items: ArchiveBatchItem[] }>("/task-archives/delete/batch", { archive_ids: archiveIds }),
   deleteWorker: (taskId: string, intentId: string) =>
     del<{ id: string; deleted: boolean }>(`/tasks/${taskId}/intents/${intentId}`),
   setExecutionMode: (id: string, execution_mode: "managed" | "manual") =>

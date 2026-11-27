@@ -241,8 +241,8 @@ function TaskDetailInner() {
     setArchiving(true);
     try {
       await api.archiveTask(task.id);
-      toast.success("任务已加入归档队列");
-      router.push("/function/tasks");
+      toast.success("任务已归档");
+      router.push("/function/tasks?tab=archived");
     } catch (error) {
       toast.error(`归档失败：${(error as Error).message}`);
       setArchiving(false);
@@ -266,7 +266,7 @@ function TaskDetailInner() {
 
   const completed = task.status === "done";
   const terminal = ["done", "failed", "timeout"].includes(task.status);
-  const archiveLifecycleEligible = terminal || paused || task.status === "paused";
+  const archiveLifecycleEligible = terminal || task.status === "paused";
   const canArchive = archiveLifecycleEligible && !task.archive_blocked_by_task_id;
   let archiveDisabledReason = task.queued ? "排队中的任务必须先暂停" : "运行中的任务必须先暂停";
   if (archiveLifecycleEligible && task.archive_blocked_by_task_id) {
@@ -434,7 +434,7 @@ function TaskDetailInner() {
                           <AlertDialogTitle>归档任务 #{task.id}？</AlertDialogTitle>
                           <AlertDialogDescription>
                             任务图谱、关联记录、独占资产与流量、工作文件和 LLM
-                            历史将压缩到冷存储。归档完成后可在任务列表的“已归档”页还原。
+                            任务会移到“已归档”。任务记录与文件保留在原位置，可随时回滚。
                           </AlertDialogDescription>
                         </AlertDialogHeader>
                         <AlertDialogFooter>

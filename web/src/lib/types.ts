@@ -102,6 +102,7 @@ export interface TaskArchiveTokenStats {
 export interface TaskArchive {
   id: number;
   task_id: number;
+  restorable?: boolean;
   state: TaskArchiveState;
   phase: string;
   progress: number;

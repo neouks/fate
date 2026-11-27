@@ -890,7 +890,7 @@ export class Engine {
   }
 
   async controlIntent(taskID: number, intentID: number, action: 'pause'|'resume'|'cancel'|'delete', reason = '') {
-    const task = (await this.db.control().query<{exploration_id:string}>('SELECT exploration_id FROM tasks WHERE id=$1 AND deleted_at IS NULL',[taskID])).rows[0];
+    const task = (await this.db.control().query<{exploration_id:string}>('SELECT exploration_id FROM tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL',[taskID])).rows[0];
     if (!task) throw Object.assign(new Error('task not found'), { statusCode: 404 });
     if (action === 'resume') return this.resumeWorker(taskID, intentID);
     const state = action === 'pause' ? 'paused' : 'stopped';

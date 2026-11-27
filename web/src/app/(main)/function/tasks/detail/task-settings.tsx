@@ -207,7 +207,7 @@ export function TaskSettings({
       <SettingsPanel value="archive" className="flex flex-col gap-5">
         <h3 className="font-medium">归档任务</h3>
         <p className="text-muted-foreground">
-          将任务图谱、关联记录、工作文件与模型历史保存到冷存储。归档后可从任务列表还原。
+          将任务移到“已归档”。还原时保留原任务状态、记录和工作文件。
         </p>
         {archive}
       </SettingsPanel>

@@ -40,7 +40,7 @@ export class Coordinator {
   /** Caller holds the global admission lock before task/node locks. */
   async admit(tx:Database,taskID:number,bootstrap=false){
     await tx.query('SELECT pg_advisory_xact_lock($1)',[ADMISSION_LOCK]);
-    const task=(await tx.query('SELECT * FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR UPDATE',[taskID])).rows[0];
+    const task=(await tx.query('SELECT * FROM tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL FOR UPDATE',[taskID])).rows[0];
     if(!task)throw Object.assign(new Error('task not found'),{statusCode:404});
     const settings=await tx.query(`SELECT key,value FROM settings WHERE key IN ('task_concurrency_enabled','task_concurrency_limit')`);
     const values=Object.fromEntries(settings.rows.map(r=>[r.key,r.value]));
@@ -74,7 +74,9 @@ export class Coordinator {
   }
   async acquire(taskID:number){
     const token=randomUUID();
-    const r=await this.db.query(`INSERT INTO engine_task_leases(task_id,owner,token,expires_at) VALUES($1,$2,$3,now()+interval '15 seconds')
+    const r=await this.db.query(`INSERT INTO engine_task_leases(task_id,owner,token,expires_at)
+      SELECT id,$2,$3,now()+interval '15 seconds' FROM tasks
+      WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL FOR SHARE
       ON CONFLICT(task_id) DO UPDATE SET owner=$2,token=$3,expires_at=now()+interval '15 seconds'
       WHERE engine_task_leases.expires_at<now() RETURNING token`,[taskID,this.owner,token]);
     return r.rows[0]?.token as string|undefined;

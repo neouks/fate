@@ -133,7 +133,6 @@ import type {
   LLMProfile,
   Task,
   TaskArchive,
-  TaskArchiveState,
   TaskCategory,
   TaskStatus,
 } from "@/lib/types";
@@ -304,6 +303,9 @@ export default function TasksPage() {
   const router=useRouter();
   React.useEffect(()=>{const go=()=>router.push('/function/tasks/new');if(new URL(window.location.href).searchParams.get('create')==='1')router.replace('/function/tasks/new');window.addEventListener('series:create-task',go);return()=>window.removeEventListener('series:create-task',go);},[router]);
   const [activeTab, setActiveTab] = React.useState("current");
+  React.useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("tab") === "archived") setActiveTab("archived");
+  }, []);
   const [tasks, setTasks] = React.useState<Task[]>([]);
   const [total,setTotal]=React.useState(0);
   const [listError,setListError]=React.useState("");
@@ -560,11 +562,11 @@ export default function TasksPage() {
     [load],
   );
 
-  const queueTaskArchive = React.useCallback(
+  const archiveTask = React.useCallback(
     async (task: Task) => {
       try {
         await api.archiveTask(task.id);
-        toast.success(`任务 #${task.id} 已进入归档队列`);
+        toast.success(`任务 #${task.id} 已归档`);
         setActiveTab("archived");
         lastRef.current = "";
         load();
@@ -651,22 +653,22 @@ export default function TasksPage() {
 
   const archiveSelectedTasks = React.useCallback(async () => {
     if (archivableTaskIDs.length === 0) return;
-    const result = await api.archiveTasks(archivableTaskIDs);
-    const succeeded = result.items.filter((item) => item.ok);
-    const failed = result.items.filter((item) => !item.ok);
-    if (succeeded.length > 0) toast.success(`已将 ${succeeded.length} 个任务加入归档队列`);
-    if (failed.length > 0) {
-      toast.error(
-        `${failed.length} 个任务无法归档：${failed
-          .slice(0, 3)
-          .map((item) => `#${item.id}（${item.error || "状态已变化"}）`)
-          .join("；")}`,
-      );
+    try {
+      const { items } = await api.archiveTasks(archivableTaskIDs);
+      const succeeded = items.filter((item) => item.ok).length;
+      const failure = items.find((item) => !item.ok);
+      if (succeeded) {
+        toast.success(`已归档 ${succeeded} 个任务`);
+        setSelectedIds(new Set());
+        setActiveTab("archived");
+        lastRef.current = "";
+        void load();
+      }
+      if (failure) toast.error(failure.error ?? "部分任务无法归档");
+    } catch (error) {
+      toast.error(`归档失败：${(error as Error).message}`);
+      throw error;
     }
-    setSelectedIds(new Set());
-    setActiveTab("archived");
-    lastRef.current = "";
-    load();
   }, [archivableTaskIDs, load]);
 
   const controlSelectedTasks = React.useCallback(
@@ -952,7 +954,7 @@ export default function TasksPage() {
                       onControl={controlTask}
                       onRename={renameTask}
                       onTogglePinned={toggleTaskPinned}
-                      onArchive={queueTaskArchive}
+                      onArchive={archiveTask}
                       onPreview={setPreviewTaskID}
                       selected={selectedIds.has(task.id)}
                       onSelectedChange={toggleSelected}
@@ -1563,7 +1565,7 @@ function ArchiveConfirmDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>{count === 1 ? "归档任务" : `归档 ${count} 个任务`}</AlertDialogTitle>
           <AlertDialogDescription className="[overflow-wrap:anywhere]">
-            归档会停止任务调度，将图谱、LLM 历史、文件以及独占资产和流量压缩到本地冷存储。归档完成后可从“已归档”中还原。
+            任务会移到“已归档”。任务记录与文件保留在原位置，可随时回滚。
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -1576,6 +1578,8 @@ function ArchiveConfirmDialog({
               try {
                 await onConfirm();
                 setOpen(false);
+              } catch {
+                // The caller shows the error. Keep the confirmation open for retry.
               } finally {
                 setPending(false);
               }
@@ -1610,251 +1614,66 @@ function TaskArchiveAction({ task, onArchive }: { task: Task; onArchive: (task: 
   return <ArchiveConfirmDialog count={1} trigger={trigger} onConfirm={() => onArchive(task)} />;
 }
 
-const ARCHIVE_PROCESSING_STATES = new Set<TaskArchiveState>([
-  "archive_queued",
-  "archiving",
-  "restore_queued",
-  "restoring",
-  "delete_queued",
-  "deleting",
-]);
-
-const ARCHIVE_FAILED_STATES = new Set<TaskArchiveState>(["archive_failed", "restore_failed", "delete_failed"]);
-
-function archiveStateLabel(state: TaskArchiveState): string {
-  const labels: Record<TaskArchiveState, string> = {
-    archive_queued: "等待归档",
-    archiving: "归档中",
-    archive_failed: "归档失败",
-    ready: "可还原",
-    restore_queued: "等待还原",
-    restoring: "还原中",
-    restore_failed: "还原失败",
-    delete_queued: "等待删除",
-    deleting: "删除中",
-    delete_failed: "删除失败",
-  };
-  return labels[state];
-}
-
-function ArchiveStateBadge({ state }: { state: TaskArchiveState }) {
-  let variant: "default" | "secondary" | "destructive" | "outline" = "outline";
-  if (state === "ready") variant = "secondary";
-  if (ARCHIVE_PROCESSING_STATES.has(state)) variant = "default";
-  if (ARCHIVE_FAILED_STATES.has(state)) variant = "destructive";
-  return <Badge variant={variant}>{archiveStateLabel(state)}</Badge>;
-}
-
-function formatArchiveBytes(bytes: number): string {
-  if (bytes <= 0) return "—";
-  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
-  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
-  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${bytes} B`;
-}
-
-function archiveCompressionLabel(archive: TaskArchive): string {
-  if (archive.original_size <= 0 || archive.compressed_size <= 0) return "—";
-  const saved = Math.max(0, 100 - (archive.compressed_size / archive.original_size) * 100);
-  return `${formatArchiveBytes(archive.compressed_size)} · 节省 ${saved.toFixed(0)}%`;
-}
-
-function archiveDataTotal(archive: TaskArchive): number {
-  return Object.values(archive.data_counts).reduce((sum, value) => sum + (Number(value) || 0), 0);
-}
-
-function archiveDate(value?: string): string {
-  if (!value) return "—";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "—";
-  return date.toLocaleString();
-}
-
-function ArchiveDeleteDialog({
-  archives,
-  onConfirm,
-  trigger,
-}: {
-  archives: TaskArchive[];
-  onConfirm: () => Promise<void>;
-  trigger: React.ReactNode;
-}) {
-  const [open, setOpen] = React.useState(false);
-  const [pending, setPending] = React.useState(false);
-  const rows = archives.reduce((sum, archive) => sum + archiveDataTotal(archive), 0);
-  const bytes = archives.reduce((sum, archive) => sum + archive.compressed_size, 0);
-  return (
-    <AlertDialog open={open} onOpenChange={(next) => !pending && setOpen(next)}>
-      <AlertDialogTrigger asChild>{trigger}</AlertDialogTrigger>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>永久删除 {archives.length} 个任务归档？</AlertDialogTitle>
-          <AlertDialogDescription className="[overflow-wrap:anywhere]">
-            将永久删除约 {formatArchiveBytes(bytes)} 的归档包及 {rows.toLocaleString()} 条关联数据快照。此操作不可恢复。
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel disabled={pending}>取消</AlertDialogCancel>
-          <AlertDialogAction
-            variant="destructive"
-            disabled={pending}
-            onClick={async (event) => {
-              event.preventDefault();
-              setPending(true);
-              try {
-                await onConfirm();
-                setOpen(false);
-              } finally {
-                setPending(false);
-              }
-            }}
-          >
-            {pending && <Spinner data-icon="inline-start" />}
-            永久删除
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
-  );
-}
-
 function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
   const [archives, setArchives] = React.useState<TaskArchive[]>([]);
   const [query, setQuery] = React.useState("");
-  const [stateFilter, setStateFilter] = React.useState("all");
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(20);
   const [total, setTotal] = React.useState(0);
   const [selected, setSelected] = React.useState<Set<number>>(() => new Set());
   const [loading, setLoading] = React.useState(true);
-  const pendingRestoreIDs = React.useRef(new Set<number>());
-
-  const load = React.useCallback(async () => {
-    try {
-      const result = await api.taskArchives({
-        page,
-        size: pageSize,
-        q: query.trim(),
-        state: stateFilter === "all" ? undefined : stateFilter,
-      });
-      setArchives(result.items);
-      setTotal(result.total);
-      setSelected((current) => {
-        const visible = new Set(result.items.map((archive) => archive.id));
-        return new Set([...current].filter((id) => visible.has(id)));
-      });
-      const pending = [...pendingRestoreIDs.current];
-      if (pending.length > 0) {
-        const states = await Promise.allSettled(pending.map((id) => api.taskArchive(id)));
-        let restored = false;
-        states.forEach((state, index) => {
-          if (state.status !== "rejected" || !(state.reason instanceof Error)) return;
-          if (!state.reason.message.includes("归档不存在")) return;
-          pendingRestoreIDs.current.delete(pending[index]);
-          restored = true;
-        });
-        if (restored) onChanged();
-      }
-    } catch (error) {
-      toast.error(`读取归档列表失败：${(error as Error).message}`);
-    } finally {
-      setLoading(false);
-    }
-  }, [onChanged, page, pageSize, query, stateFilter]);
+  const [error, setError] = React.useState("");
+  const [restoring, setRestoring] = React.useState(false);
+  const [revision, setRevision] = React.useState(0);
 
   React.useEffect(() => {
-    void load();
-    const timer = setInterval(() => void load(), 2_000);
-    return () => clearInterval(timer);
-  }, [load]);
+    let disposed = false;
+    setLoading(true);
+    setError("");
+    api.taskArchives({ page, size: pageSize, q: query.trim() }).then(
+      (result) => {
+        if (disposed) return;
+        setArchives(result.items);
+        setTotal(result.total);
+        setPage(result.page);
+        setSelected(new Set());
+        setLoading(false);
+      },
+      (failure: Error) => {
+        if (disposed) return;
+        setError(failure.message);
+        setLoading(false);
+      },
+    );
+    return () => { disposed = true; };
+  }, [page, pageSize, query, revision]);
 
-  const selectable = React.useMemo(
-    () => archives.filter((archive) => !ARCHIVE_PROCESSING_STATES.has(archive.state)),
-    [archives],
-  );
-  const selectedArchives = React.useMemo(
-    () => archives.filter((archive) => selected.has(archive.id)),
-    [archives, selected],
-  );
-  const restorable = selectedArchives.filter(
-    (archive) => archive.state === "ready" || archive.state === "restore_failed",
-  );
-  const deletable = selectedArchives.filter(
-    (archive) => archive.state === "ready" || archive.state === "delete_failed",
-  );
-  const selectedAll = selectable.length > 0 && selectable.every((archive) => selected.has(archive.id));
-  const selectedSome = selectable.some((archive) => selected.has(archive.id));
+  const restorable = archives.filter((archive) => archive.restorable);
+  const selectedIDs = restorable.filter((archive) => selected.has(archive.id)).map((archive) => archive.id);
+  const selectedAll = restorable.length > 0 && selectedIDs.length === restorable.length;
 
-  const afterAction = React.useCallback(() => {
-    setSelected(new Set());
-    void load();
-    onChanged();
-  }, [load, onChanged]);
-
-  async function restoreMany(items: TaskArchive[]) {
+  async function restore(ids: number[]) {
+    if (restoring || ids.length === 0) return;
+    setRestoring(true);
     try {
-      const result =
-        items.length === 1
-          ? {
-              items: [
-                {
-                  id: String(items[0].id),
-                  ok: true,
-                  queued: true,
-                  archive_id: (await api.restoreTaskArchive(items[0].id)).id,
-                },
-              ],
-            }
-          : await api.restoreTaskArchives(items.map((archive) => archive.id));
-      const succeeded = result.items.filter((item) => item.ok).length;
-      const failed = result.items.length - succeeded;
-      for (const item of result.items) {
-        const archiveID = Number(item.archive_id ?? item.id);
-        if (item.ok && Number.isSafeInteger(archiveID) && archiveID > 0) pendingRestoreIDs.current.add(archiveID);
+      let count = 1;
+      if (ids.length === 1) {
+        await api.restoreTaskArchive(ids[0]);
+      } else {
+        const { items } = await api.restoreTaskArchives(ids);
+        count = items.filter((item) => item.ok).length;
+        const failure = items.find((item) => !item.ok);
+        if (failure) toast.error(failure.error ?? "部分任务无法还原");
       }
-      if (succeeded > 0) toast.success(`已将 ${succeeded} 个任务加入还原队列`);
-      if (failed > 0) toast.error(`${failed} 个任务无法还原`);
-      afterAction();
-    } catch (error) {
-      toast.error(`还原失败：${(error as Error).message}`);
-    }
-  }
-
-  async function deleteMany(items: TaskArchive[]) {
-    try {
-      const result =
-        items.length === 1
-          ? {
-              items: [
-                {
-                  id: String(items[0].id),
-                  ok: true,
-                  queued: true,
-                  archive_id: (await api.deleteTaskArchive(items[0].id)).id,
-                },
-              ],
-            }
-          : await api.deleteTaskArchives(items.map((archive) => archive.id));
-      const succeeded = result.items.filter((item) => item.ok).length;
-      const failed = result.items.length - succeeded;
-      if (succeeded > 0) toast.success(`已将 ${succeeded} 个归档加入永久删除队列`);
-      if (failed > 0) toast.error(`${failed} 个归档无法删除`);
-      afterAction();
-    } catch (error) {
-      toast.error(`永久删除失败：${(error as Error).message}`);
-      throw error;
-    }
-  }
-
-  async function retry(archive: TaskArchive) {
-    try {
-      if (archive.state === "archive_failed") await api.archiveTask(String(archive.task_id));
-      if (archive.state === "restore_failed") await api.restoreTaskArchive(archive.id);
-      if (archive.state === "delete_failed") await api.deleteTaskArchive(archive.id);
-      toast.success("已重新加入处理队列");
-      afterAction();
-    } catch (error) {
-      toast.error(`重试失败：${(error as Error).message}`);
+      if (count) {
+        toast.success(`已还原 ${count} 个任务`);
+        setRevision((current) => current + 1);
+        onChanged();
+      }
+    } catch (failure) {
+      toast.error(`还原失败：${(failure as Error).message}`);
+    } finally {
+      setRestoring(false);
     }
   }
 
@@ -1870,214 +1689,117 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                 setQuery(event.target.value);
                 setPage(1);
               }}
+              aria-label="搜索任务归档"
               placeholder="搜索任务名称 / 描述 / ID"
               className="pl-8"
             />
           </div>
-          <Select
-            value={stateFilter}
-            onValueChange={(value) => {
-              setStateFilter(value);
-              setPage(1);
-            }}
-          >
-            <SelectTrigger className="w-36">
-              <SelectValue placeholder="处理状态" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                <SelectItem value="all">全部状态</SelectItem>
-                <SelectItem value="archive_queued">等待归档</SelectItem>
-                <SelectItem value="archiving">归档中</SelectItem>
-                <SelectItem value="ready">可还原</SelectItem>
-                <SelectItem value="restore_queued">等待还原</SelectItem>
-                <SelectItem value="restoring">还原中</SelectItem>
-                <SelectItem value="delete_queued">等待删除</SelectItem>
-                <SelectItem value="deleting">删除中</SelectItem>
-                <SelectItem value="archive_failed">归档失败</SelectItem>
-                <SelectItem value="restore_failed">还原失败</SelectItem>
-                <SelectItem value="delete_failed">删除失败</SelectItem>
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-          <span className="text-muted-foreground text-xs tabular-nums">{total} 个归档</span>
-          {selectedArchives.length > 0 && (
-            <>
-              <span className="text-xs tabular-nums">已选 {selectedArchives.length} 个</span>
-              {restorable.length > 0 && (
-                <Button size="sm" variant="outline" onClick={() => void restoreMany(restorable)}>
-                  <Undo2Icon data-icon="inline-start" />
-                  还原 {restorable.length}
-                </Button>
-              )}
-              {deletable.length > 0 && (
-                <ArchiveDeleteDialog
-                  archives={deletable}
-                  onConfirm={() => deleteMany(deletable)}
-                  trigger={
-                    <Button size="sm" variant="destructive">
-                      <Trash2Icon data-icon="inline-start" />
-                      永久删除 {deletable.length}
-                    </Button>
-                  }
-                />
-              )}
-            </>
+          <Button size="sm" variant="outline" disabled={loading} onClick={() => setRevision((current) => current + 1)}>
+            刷新
+          </Button>
+          {selectedIDs.length > 0 && !loading && !error && (
+            <Button size="sm" variant="outline" disabled={restoring} onClick={() => void restore(selectedIDs)}>
+              <Undo2Icon data-icon="inline-start" />
+              还原 {selectedIDs.length} 个任务
+            </Button>
           )}
         </div>
         {loading ? (
-          <div className="flex justify-center py-20">
-            <Spinner />
-          </div>
+          <div className="flex justify-center py-20"><Spinner /></div>
+        ) : error ? (
+          <p role="alert" className="px-4 text-sm text-destructive">读取归档失败：{error}</p>
         ) : archives.length === 0 ? (
           <Empty className="mx-4 border border-dashed lg:mx-6">
             <EmptyHeader>
-              <EmptyTitle>暂无任务归档</EmptyTitle>
-              <EmptyDescription>暂停或终态任务可从当前任务列表归档。</EmptyDescription>
+              <EmptyTitle>{query.trim() ? "未找到匹配的归档" : "暂无任务归档"}</EmptyTitle>
+              <EmptyDescription>已完全暂停或结束的任务可从当前列表归档。</EmptyDescription>
             </EmptyHeader>
           </Empty>
         ) : (
           <Table className="**:data-[slot='table-cell']:px-4 **:data-[slot='table-head']:px-4">
-            <TableHeader className="[&_tr]:border-t">
+            <TableHeader>
               <TableRow>
                 <TableHead className="w-10">
                   <Checkbox
-                    checked={selectedAll || (selectedSome ? "indeterminate" : false)}
+                    checked={selectedAll || (selectedIDs.length > 0 ? "indeterminate" : false)}
+                    disabled={restoring || restorable.length === 0}
                     onCheckedChange={(checked) =>
-                      setSelected(checked === true ? new Set(selectable.map((archive) => archive.id)) : new Set())
+                      setSelected(checked === true ? new Set(restorable.map((archive) => archive.id)) : new Set())
                     }
-                    aria-label="选择当前页归档"
+                    aria-label="选择当前页可还原的任务"
                   />
                 </TableHead>
                 <TableHead>任务</TableHead>
                 <TableHead>原状态</TableHead>
                 <TableHead>分类</TableHead>
                 <TableHead>归档时间</TableHead>
-                <TableHead>压缩大小</TableHead>
-                <TableHead>数据量</TableHead>
-                <TableHead className="min-w-44">处理状态</TableHead>
                 <TableHead className="text-right">操作</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {archives.map((archive) => {
-                const processing = ARCHIVE_PROCESSING_STATES.has(archive.state);
-                const canRestore = archive.state === "ready" || archive.state === "restore_failed";
-                const canDelete = archive.state === "ready" || archive.state === "delete_failed";
-                return (
-                  <TableRow key={archive.id} data-state={selected.has(archive.id) ? "selected" : undefined}>
-                    <TableCell>
-                      <Checkbox
-                        checked={selected.has(archive.id)}
-                        disabled={processing}
-                        onCheckedChange={(checked) =>
-                          setSelected((current) => {
-                            const next = new Set(current);
-                            if (checked === true) next.add(archive.id);
-                            else next.delete(archive.id);
-                            return next;
-                          })
-                        }
-                        aria-label={`选择任务归档 #${archive.task_id}`}
-                      />
-                    </TableCell>
-                    <TableCell className="max-w-sm">
-                      <div className="flex min-w-0 flex-col gap-0.5">
-                        <span className="truncate font-medium">
-                          {archive.task_name || archive.task_description || `任务 #${archive.task_id}`}
-                        </span>
-                        <span className="text-muted-foreground truncate text-xs">
-                          #{archive.task_id} · {archive.task_description}
-                        </span>
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <StatusBadge domain="task" value={archive.original_status} dot />
-                    </TableCell>
-                    <TableCell className="text-muted-foreground">{archive.category_name || "未分类"}</TableCell>
-                    <TableCell className="text-muted-foreground whitespace-nowrap text-xs">
-                      {archiveDate(archive.archived_at || archive.requested_at)}
-                    </TableCell>
-                    <TableCell
-                      className="whitespace-nowrap text-xs"
-                      title={`压缩前 ${formatArchiveBytes(archive.original_size)}`}
-                    >
-                      {archiveCompressionLabel(archive)}
-                    </TableCell>
-                    <TableCell className="text-xs tabular-nums">{archiveDataTotal(archive).toLocaleString()}</TableCell>
-                    <TableCell>
-                      <div className="flex min-w-0 flex-col gap-1.5">
-                        <ArchiveStateBadge state={archive.state} />
-                        {processing && <Progress value={archive.progress} />}
-                        {archive.error && (
-                          <p className="text-destructive text-xs [overflow-wrap:anywhere]">{archive.error}</p>
-                        )}
-                        {[...new Set(archive.warnings ?? [])].map((warning) => (
-                          <p
-                            key={warning}
-                            className="text-amber-700 text-xs [overflow-wrap:anywhere] dark:text-amber-400"
-                          >
-                            {warning}
-                          </p>
-                        ))}
-                        <span className="text-muted-foreground text-xs">
-                          {archive.phase} · {archive.progress}%
-                        </span>
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <div className="flex justify-end gap-0.5">
-                        {ARCHIVE_FAILED_STATES.has(archive.state) && (
-                          <Button
-                            size="icon"
-                            variant="ghost"
-                            onClick={() => void retry(archive)}
-                            aria-label="重试归档操作"
-                            title="重试"
-                          >
-                            <Undo2Icon />
-                          </Button>
-                        )}
-                        {canRestore && (
-                          <Button
-                            size="icon"
-                            variant="ghost"
-                            onClick={() => void restoreMany([archive])}
-                            aria-label="还原任务"
-                            title="还原任务"
-                          >
-                            <Undo2Icon />
-                          </Button>
-                        )}
-                        {canDelete && (
-                          <ArchiveDeleteDialog
-                            archives={[archive]}
-                            onConfirm={() => deleteMany([archive])}
-                            trigger={
-                              <Button size="icon" variant="ghost" aria-label="永久删除归档" title="永久删除">
-                                <Trash2Icon />
-                              </Button>
-                            }
-                          />
-                        )}
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
+              {archives.map((archive) => (
+                <TableRow key={archive.id} data-state={selected.has(archive.id) ? "selected" : undefined}>
+                  <TableCell>
+                    <Checkbox
+                      checked={selected.has(archive.id)}
+                      disabled={restoring || !archive.restorable}
+                      onCheckedChange={(checked) => setSelected((current) => {
+                        const next = new Set(current);
+                        if (checked === true) next.add(archive.id);
+                        else next.delete(archive.id);
+                        return next;
+                      })}
+                      aria-label={`选择任务归档 #${archive.task_id}`}
+                    />
+                  </TableCell>
+                  <TableCell className="max-w-sm">
+                    <div className="flex min-w-0 flex-col gap-0.5">
+                      <span className="truncate font-medium">
+                        {archive.task_name || archive.task_description || `任务 #${archive.task_id}`}
+                      </span>
+                      <span className="truncate text-xs text-muted-foreground">
+                        #{archive.task_id} · {archive.task_description}
+                      </span>
+                    </div>
+                  </TableCell>
+                  <TableCell><StatusBadge domain="task" value={archive.original_status} dot /></TableCell>
+                  <TableCell>{archive.category_name || "未分类"}</TableCell>
+                  <TableCell className="whitespace-nowrap text-xs">
+                    {new Date(archive.archived_at ?? archive.requested_at).toLocaleString()}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    {archive.restorable ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={restoring}
+                        onClick={() => void restore([archive.id])}
+                        aria-label={`还原任务 #${archive.task_id}`}
+                      >
+                        <Undo2Icon data-icon="inline-start" />
+                        还原
+                      </Button>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">无法原位还原</span>
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
             </TableBody>
           </Table>
         )}
-        <TablePagination
-          page={page}
-          pageSize={pageSize}
-          total={total}
-          onPageChange={setPage}
-          onPageSizeChange={(size) => {
-            setPageSize(size);
-            setPage(1);
-          }}
-        />
+        {!loading && !error && (
+          <TablePagination
+            page={page}
+            pageSize={pageSize}
+            total={total}
+            onPageChange={setPage}
+            onPageSizeChange={(size) => {
+              setPageSize(size);
+              setPage(1);
+            }}
+          />
+        )}
       </CardContent>
     </Card>
   );

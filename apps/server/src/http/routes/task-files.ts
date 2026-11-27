@@ -106,7 +106,7 @@ function dto(file: FileInfo, intents: Intents, busy: boolean) {
 export function registerTaskFileRoutes(app: FastifyInstance) {
   async function owner(id: number, db = app.db, lock = false) {
     const row = (await db.query<{ exploration_id: string }>(
-      'SELECT exploration_id FROM tasks WHERE id=$1 AND deleted_at IS NULL' + (lock ? ' FOR SHARE' : ''), [id],
+      'SELECT exploration_id FROM tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL' + (lock ? ' FOR SHARE' : ''), [id],
     )).rows[0];
     return row ?? fail('任务不存在或已归档', 404);
   }

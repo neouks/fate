@@ -13,9 +13,6 @@ const REMOVED_PATHS = [
   // 一键自更新
   "/api/update",
   "/api/update/*",
-  // 任务归档
-  "/api/task-archives",
-  "/api/task-archives/*",
   // 侧问（side questions）
   "/api/side-questions",
   "/api/side-questions/*",

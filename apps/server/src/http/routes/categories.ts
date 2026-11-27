@@ -29,7 +29,7 @@ export function registerCategoryRoutes(app: FastifyInstance): void {
   const listCategories = async (): Promise<CategoryRow[]> => {
     const res = await db().query(
       `SELECT c.id, c.name, c.created_at, c.updated_at,
-              (SELECT count(*) FROM tasks t WHERE t.category_id=c.id AND t.deleted_at IS NULL) AS task_count
+              (SELECT count(*) FROM tasks t WHERE t.category_id=c.id AND t.deleted_at IS NULL AND t.archived_at IS NULL) AS task_count
        FROM task_categories c ORDER BY c.id`,
     );
     return res.rows.map((r) => ({
@@ -44,7 +44,7 @@ export function registerCategoryRoutes(app: FastifyInstance): void {
   async function categoryByID(id: number): Promise<CategoryRow | null> {
     const res = await db().query(
       `SELECT c.id, c.name, c.created_at, c.updated_at,
-              (SELECT count(*) FROM tasks t WHERE t.category_id=c.id AND t.deleted_at IS NULL) AS task_count
+              (SELECT count(*) FROM tasks t WHERE t.category_id=c.id AND t.deleted_at IS NULL AND t.archived_at IS NULL) AS task_count
        FROM task_categories c WHERE c.id=$1`,
       [id],
     );
@@ -126,7 +126,7 @@ export function registerCategoryRoutes(app: FastifyInstance): void {
     }
     const items: { id: string; ok: boolean; error?: string }[] = [];
     for (const id of taskIDs) {
-      const res = await db().query(`UPDATE tasks SET category_id=$2 WHERE id=$1 AND deleted_at IS NULL`, [id, categoryID]);
+      const res = await db().query(`UPDATE tasks SET category_id=$2 WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL`, [id, categoryID]);
       if ((res.rowCount ?? 0) > 0) items.push({ id: String(id), ok: true });
       else items.push({ id: String(id), ok: false, error: "任务不存在" });
     }
@@ -151,7 +151,7 @@ export function registerCategoryRoutes(app: FastifyInstance): void {
         const res = await app.db.query<{ status: string }>(
           `UPDATE tasks SET paused=false,
              status=CASE WHEN status IN ('done','failed','timeout') THEN status ELSE 'running' END
-           WHERE id=$1 AND deleted_at IS NULL RETURNING status`,
+           WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL RETURNING status`,
           [id],
         );
         if (res.rows.length === 0) return { ok: false, error: "任务不存在" };

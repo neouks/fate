@@ -203,7 +203,7 @@ function mockTaskAssetSourceKey(taskID: string, assetID: number): string {
 
 function publicMockTaskArchive(archive: MockTaskArchive): TaskArchive {
   const { snapshot: _snapshot, ...item } = archive;
-  return structuredClone(item);
+  return { ...structuredClone(item), restorable: item.state === "ready" };
 }
 
 function mockArchiveTaskID(taskID: string): number {
@@ -275,10 +275,10 @@ function mockArchiveTask(taskID: string): MockTaskArchive {
   const archive: MockTaskArchive = {
     id: nextMockTaskArchiveID++,
     task_id: numericTaskID,
-    state: "archive_queued",
-    phase: "等待归档",
-    progress: 0,
-    format_version: 1,
+    state: "ready",
+    phase: "retained",
+    progress: 100,
+    format_version: 0,
     original_size: 0,
     compressed_size: 0,
     task_name: task.name ?? "",
@@ -308,71 +308,22 @@ function mockArchiveTask(taskID: string): MockTaskArchive {
       }, {}),
     },
     requested_at: now,
+    archived_at: now,
     created_at: now,
     updated_at: now,
     snapshot: { task: structuredClone(task), numericTaskID, assetIDs, assetSources },
   };
   mockTaskArchives.unshift(archive);
-  setTimeout(() => {
-    if (archive.state !== "archive_queued") return;
-    archive.state = "archiving";
-    archive.phase = "压缩任务数据";
-    archive.progress = 55;
-    archive.updated_at = new Date().toISOString();
-  }, 100);
-  setTimeout(() => {
-    if (archive.state !== "archiving" && archive.state !== "archive_queued") return;
-    archive.state = "ready";
-    archive.phase = "归档完成";
-    archive.progress = 100;
-    archive.archived_at = new Date().toISOString();
-    archive.updated_at = archive.archived_at;
-    archive.original_size = Math.max(4096, JSON.stringify(archive.snapshot).length * 4);
-    archive.compressed_size = Math.max(1024, Math.round(archive.original_size * 0.32));
-    const index = mockTasks.findIndex((item) => item.id === taskID);
-    if (index >= 0) mockTasks.splice(index, 1);
-    for (const asset of mockAssets) asset.task_ids = asset.task_ids.filter((id) => id !== numericTaskID);
-    deleteMockTaskAssetSources(taskID);
-    if (mockActiveTask === taskID) {
-      mockActiveTask = mockTasks[0]?.id ?? "";
-      for (const item of mockTasks) item.active = item.id === mockActiveTask;
-    }
-  }, 500);
+  mockTasks.splice(mockTasks.indexOf(task), 1);
+  if (mockActiveTask === taskID) mockActiveTask = "";
   return archive;
 }
 
 function mockRestoreArchive(archive: MockTaskArchive): void {
   if (archive.state !== "ready" && archive.state !== "restore_failed") throw new Error("当前归档状态不可还原");
-  archive.state = "restore_queued";
-  archive.phase = "等待还原";
-  archive.progress = 0;
-  archive.error = undefined;
-  archive.updated_at = new Date().toISOString();
-  setTimeout(() => {
-    if (archive.state !== "restore_queued") return;
-    archive.state = "restoring";
-    archive.phase = "恢复任务数据";
-    archive.progress = 60;
-    archive.updated_at = new Date().toISOString();
-  }, 100);
-  setTimeout(() => {
-    if (archive.state !== "restoring" && archive.state !== "restore_queued") return;
-    const restored = structuredClone(archive.snapshot.task);
-    restored.active = false;
-    restored.queued = false;
-    if (!mockTasks.some((task) => task.id === restored.id)) mockTasks.push(restored);
-    mockTaskAssetIDs.set(restored.id, archive.snapshot.numericTaskID);
-    for (const assetID of archive.snapshot.assetIDs) {
-      const asset = mockAssets.find((candidate) => candidate.id === assetID);
-      if (asset && !asset.task_ids.includes(archive.snapshot.numericTaskID)) {
-        asset.task_ids.push(archive.snapshot.numericTaskID);
-      }
-    }
-    for (const [assetID, source] of archive.snapshot.assetSources) setMockTaskAssetSource(restored.id, assetID, source);
-    const index = mockTaskArchives.indexOf(archive);
-    if (index >= 0) mockTaskArchives.splice(index, 1);
-    sortMockTasks();
-  }, 500);
+  mockTasks.push({ ...structuredClone(archive.snapshot.task), active: false });
+  mockTaskArchives.splice(mockTaskArchives.indexOf(archive), 1);
+  sortMockTasks();
 }
 
 function mockDeleteArchive(archive: MockTaskArchive): void {
@@ -1301,7 +1252,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       if (!archive) return { id: String(id), archive_id: id, ok: false, queued: false, error: "归档不存在" };
       try {
         mockRestoreArchive(archive);
-        return { id: String(id), archive_id: id, ok: true, queued: true };
+        return { id: String(id), archive_id: id, ok: true, queued: false };
       } catch (error) {
         return { id: String(id), archive_id: id, ok: false, queued: false, error: (error as Error).message };
       }
@@ -1344,7 +1295,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     for (const id of ordered) {
       try {
         const archive = mockArchiveTask(id);
-        byID.set(id, { id, archive_id: archive.id, ok: true, queued: true });
+        byID.set(id, { id, archive_id: archive.id, ok: true, queued: false });
       } catch (error) {
         byID.set(id, { id, ok: false, queued: false, error: (error as Error).message });
       }

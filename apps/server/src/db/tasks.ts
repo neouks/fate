@@ -336,14 +336,14 @@ export class TaskStore {
 
   async listTasks(): Promise<Task[]> {
     const res = await this.db.query<Record<string, unknown>>(
-      `SELECT ${TASK_COLS} FROM tasks WHERE deleted_at IS NULL
+      `SELECT ${TASK_COLS} FROM tasks WHERE deleted_at IS NULL AND archived_at IS NULL
        ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC NULLS LAST, id DESC`,
     );
     return this.hydrateTasksContext(res.rows.map((r) => mapTask(r)));
   }
 
   async listTasksPage(options:{page:number;pageSize:number;q?:string;status?:string;category?:string;sort?:string;direction?:string;recent?:boolean}){
-    const args:unknown[]=[],where=['deleted_at IS NULL'];
+    const args:unknown[]=[],where=['deleted_at IS NULL','archived_at IS NULL'];
     const bind=(v:unknown)=>{args.push(v);return `$${args.length}`;};
     if(options.q){const ref=bind('%'+options.q.replace(/[\\%_]/g,'\\$&')+'%');where.push(`(id::text ILIKE ${ref} OR name ILIKE ${ref} OR description ILIKE ${ref} OR goal ILIKE ${ref} OR EXISTS(SELECT 1 FROM task_categories c WHERE c.id=tasks.category_id AND c.name ILIKE ${ref}))`);}
     if(options.status)where.push(`${TASK_DISPLAY_STATUS}=ANY(${bind(options.status.split(','))}::text[])`);
@@ -360,7 +360,7 @@ export class TaskStore {
 
   async getTask(id: number): Promise<Task | null> {
     const res = await this.db.query<Record<string, unknown>>(
-      `SELECT ${TASK_COLS} FROM tasks WHERE id=$1 AND deleted_at IS NULL`,
+      `SELECT ${TASK_COLS} FROM tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL`,
       [id],
     );
     if (res.rows.length === 0) return null;
@@ -580,7 +580,7 @@ export class TaskStore {
       const res = await tx.query<{ mode: string }>(
         `UPDATE tasks
             SET paused=true, paused_at=COALESCE(paused_at,now()), queued=false, queued_at=NULL
-          WHERE id=$1 AND deleted_at IS NULL AND paused=false
+          WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL AND paused=false
             AND status NOT IN ('done','failed','timeout')
           RETURNING COALESCE(queue_mode,'') AS mode`,
         [id],
@@ -662,9 +662,11 @@ async function insertTaskRelations(tx: QueueTx, taskID: number, sourceIDs: numbe
       throw new Error(`invalid or duplicate source task id ${sourceID}`);
     }
     seen.add(sourceID);
+  }
+  for (const sourceID of [...seen].sort((a, b) => a - b)) {
     const res = await tx.query(
       `INSERT INTO task_relations(task_id, source_task_id)
-       SELECT $1, id FROM tasks WHERE id=$2 AND deleted_at IS NULL`,
+       SELECT $1, id FROM tasks WHERE id=$2 AND deleted_at IS NULL AND archived_at IS NULL FOR SHARE`,
       [taskID, sourceID],
     );
     if ((res.rowCount ?? 0) !== 1) throw new Error(`source task ${sourceID} not found`);

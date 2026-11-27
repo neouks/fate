@@ -29,6 +29,7 @@ import { requireJWT } from "./auth.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerTaskRoutes } from "./routes/tasks.js";
 import { registerTaskTemplateRoutes } from "./routes/task-templates.js";
+import { registerTaskArchiveRoutes } from "./routes/task-archives.js";
 import { registerExplorationRoutes } from "./routes/exploration.js";
 import { registerAssetRoutes } from "./routes/assets.js";
 import { registerConfigRoutes } from "./routes/config.js";
@@ -155,6 +156,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   registerAuthRoutes(app, { jwtKey: deps.jwtKey });
   registerTaskRoutes(app);
+  registerTaskArchiveRoutes(app);
   registerTaskTemplateRoutes(app);
   registerExplorationRoutes(app);
   registerAssetRoutes(app);
