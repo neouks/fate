@@ -1,0 +1,8 @@
+.env
+data/
+skills/
+build.py
+build-package.*
+start.*
+README.md
+LICENSE
