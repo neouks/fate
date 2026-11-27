@@ -1,0 +1,115 @@
+import { spawn, spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.dirname(fileURLToPath(import.meta.url));
+const configPath = path.resolve(root, process.env.SERIES_CONFIG || 'config.json');
+const minimumNode = [22, 19, 0];
+
+function nodeSupported() {
+  const current = process.versions.node.split('.').map(Number);
+  for (let i = 0; i < minimumNode.length; i++) {
+    if (current[i] > minimumNode[i]) return true;
+    if (current[i] < minimumNode[i]) return false;
+  }
+  return true;
+}
+
+function run(command, args, cwd, extraEnv = {}) {
+  const result = spawnSync(command, args, {
+    cwd,
+    env: { ...process.env, ...extraEnv },
+    stdio: 'inherit',
+    shell: process.platform === 'win32',
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`${command} failed with exit code ${result.status}`);
+}
+
+function build() {
+  const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx';
+  run(npx, ['--yes', 'pnpm@12.14.0', 'install', '--frozen-lockfile', '--filter', '@series/server...'], root);
+  run(npx, ['--yes', 'pnpm@12.14.0', '--dir', 'apps/server', 'build'], root);
+  run(npm, ['ci', '--no-audit', '--no-fund'], path.join(root, 'web'), { HUSKY: '0' });
+  run(npm, ['run', 'build:static'], path.join(root, 'web'), {
+    NEXT_TELEMETRY_DISABLED: '1',
+    NEXT_PUBLIC_MOCK: '0',
+  });
+  if (!existsSync(path.join(root, 'apps/server/dist/index.js')) ||
+      !existsSync(path.join(root, 'web/out/index.html'))) {
+    throw new Error('Build finished without server or web output');
+  }
+}
+
+function port(value, name) {
+  const result = Number(value);
+  if (!Number.isInteger(result) || result < 1 || result > 65535) {
+    throw new Error(`${name} must be an integer between 1 and 65535`);
+  }
+  return result;
+}
+
+function readConfig() {
+  if (!existsSync(configPath)) {
+    if (configPath === path.join(root, 'config.json')) {
+      copyFileSync(path.join(root, 'config.example.json'), configPath);
+      console.error(`Created ${configPath}. Set its PostgreSQL credentials, then run the launcher again.`);
+    }
+    if (!process.env.SERIES_PG_DSN) process.exit(2);
+  }
+  const config = existsSync(configPath) ? JSON.parse(readFileSync(configPath, 'utf8')) : {};
+  if (!process.env.SERIES_PG_DSN && config.database?.password === 'replace-with-your-password') {
+    throw new Error(`Set database.password in ${configPath}, or set SERIES_PG_DSN`);
+  }
+  if (!process.env.SERIES_PG_DSN && !config.database) {
+    throw new Error(`Set database in ${configPath}, or set SERIES_PG_DSN`);
+  }
+  const host = process.env.FATE_BIND || config.server?.host || '127.0.0.1';
+  if (!/^[a-zA-Z0-9.-]+$/.test(host)) throw new Error('server.host must be an IPv4 address or hostname');
+  return {
+    host,
+    httpPort: port(process.env.FATE_PORT || config.server?.port || 8787, 'server.port'),
+    proxyPort: port(process.env.FATE_PROXY_PORT || config.server?.proxy_port || 8788, 'server.proxy_port'),
+  };
+}
+
+function start() {
+  const config = readConfig();
+  if (!existsSync(path.join(root, 'apps/server/dist/index.js')) ||
+      !existsSync(path.join(root, 'web/out/index.html'))) {
+    build();
+  }
+  const data = path.join(root, 'data');
+  mkdirSync(data, { recursive: true });
+  const child = spawn(process.execPath, [
+    path.join(root, 'apps/server/dist/index.js'),
+    '-addr', `${config.host}:${config.httpPort}`,
+    '-proxy', `127.0.0.1:${config.proxyPort}`,
+    '-data', data,
+  ], {
+    cwd: data,
+    stdio: 'inherit',
+    env: {
+      ...process.env,
+      SERIES_CONFIG: configPath,
+      SERIES_STATIC_DIR: path.join(root, 'web/out'),
+      SERIES_SKILL_DIR: path.join(root, 'skills'),
+    },
+  });
+  console.log(`Fate starting at http://${config.host}:${config.httpPort}/`);
+  child.on('error', (error) => { console.error(error); process.exitCode = 1; });
+  child.on('exit', (code, signal) => { process.exitCode = code ?? (signal ? 1 : 0); });
+}
+
+try {
+  if (!nodeSupported()) throw new Error('Node.js 22.19.0 or newer is required');
+  const command = process.argv[2] || 'start';
+  if (command === 'build') build();
+  else if (command === 'start') start();
+  else throw new Error('Usage: node launcher.mjs [start|build]');
+} catch (error) {
+  console.error(error instanceof Error ? error.message : error);
+  process.exitCode = 1;
+}

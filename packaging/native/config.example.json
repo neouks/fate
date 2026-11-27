@@ -1,0 +1,16 @@
+{
+  "_comment": "配置本机 PostgreSQL 16+。也可用环境变量 SERIES_PG_DSN 覆盖 database。",
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8787,
+    "proxy_port": 8788
+  },
+  "database": {
+    "host": "127.0.0.1",
+    "port": 5432,
+    "user": "fate",
+    "password": "replace-with-your-password",
+    "dbname": "fate",
+    "sslmode": "disable"
+  }
+}
