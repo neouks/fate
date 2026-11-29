@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { archiveTasks, getTaskArchive, listTaskArchives, restoreTaskArchives } from "../../db/task-archives.js";
+import { archiveTasks, finishWorkspaceArchiveCleanup, getTaskArchive, listTaskArchives, restoreTaskArchives } from "../../db/task-archives.js";
 
 function parseID(value: unknown): number {
   if (typeof value !== "number" && (typeof value !== "string" || !/^\d+$/.test(value))) {
@@ -32,20 +32,26 @@ export function registerTaskArchiveRoutes(app: FastifyInstance) {
   );
 
   app.post<{ Params: { id: string } }>("/api/tasks/:id/archive", async (req) =>
-    (await archiveTasks(app.db, [parseID(req.params.id)]))[0],
+    (await archiveTasks(app.db, [parseID(req.params.id)], app.dataDir))[0],
   );
 
   app.post<{ Body: { task_ids?: unknown } }>("/api/tasks/archive/batch", async (req) => {
-    const archives = await archiveTasks(app.db, parseBatch(req.body?.task_ids));
+    const archives = await archiveTasks(app.db, parseBatch(req.body?.task_ids), app.dataDir);
     return { items: archives.map(row => ({ id: String(row.task_id), archive_id: row.id, ok: true, queued: false })) };
   });
 
   app.post<{ Params: { id: string } }>("/api/task-archives/:id/restore", async (req) =>
-    (await restoreTaskArchives(app.db, [parseID(req.params.id)]))[0],
+    (await restoreTaskArchives(app.db, [parseID(req.params.id)], app.dataDir))[0],
   );
 
   app.post<{ Body: { archive_ids?: unknown } }>("/api/task-archives/restore/batch", async (req) => {
-    const archives = await restoreTaskArchives(app.db, parseBatch(req.body?.archive_ids));
+    const archives = await restoreTaskArchives(app.db, parseBatch(req.body?.archive_ids), app.dataDir);
     return { items: archives.map(row => ({ id: String(row.id), archive_id: row.id, ok: true, queued: false })) };
+  });
+
+  app.post<{ Params: { id: string } }>("/api/task-archives/:id/cleanup", async (req) => {
+    const id = parseID(req.params.id);
+    await finishWorkspaceArchiveCleanup(app.db, id, app.dataDir);
+    return getTaskArchive(app.db, id);
   });
 }

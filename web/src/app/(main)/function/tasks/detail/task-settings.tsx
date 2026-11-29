@@ -207,7 +207,7 @@ export function TaskSettings({
       <SettingsPanel value="archive" className="flex flex-col gap-5">
         <h3 className="font-medium">归档任务</h3>
         <p className="text-muted-foreground">
-          将任务移到“已归档”。还原时保留原任务状态、记录和工作文件。
+          归档会压缩任务工作目录中的文件，包括临时文件。还原时取回文件并恢复任务可见性。
         </p>
         {archive}
       </SettingsPanel>

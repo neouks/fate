@@ -74,7 +74,11 @@ async function createAdmittedRunner(db:Database,taskID:number,role:string,option
   prompt_hash:digest(options.systemPrompt??''),tools:options.toolAllowlist??[],skills:options.allowedSkills??[],mcp:(options.mcpEntries??[]).map(e=>e.name)};
  const guard=options.guard;
   const register = async (tx: Database) => {
-   if(taskID>0)await lockTaskWorkspace(tx,taskID);
+   if(taskID>0){
+    await lockTaskWorkspace(tx,taskID);
+    const archived=await tx.query("SELECT 1 FROM tasks WHERE id=$1 AND archived_at IS NOT NULL",[taskID]);
+    if(archived.rowCount)throw new Error('任务已归档');
+   }
    await tx.query('INSERT INTO runtime_role_configs(id,task_id,conversation_id,role,configured,effective,expires_at) VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,now()+interval \'20 seconds\')',[id,taskID||null,conversationID??null,role,JSON.stringify(configured),JSON.stringify(effective)]);
   };
   if(taskID>0)await db.transaction(register);

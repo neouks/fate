@@ -1,14 +1,16 @@
 import type { Database } from "./index.js";
+import { lockTaskWorkspace, taskWorkspaceBusy } from "./task-workspace-lock.js";
+import { compressWorkspace, pruneWorkspace, removeWorkspacePackage, stageWorkspaceRestore } from "./workspace-archive.js";
 
-// This format keeps task data in place. Never interpret a legacy package as this format.
 const RETAINED = "a.format_version=0 AND a.phase='retained' AND a.archive_path=''";
+const COMPRESSED = "a.format_version=4 AND a.phase IN ('workspace_pending_cleanup','workspace_compressed') AND a.archive_path<>''";
 const LOCK = "SELECT pg_advisory_xact_lock(42000, 5)";
 const ARCHIVE_COLUMNS = `a.id, a.task_id, a.state, a.phase, a.progress, a.error, a.warnings,
   a.format_version, a.sha256, a.original_size, a.compressed_size, a.task_name,
   a.task_description, a.task_goal, a.original_status, a.category_id_snapshot AS category_id,
   a.category_name_snapshot AS category_name, a.source_task_ids, a.remaining_timeout_seconds,
   a.data_counts, a.aggregate_stats, a.requested_at, a.archived_at, a.created_at, a.updated_at,
-  (${RETAINED} AND a.state='ready' AND t.archived_at IS NOT NULL AND t.deleted_at IS NULL) AS restorable`;
+  ((${RETAINED} OR ${COMPRESSED}) AND a.state='ready' AND t.archived_at IS NOT NULL AND t.deleted_at IS NULL) AS restorable`;
 
 export class TaskArchiveError extends Error {
   constructor(message: string, readonly statusCode: 404 | 409) {
@@ -21,6 +23,14 @@ type ArchiveRow = Record<string, unknown> & {
   task_id: string;
   source_task_ids: string[];
   restorable: boolean;
+  phase: string;
+};
+
+type WorkspaceArchiveRow = {
+  task_id: string;
+  archive_path: string;
+  sha256: string;
+  workspace_fingerprint: string;
 };
 
 function archiveDTO(row: ArchiveRow) {
@@ -58,9 +68,10 @@ export async function getTaskArchive(db: Database, id: number) {
   return archiveDTO(rows[0]);
 }
 
-export async function archiveTasks(db: Database, ids: number[]) {
-  return db.transaction(async tx => {
+export async function archiveTasks(db: Database, ids: number[], dataDir: string) {
+  const rows = await db.transaction(async tx => {
     await tx.query(LOCK);
+    for (const id of [...ids].sort((a, b) => a - b)) await lockTaskWorkspace(tx, id);
     const { rows: tasks } = await tx.query(`SELECT id,archived_at FROM tasks
       WHERE id=ANY($1::bigint[]) AND deleted_at IS NULL ORDER BY id FOR UPDATE`, [ids]);
     const tasksByID = new Map(tasks.map(task => [Number(task.id), task]));
@@ -93,6 +104,9 @@ export async function archiveTasks(db: Database, ids: number[]) {
         throw new TaskArchiveError(`任务 #${source_task_id} 被未归档任务 #${task_id} 继承，请一并归档或先归档依赖任务`, 409);
       }
 
+      for (const id of newIDs) {
+        if (await taskWorkspaceBusy(tx, id)) throw new TaskArchiveError(`任务 #${id} 的工作区仍在使用`, 409);
+      }
       await tx.query("UPDATE tasks SET archived_at=now() WHERE id=ANY($1::bigint[])", [newIDs]);
       await tx.query(`INSERT INTO task_archives
         (task_id, state, phase, progress, format_version, task_name, task_description, task_goal,
@@ -101,24 +115,77 @@ export async function archiveTasks(db: Database, ids: number[]) {
           t.category_id, COALESCE(c.name,''), ARRAY(SELECT r.source_task_id FROM task_relations r
           WHERE r.task_id=t.id ORDER BY r.source_task_id), t.archived_at
         FROM tasks t LEFT JOIN task_categories c ON c.id=t.category_id WHERE t.id=ANY($1::bigint[])`, [newIDs]);
-      await tx.query("DELETE FROM settings WHERE key='active_task' AND value=ANY($1::text[])", [newIDs.map(String)]);
+      const prepared: string[] = [];
+      try {
+        for (const id of newIDs) {
+          const archive = await compressWorkspace(dataDir, id).catch((error: unknown) => {
+            const detail = error instanceof Error ? error.message : String(error);
+            throw new TaskArchiveError(`任务 #${id} 工作文件压缩失败：${detail}`, 409);
+          });
+          if (!archive) continue;
+          prepared.push(archive.bundle);
+          await tx.query(`UPDATE task_archives SET format_version=4, phase='workspace_pending_cleanup',
+            archive_path=$2, sha256=$3, original_size=$4, compressed_size=$5,
+            data_counts=jsonb_build_object('workspace_files',$6::integer),
+            aggregate_stats=jsonb_build_object('workspace_fingerprint',$7::text) WHERE task_id=$1`,
+          [id, archive.bundle, archive.sha256, archive.originalSize, archive.compressedSize, archive.files, archive.fingerprint]);
+        }
+        await tx.query("DELETE FROM settings WHERE key='active_task' AND value=ANY($1::text[])", [newIDs.map(String)]);
+      } catch (error) {
+        // This transaction has not reached COMMIT, so these packages are unreferenced.
+        await Promise.allSettled(prepared.map(bundle => removeWorkspacePackage(dataDir, bundle)));
+        throw error;
+      }
     }
     const { rows } = await tx.query<ArchiveRow>(`SELECT ${ARCHIVE_COLUMNS} FROM task_archives a JOIN tasks t ON t.id=a.task_id
       WHERE a.task_id=ANY($1::bigint[]) ORDER BY array_position($1::bigint[],a.task_id)`, [ids]);
     return rows.map(archiveDTO);
   });
+  for (const row of rows) {
+    if (row.phase !== "workspace_pending_cleanup") continue;
+    const result = await finishWorkspaceArchiveCleanup(db, row.id, dataDir);
+    if (result) Object.assign(row, result);
+  }
+  // Restore can run as soon as the archive transaction commits.
+  return rows;
 }
 
-export async function restoreTaskArchives(db: Database, ids: number[]) {
+export async function finishWorkspaceArchiveCleanup(db: Database, id: number, dataDir: string) {
   return db.transaction(async tx => {
     await tx.query(LOCK);
+    const { rows: [row] } = await tx.query<WorkspaceArchiveRow>(`SELECT a.task_id,a.archive_path,a.sha256,
+      a.aggregate_stats->>'workspace_fingerprint' AS workspace_fingerprint
+      FROM task_archives a JOIN tasks t ON t.id=a.task_id
+      WHERE a.id=$1 AND a.format_version=4 AND a.phase='workspace_pending_cleanup'
+        AND a.state='ready' AND t.archived_at IS NOT NULL AND t.deleted_at IS NULL`, [id]);
+    if (!row) return;
+    const taskID = Number(row.task_id);
+    await lockTaskWorkspace(tx, taskID);
+    try {
+      if (await taskWorkspaceBusy(tx, taskID)) throw new Error("工作区仍在使用");
+      await pruneWorkspace(dataDir, taskID, row.archive_path, row.sha256, row.workspace_fingerprint);
+    } catch (error) {
+      const warning = error instanceof Error ? error.message : String(error);
+      await tx.query("UPDATE task_archives SET warnings=jsonb_build_array($2::text) WHERE id=$1", [id, warning]);
+      return { phase: "workspace_pending_cleanup", warnings: [warning] };
+    }
+    await tx.query("UPDATE task_archives SET phase='workspace_compressed',warnings='[]' WHERE id=$1", [id]);
+    return { phase: "workspace_compressed", warnings: [] };
+  });
+}
+
+export async function restoreTaskArchives(db: Database, ids: number[], dataDir: string) {
+  const { archives, bundles } = await db.transaction(async tx => {
+    await tx.query(LOCK);
+    const { rows: taskIDsToLock } = await tx.query("SELECT task_id FROM task_archives WHERE id=ANY($1::bigint[]) ORDER BY task_id", [ids]);
+    for (const row of taskIDsToLock) await lockTaskWorkspace(tx, Number(row.task_id));
     const { rows } = await tx.query<ArchiveRow>(`SELECT ${ARCHIVE_COLUMNS} FROM task_archives a JOIN tasks t ON t.id=a.task_id
       WHERE a.id=ANY($1::bigint[]) ORDER BY t.id FOR UPDATE OF t,a`, [ids]);
     const byID = new Map(rows.map(row => [Number(row.id), archiveDTO(row)]));
     const archives = ids.map(id => {
       const archive = byID.get(id);
       if (!archive) throw new TaskArchiveError(`归档 #${id} 不存在`, 404);
-      if (!archive.restorable) throw new TaskArchiveError(`归档 #${id} 无法通过原位回滚还原`, 409);
+      if (!archive.restorable) throw new TaskArchiveError(`归档 #${id} 格式不支持还原`, 409);
       return archive;
     });
     const taskIDs = archives.map(archive => archive.task_id);
@@ -130,8 +197,40 @@ export async function restoreTaskArchives(db: Database, ids: number[]) {
     if (sources[0]) {
       throw new TaskArchiveError(`任务 #${sources[0].task_id} 依赖已归档任务 #${sources[0].source_task_id}，请一并还原或先还原来源任务`, 409);
     }
+    const { rows: bundles } = await tx.query<WorkspaceArchiveRow>(`SELECT task_id,archive_path,sha256,aggregate_stats->>'workspace_fingerprint' AS workspace_fingerprint
+      FROM task_archives WHERE id=ANY($1::bigint[]) AND format_version=4 ORDER BY task_id`, [ids]);
+    const staged = [];
+    try {
+      for (const row of bundles) {
+        const taskID = Number(row.task_id);
+        if (await taskWorkspaceBusy(tx, taskID)) throw new TaskArchiveError(`任务 #${taskID} 的工作区仍在使用`, 409);
+        try {
+          const restore = await stageWorkspaceRestore(dataDir, taskID, row.archive_path, row.sha256, row.workspace_fingerprint);
+          if (restore) staged.push(restore);
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          throw new TaskArchiveError(`任务 #${taskID} 文件还原失败：${detail}`, 409);
+        }
+      }
+      for (const restore of staged) await restore.publish();
+    } finally {
+      await Promise.allSettled(staged.map(restore => restore.discard()));
+    }
     await tx.query("UPDATE tasks SET archived_at=NULL WHERE id=ANY($1::bigint[])", [taskIDs]);
     await tx.query("DELETE FROM task_archives WHERE id=ANY($1::bigint[])", [ids]);
-    return archives.map(archive => ({ ...archive, restorable: false }));
+    return { archives, bundles };
   });
+  const warnings = new Map<number, string>();
+  for (const row of bundles) {
+    try {
+      await removeWorkspacePackage(dataDir, row.archive_path);
+    } catch {
+      warnings.set(Number(row.task_id), "任务文件已还原，压缩包副本清理失败");
+    }
+  }
+  return archives.map(archive => ({
+    ...archive,
+    restorable: false,
+    warnings: warnings.has(archive.task_id) ? [warnings.get(archive.task_id)] : [],
+  }));
 }

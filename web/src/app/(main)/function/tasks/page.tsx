@@ -1565,7 +1565,7 @@ function ArchiveConfirmDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>{count === 1 ? "归档任务" : `归档 ${count} 个任务`}</AlertDialogTitle>
           <AlertDialogDescription className="[overflow-wrap:anywhere]">
-            任务会移到“已归档”。任务记录与文件保留在原位置，可随时回滚。
+            任务将移到“已归档”。工作文件压缩后可还原到原目录，数据库记录继续保留。
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -1614,6 +1614,13 @@ function TaskArchiveAction({ task, onArchive }: { task: Task; onArchive: (task: 
   return <ArchiveConfirmDialog count={1} trigger={trigger} onConfirm={() => onArchive(task)} />;
 }
 
+function formatArchiveSize(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+}
+
 function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
   const [archives, setArchives] = React.useState<TaskArchive[]>([]);
   const [query, setQuery] = React.useState("");
@@ -1624,6 +1631,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState("");
   const [restoring, setRestoring] = React.useState(false);
+  const [cleaningID, setCleaningID] = React.useState<number>();
   const [revision, setRevision] = React.useState(0);
 
   React.useEffect(() => {
@@ -1658,7 +1666,8 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
     try {
       let count = 1;
       if (ids.length === 1) {
-        await api.restoreTaskArchive(ids[0]);
+        const result = await api.restoreTaskArchive(ids[0]);
+        if (result.warnings?.length) toast.warning(result.warnings.join("；"));
       } else {
         const { items } = await api.restoreTaskArchives(ids);
         count = items.filter((item) => item.ok).length;
@@ -1674,6 +1683,19 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
       toast.error(`还原失败：${(failure as Error).message}`);
     } finally {
       setRestoring(false);
+    }
+  }
+
+  async function retryCleanup(id: number) {
+    setCleaningID(id);
+    try {
+      const archive = await api.retryTaskArchiveCleanup(id);
+      setArchives(current => current.map(row => row.id === id ? archive : row));
+      if (archive.phase === "workspace_compressed") toast.success("原工作目录已清理");
+    } catch (failure) {
+      toast.error(`清理失败：${(failure as Error).message}`);
+    } finally {
+      setCleaningID(undefined);
     }
   }
 
@@ -1733,6 +1755,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                 <TableHead>原状态</TableHead>
                 <TableHead>分类</TableHead>
                 <TableHead>归档时间</TableHead>
+                <TableHead>工作文件空间</TableHead>
                 <TableHead className="text-right">操作</TableHead>
               </TableRow>
             </TableHeader>
@@ -1766,6 +1789,31 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                   <TableCell>{archive.category_name || "未分类"}</TableCell>
                   <TableCell className="whitespace-nowrap text-xs">
                     {new Date(archive.archived_at ?? archive.requested_at).toLocaleString()}
+                  </TableCell>
+                  <TableCell className="text-xs">
+                    {archive.phase === "workspace_compressed" ? (
+                      <>
+                        <div className="whitespace-nowrap">节省 {formatArchiveSize(archive.original_size - archive.compressed_size)}</div>
+                        <div className="whitespace-nowrap text-muted-foreground">
+                          {formatArchiveSize(archive.original_size)} → {formatArchiveSize(archive.compressed_size)}
+                        </div>
+                      </>
+                    ) : archive.phase === "workspace_pending_cleanup" ? (
+                      <div className="flex min-w-32 flex-col items-start gap-1">
+                        <span className="text-muted-foreground">{archive.warnings?.[0] ?? "待清理原目录"}</span>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={restoring || cleaningID !== undefined}
+                          onClick={() => void retryCleanup(archive.id)}
+                        >
+                          {cleaningID === archive.id && <Spinner data-icon="inline-start" />}
+                          重试清理
+                        </Button>
+                      </div>
+                    ) : (
+                      <span className="text-muted-foreground">{archive.restorable ? "未压缩" : "—"}</span>
+                    )}
                   </TableCell>
                   <TableCell className="text-right">
                     {archive.restorable ? (

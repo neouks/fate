@@ -434,7 +434,7 @@ function TaskDetailInner() {
                           <AlertDialogTitle>归档任务 #{task.id}？</AlertDialogTitle>
                           <AlertDialogDescription>
                             任务图谱、关联记录、独占资产与流量、工作文件和 LLM
-                            任务会移到“已归档”。任务记录与文件保留在原位置，可随时回滚。
+                            任务将移到“已归档”。工作文件压缩后可还原到原目录，数据库记录继续保留。
                           </AlertDialogDescription>
                         </AlertDialogHeader>
                         <AlertDialogFooter>
