@@ -44,7 +44,7 @@ cd web && npm run dev                                          # 前端 :5173（
 
 | 目录 | 说明 |
 | --- | --- |
-| `apps/server/` | TS 后端：db 六 store / pi 适配层 / 领域工具 / 引擎四角色 / REST+SSE / 出口网关（`pnpm test`；集成测试默认使用独立 `series_test` 数据库） |
+| `apps/server/` | TS 后端：db 六 store / pi 适配层 / 领域工具 / 引擎四角色 / REST+SSE / 出口网关 |
 | `web/` | Next.js 前端（独立 npm 工作流，`npm run build`） |
 | `skills/` | 技能目录（SKILL.md，热加载） |
 | `docs/` | 迁移复核及历史设计文档；旧文档需结合当前复核确认实现状态 |
