@@ -20,8 +20,9 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { TokenSummary } from "@/components/token-summary";
+import { CacheHitValue, TokenSummary } from "@/components/token-summary";
 import { api } from "@/lib/api";
+import { cacheSample } from "@/lib/token-usage";
 import type { LLMRecordDetail, LLMRecordItem, LLMRecordUsage, LLMTask } from "@/lib/types";
 import { copyText } from "@/lib/utils";
 
@@ -214,9 +215,9 @@ function Recordings({ initialTask }: { initialTask: string }) {
         <div className="flex flex-wrap items-center gap-3 text-sm" aria-label="当前筛选范围的全量请求用量">
           <span>请求 {usage.calls.toLocaleString("zh-CN")} 次</span>
           <TokenSummary usage={usage} />
-          <Badge variant="outline">
-            总输入命中率 {usage.cache_hit_rate === null ? "—" : (100 * usage.cache_hit_rate).toFixed(2) + "%"}
-          </Badge>
+          <span className="inline-flex flex-wrap items-baseline gap-x-1 text-muted-foreground">
+            缓存命中率 <CacheHitValue sample={cacheSample(usage)} decimals={2} />
+          </span>
           {usage.unknown_usage_calls > 0 && <span className="text-muted-foreground">{usage.unknown_usage_calls} 次用量不完整</span>}
           {usage.length_stops > 0 && <span className="text-muted-foreground">{usage.length_stops} 次达到输出上限</span>}
         </div>

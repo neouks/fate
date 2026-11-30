@@ -52,8 +52,11 @@ export function tokenSummaryMetrics(usage?: Pick<TokenTotal, 'input_tokens' | 'c
 }
 
 /** Avoid dividing independently accumulated cache reads by an unrelated input total. */
-export function cacheSample(usage?: TokenTotal | null) {
-  const { input, cacheRead, knownInput } = tokenBreakdown(usage);
+export function cacheSample(usage?: Pick<TokenTotal, 'input_tokens' | 'cache_read_tokens' |
+  'cache_measured_input_tokens' | 'cache_measured_read_tokens' | 'input_semantics' | 'input_complete'> | null) {
+  const input = count(usage?.input_tokens);
+  const cacheRead = count(usage?.cache_read_tokens);
+  const knownInput = usage?.input_semantics === 'inclusive_cache' && usage.input_complete !== false;
   const measuredInput = count(usage?.cache_measured_input_tokens);
   const measuredRead = count(usage?.cache_measured_read_tokens);
   if (measuredInput !== null && measuredRead !== null && measuredRead <= measuredInput) {
@@ -65,11 +68,11 @@ export function cacheSample(usage?: TokenTotal | null) {
   return { input: 0, read: 0, partial: !!usage };
 }
 
-export function cacheHitRate(sample: ReturnType<typeof cacheSample>) {
+export function cacheHitRate(sample: ReturnType<typeof cacheSample>, decimals = 0) {
   const percent = sample.input > 0 ? sample.read / sample.input * 100 : null;
   return {
     percent,
-    label: percent === null ? '—' : `${Math.round(percent)}%`,
+    label: percent === null ? '—' : `${decimals === 0 ? Math.round(percent) : percent.toFixed(decimals)}%`,
     partial: percent !== null && sample.partial,
     title: percent === null ? '没有可核实的输入与缓存读取用量' :
       `${percent.toFixed(2)}%（${sample.read.toLocaleString('zh-CN')} ÷ ${sample.input.toLocaleString('zh-CN')}）${sample.partial ? '，仅统计用量已计量的请求' : ''}`,

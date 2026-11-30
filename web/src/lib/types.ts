@@ -1467,7 +1467,8 @@ export interface ToolStat {
 }
 
 // ---- LLM recording ----
-export interface LLMRecordUsage {
+export interface LLMRecordUsage extends Pick<UsageQuality,
+  "cache_measured_input_tokens" | "cache_measured_read_tokens" | "input_semantics" | "input_complete"> {
   calls: number;
   input_tokens: number;
   cache_read_tokens: number;

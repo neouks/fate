@@ -1,7 +1,7 @@
 "use client";
 
-import { formatTokenCount, tokenBreakdown, tokenSummaryMetrics } from "@/lib/token-usage";
-import { TokenSummary } from "@/components/token-summary";
+import { cacheSample, formatTokenCount, tokenBreakdown, tokenSummaryMetrics } from "@/lib/token-usage";
+import { CacheHitValue, TokenSummary } from "@/components/token-summary";
 import {useVisiblePoll} from "@/hooks/use-visible-poll";
 
 import * as React from "react";
@@ -1128,6 +1128,12 @@ function TaskPreviewSheet({ task, nowSec, onClose }: { task: Task | null; nowSec
                       </dd>
                     </div>)}
                   </dl>
+                  {task.tokens && (
+                    <dl className="flex items-baseline gap-2 text-xs">
+                      <dt className="text-muted-foreground">缓存命中率</dt>
+                      <dd><CacheHitValue sample={cacheSample(task.tokens)} /></dd>
+                    </dl>
+                  )}
                   {tokenBreakdown(task.tokens).incomplete && <p className="text-xs text-muted-foreground">当前为已记录用量。</p>}
                 </section>
 
@@ -1344,7 +1350,12 @@ const TaskRow = React.memo(function TaskRow({
         className="text-right text-xs whitespace-nowrap tabular-nums"
       >
         {task.tokens ? (
-          <TokenSummary usage={task.tokens} title={tokenBreakdown(task.tokens).incomplete ? "已记录用量" : undefined} />
+          <div className="flex flex-col items-end gap-1">
+            <TokenSummary usage={task.tokens} title={tokenBreakdown(task.tokens).incomplete ? "已记录用量" : undefined} />
+            <span className="flex items-baseline gap-1 text-muted-foreground">
+              缓存命中率 <CacheHitValue sample={cacheSample(task.tokens)} />
+            </span>
+          </div>
         ) : (
           "—"
         )}

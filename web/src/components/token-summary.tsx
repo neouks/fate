@@ -23,8 +23,8 @@ export function TokenSummary({ usage, className, ...props }: TokenSummaryProps) 
   );
 }
 
-export function CacheHitValue({ sample }: { sample: ReturnType<typeof cacheSample> }) {
-  const rate = cacheHitRate(sample);
+export function CacheHitValue({ sample, decimals }: { sample: ReturnType<typeof cacheSample>; decimals?: number }) {
+  const rate = cacheHitRate(sample, decimals);
   return (
     <span title={rate.title} className="inline-flex flex-wrap items-baseline justify-end gap-x-1 tabular-nums">
       <span className={cn("font-medium", rate.percent === null ? "text-muted-foreground" : "text-(--status-success)")}>
