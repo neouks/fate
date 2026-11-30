@@ -1,3 +1,4 @@
+import {GENERIC_WRAPUP} from '../../agent/prompts.js';
 import {ACTIVE_ROLES} from '../../agent/tool-registry.js';
 import {toolLoadingSettingKey} from '../../agent/tool-loading-preferences.js';
 import {roleSupportsMcp} from '../../agent/resource-policy.js';
@@ -61,7 +62,7 @@ export function registerAgentManagementRoutes(app:FastifyInstance) {
       visibility:await bindings(app.db,a.id,a.key),llm_profiles:(await app.db.platform().listProfiles()).map(p=>({id:p.id,name:p.name,model:p.model,is_default:p.isDefault})),
       prompt_source:effective.source,effective_prompt:effective.template,builtin_version:PROMPT_VERSION,prompt_candidate:effective.candidate,host_protocol:hostProtocol(key),
       wrapup_prompt:a.wrapupPrompt,wrapup_max_turns:a.wrapupMaxTurns,wrapup_max_turns_default:3,
-      wrapup_default:key==='planner'?PLANNER_WRAPUP:key==='worker'?WORKER_WRAPUP:key==='mainagent'?MAIN_WRAPUP:'',
+      wrapup_default:key==='planner'?PLANNER_WRAPUP:key==='worker'?WORKER_WRAPUP:key==='mainagent'?MAIN_WRAPUP:GENERIC_WRAPUP,
       task_timeout_wrapup_supported:['planner','worker'].includes(key),task_timeout_wrapup_prompt:a.taskTimeoutWrapupPrompt,
       task_timeout_wrapup_max_turns:a.taskTimeoutWrapupMaxTurns,task_timeout_wrapup_max_turns_default:3,
       task_timeout_wrapup_default:key==='planner'?PLANNER_TASK_TIMEOUT_WRAPUP:key==='worker'?WORKER_TASK_TIMEOUT_WRAPUP:''};

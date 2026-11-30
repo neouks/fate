@@ -16,7 +16,7 @@ import type {Engine,ModelResolver} from './engine.js';
 import {acquireSessionLease} from './session-lease.js';
 import {AgentRunner,type RunnerActivity} from '../pi/runner.js';
 import { agentRunConfig,agentBudgets,applyToolBindings,disabledBuiltinTools,executionTools,roleExecutionGuard } from '../agent/roles.js';
-import {systemRolePrompt,constraintBlock,hostProtocol} from '../agent/prompts.js';
+import {systemRolePrompt,constraintBlock,GENERIC_WRAPUP} from '../agent/prompts.js';
 import {roleResources} from '../agent/resources.js';
 import {skillDir} from '../config/index.js';
 import {runContext,type AgentRole} from '../tools/context.js';
@@ -185,7 +185,7 @@ export class ConversationService {
     canonicalSessionPath:activeSession.canonical,onSessionCompacted:async manager=>{await activeSession!.compact(manager);},archiveDiagnostics:activeSession.diagnostics,
     stopWhen:role==='reporter'?async()=>reportSaved&&pendingReports.size===0:undefined,
     ...agentBudgets(config,{maxTurns:30,maxDurationMs:1200_000}),maxWrapupTurns:config.wrapupMaxTurns||2,
-    wrapup:()=>role==='reporter'&&pendingReports.size?{prompt:config.wrapupPrompt||hostProtocol('reporter')}:undefined,
+    wrapup:({reason})=>reason!=='settled'||role==='reporter'&&pendingReports.size?{prompt:config.wrapupPrompt||GENERIC_WRAPUP}:undefined,
     extensionFactories:execution?.extensions,
     contextLayout:CONTEXT_LAYOUT_VERSION,systemPrompt:prompt,customTools:bound,
     boundaryContext:task?async()=>{

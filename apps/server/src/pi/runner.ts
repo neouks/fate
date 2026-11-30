@@ -8,7 +8,6 @@ import {humanInputUI,maskedHumanResult,type HumanInputHandler} from './human-inp
 import {ActiveClock} from './active-clock.js';
 import {projectRecallHistory} from './recall-history.js';
 import {formatSkillsForPrompt} from '@earendil-works/pi-coding-agent';
-import { PLANNER_CAPABILITY_PROTOCOL } from '../agent/planner-capabilities.js';
 import {classifyResourceCall,NATIVE_RESOURCE_CALL,type ResourceCall,type McpOwner} from './resource-usage.js';
 import {loadBoundSkills} from '../agent/skill-files.js';
 import {ActivityDelivery} from './activity-delivery.js';
@@ -303,8 +302,6 @@ export class AgentRunner {
 	// -------------------------------------------------------------------------
 
 	static async create(opts: AgentRunnerOptions): Promise<AgentRunner> {
-    if(opts.platform?.role==='planner'&&!(opts.systemPrompt??'').includes(PLANNER_CAPABILITY_PROTOCOL))
-      opts={...opts,systemPrompt:(opts.systemPrompt??'')+'\n'+PLANNER_CAPABILITY_PROTOCOL};
     const closing: ClosingState = { active: false };
     const domainCompletion = {done:false};
     const finalResponse = {done:false};

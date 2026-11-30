@@ -1,0 +1,289 @@
+[
+  {
+    "prompt": "planner",
+    "from": "TodoWrite",
+    "to": "todo_write",
+    "reason": "fate 的待办工具名称为 todo_write；参数 todos 不变",
+    "occurrences": 1
+  },
+  {
+    "prompt": "pentest",
+    "from": "TodoWrite",
+    "to": "todo_write",
+    "reason": "fate 的待办工具名称为 todo_write；参数 todos 不变",
+    "occurrences": 3
+  },
+  {
+    "prompt": "planner_wrapup",
+    "from": "TodoWrite",
+    "to": "todo_write",
+    "reason": "fate 的待办工具名称为 todo_write；参数 todos 不变",
+    "occurrences": 1
+  },
+  {
+    "prompt": "planner",
+    "from": "Bash",
+    "to": "bash",
+    "reason": "pi 原生命令工具名称为 bash",
+    "occurrences": 1
+  },
+  {
+    "prompt": "planner",
+    "from": "prove_goal(goal_id, evidence_id, reason)",
+    "to": "prove_goal(goal_id, evidence_node_id, note)",
+    "reason": "目标证据参数使用 evidence_node_id、note",
+    "occurrences": 1
+  },
+  {
+    "prompt": "planner",
+    "from": "单条写顶层 summary，批量写每个 intents 元素的 summary",
+    "to": "单条和批量都写每个 intents 元素的 summary",
+    "reason": "add_intent 只接受 intents 数组",
+    "occurrences": 1
+  },
+  {
+    "prompt": "planner",
+    "from": "读取 /evidence",
+    "to": "读取 /payload/evidence",
+    "reason": "context_get 节点详情的证据位于 payload",
+    "occurrences": 1
+  },
+  {
+    "prompt": "worker",
+    "from": "探索图，传 intent_id",
+    "to": "探索图，由宿主绑定当前 intent_id",
+    "reason": "record_fact 不接受 intent_id；来源由运行上下文绑定",
+    "occurrences": 1
+  },
+  {
+    "prompt": "worker",
+    "from": "探索图，含 PoC，传 intent_id",
+    "to": "探索图，含 PoC，由宿主绑定当前 intent_id",
+    "reason": "report_finding 不接受 intent_id；来源由运行上下文绑定",
+    "occurrences": 1
+  },
+  {
+    "prompt": "worker",
+    "from": "标 confidence（observed=直接看到 / inferred=据现象推断）",
+    "to": "标 observation_type（observed=直接看到 / inferred=据现象推断）",
+    "reason": "fate 事实观测类型字段为 observation_type，confidence 是置信等级",
+    "occurrences": 1
+  },
+  {
+    "prompt": "goals",
+    "from": "type=deny",
+    "to": "kind=deny",
+    "reason": "set_constraints 使用 constraints 数组内的 kind",
+    "occurrences": 1
+  },
+  {
+    "prompt": "goals",
+    "from": "type=allow",
+    "to": "kind=allow",
+    "reason": "set_constraints 使用 constraints 数组内的 kind",
+    "occurrences": 1
+  },
+  {
+    "prompt": "goals",
+    "from": "调用 set_constraints 逐条登记",
+    "to": "调用 set_constraints(constraints=[{kind,text,source_quote}]) 逐条登记（source_quote 逐字引用支持该约束的原文）",
+    "reason": "约束写入需要原文依据，不能把整理后的 text 当原文",
+    "occurrences": 1
+  },
+  {
+    "prompt": "goals",
+    "from": "调用 set_goals 提交结果。",
+    "to": "调用 set_goals(goals=[{text,vulnclass,source_quote}]) 提交结果，source_quote 逐字引用目标栏原文。",
+    "reason": "Goals 初始化写入要求目标原文引用",
+    "occurrences": 1
+  },
+  {
+    "prompt": "mainagent",
+    "from": "type=allow 允许 / type=deny 禁止",
+    "to": "constraints=[{kind:\"allow\"或\"deny\",text,source_quote}]，source_quote 逐字引用用户约束原文",
+    "reason": "约束写入参数与原文依据适配",
+    "occurrences": 1
+  },
+  {
+    "prompt": "mainagent",
+    "from": "用 add_intent 直接注入一条高优先级意图",
+    "to": "用 add_intent(intents=[{summary,priority,asset_ids,parent_ids}]) 直接注入一条高优先级意图",
+    "reason": "单条意图同样必须使用 intents 数组",
+    "occurrences": 1
+  },
+  {
+    "prompt": "mainagent",
+    "from": "用 steer_work（不打断、不丢已有进展，worker 下一步动作前生效）",
+    "to": "用 steer_work(intent_id, correction)（立即中断当前调用，在原会话保留已提交进展并应用纠偏；correction 按工具声明填写 kind、criterion_indices 及对应字段）",
+    "reason": "fate 纠偏是立即中断，且使用结构化 correction",
+    "occurrences": 1
+  },
+  {
+    "prompt": "mainagent",
+    "from": "cancel_intent",
+    "to": "kill_work",
+    "reason": "fate 终止工具为 kill_work，以返回 state 为准",
+    "occurrences": 1
+  },
+  {
+    "prompt": "mainagent",
+    "from": "系统会把该目标写入任务图并**自动把已完成/暂停的任务拉回运行态继续跑**（托管模式下规划者随后判断是否达成；手工模式保持 Planner 停用），实际恢复以准入结果为准。",
+    "to": "系统会把该目标写入任务图；是否恢复运行以实际回执为准（托管模式下规划者随后判断是否达成；手工模式保持 Planner 停用）。",
+    "reason": "set_goals 在 fate 不承诺解除用户暂停",
+    "occurrences": 1
+  },
+  {
+    "prompt": "main_dispatch",
+    "from": "Bash",
+    "to": "bash",
+    "reason": "pi 原生命令工具名称为 bash",
+    "occurrences": 1
+  },
+  {
+    "prompt": "main_dispatch",
+    "from": "独立动作审批及并发准入约束",
+    "to": "工具授权及并发准入约束",
+    "reason": "fate 无资产/动作审批工具，依照实际调用授权",
+    "occurrences": 1
+  },
+  {
+    "prompt": "main_cancel",
+    "from": "使用 cancel_intent(intent_id, reason)，可取消等待中、运行中或已暂停的意图。取消保留意图及已有产出，并通知 Planner；仅用户手动重新开启后可执行。只有工具成功返回 stopped 才能确认取消成功",
+    "to": "使用 kill_work(intent_id, reason)，终止本任务意图；是否可终止以工具回执为准。终止保留意图及已有产出。只有工具成功返回 state=stopped 才能确认终止成功",
+    "reason": "kill_work 不等价于用户取消/恢复语义，不能承诺终止暂停意图",
+    "occurrences": 1
+  },
+  {
+    "prompt": "planner_tools",
+    "from": "成功返回后为 stopped。",
+    "to": "成功返回 state=stopped 后确认终止。",
+    "reason": "kill_work 返回字段是 state",
+    "occurrences": 1
+  },
+  {
+    "prompt": "worker_traffic",
+    "from": "traffic_get(id) 核实；长报文按返回的 part/next_offset 续读",
+    "to": "context_get(items=[{ref:\"traffic:<id>:request\"},{ref:\"traffic:<id>:response\"}]) 核实；长报文按返回的 next_item 续读",
+    "reason": "fate 将流量读取并入 context_get",
+    "occurrences": 1
+  },
+  {
+    "prompt": "auto",
+    "from": "2. **平台管理**：create_skill / update_skill_file 建改技能；create_custom_tool / update_custom_tool 建改自定义工具(shell/command/script/http)；create_mcp / update_mcp 建改 MCP 服务器。",
+    "to": "2. **平台管理**：当前平台没有建改技能、自定义工具和 MCP 服务器的内置调用工具；如未另外配置对应工具，说明能力缺口并引导用户在平台设置中操作。",
+    "reason": "这些 series 管理工具在 fate 无同等内置接口，不伪造替代名称",
+    "occurrences": 1
+  },
+  {
+    "prompt": "pentest",
+    "from": "report_finding",
+    "to": "report_conversation_finding",
+    "reason": "独立会话使用已绑定任务的漏洞写回入口",
+    "occurrences": 1
+  },
+  {
+    "prompt": "reporter",
+    "from": "update_finding_report 使用 finding_node_id。返回 JSON 中的 finding_id 则是独立漏洞记录 ID，get_finding_traffic 使用它。",
+    "to": "update_finding_report 使用独立漏洞记录 finding_id。返回 JSON 中的 finding_id 则是独立漏洞记录 ID，get_finding 使用它。",
+    "reason": "报告读取和保存均使用 findings.id，不是探索节点 ID",
+    "occurrences": 1
+  },
+  {
+    "prompt": "reporter",
+    "from": "context_get(task_id, items=[{ref:\"node:<node_id>\",field:\"/reproduction\"}])",
+    "to": "context_get(items=[{ref:\"node:<node_id>\",field:\"/payload/reproduction\"}])",
+    "reason": "context_get 无 task_id 参数，字段位于 payload",
+    "occurrences": 1
+  },
+  {
+    "prompt": "reporter",
+    "from": "context_get(task_id, items=[{ref:\"node:<node_id>\",field:\"/evidence\"}])",
+    "to": "context_get(items=[{ref:\"node:<node_id>\",field:\"/payload/evidence\"}])",
+    "reason": "context_get 无 task_id 参数，字段位于 payload",
+    "occurrences": 1
+  },
+  {
+    "prompt": "reporter",
+    "from": "按 next 续读",
+    "to": "按 next_item 续读",
+    "reason": "fate context_get 分页返回 next_item",
+    "occurrences": 1
+  },
+  {
+    "prompt": "reporter",
+    "from": "按返回的 next 连续读取",
+    "to": "按返回的 next_item 连续读取",
+    "reason": "fate context_get 分页返回 next_item",
+    "occurrences": 1
+  },
+  {
+    "prompt": "reporter",
+    "from": "用 get_finding_traffic 先读有序清单及 version，有绑定时再按 binding_id 分段读取请求/响应。",
+    "to": "用 get_finding(finding_id) 按返回的 next 续读完整证据、流量绑定及 evidence_version、report_revision；有绑定时用 context_get 读取返回的 traffic 引用并按 next_item 续读请求/响应。",
+    "reason": "fate 无 get_finding_traffic；get_finding 记录读完成状态，保存必须先读完",
+    "occurrences": 1
+  },
+  {
+    "prompt": "reporter",
+    "from": "保存报告时传入所读 version 作为 evidence_version",
+    "to": "保存报告时传入所读 evidence_version 和 report_revision",
+    "reason": "fate 报告保存同时校验证据和报告版本",
+    "occurrences": 1
+  },
+  {
+    "prompt": "reporter",
+    "from": "graph_overview(task_id)",
+    "to": "graph_overview()",
+    "reason": "graph_overview 由会话绑定任务，无 task_id 参数",
+    "occurrences": 1
+  },
+  {
+    "prompt": "reporter",
+    "from": "**update_finding_report(finding_node_id=<node_id>, report=<Markdown 全文>, evidence_version=<实际读取的 version>)** 保存；未读取版本时省略 evidence_version，不得猜测。",
+    "to": "**update_finding_report(finding_id=<独立漏洞ID>, report_sections={description:<Markdown 全文>,impact:[],remediation:[],discovery:{}}, evidence_version=<实际读取的 evidence_version>, report_revision=<实际读取的 report_revision>)** 保存；先通过 get_finding 读完材料取得两个版本，不得省略或猜测。",
+    "reason": "fate Reporter 只接受 report_sections；原 Markdown 全文放 description，空数组避免重复插入章节，不改动写作要求",
+    "occurrences": 1
+  },
+  {
+    "prompt": "main_asset_tools",
+    "to": "主 Agent 可读取、操作获授权资产，也可明确下发关联意图；fate 不提供资产或独立动作审批流程。执行和下发仍遵守用户明确给定的范围与操作约束，任务隔离、删除和工具授权校验仍生效。",
+    "reason": "fate 已删除资产审批和动作审批，不承诺不存在的审批模板语义",
+    "occurrences": 1,
+    "from": "主 Agent 可读取、操作未审批 pending 资产，也可明确下发关联意图；这不改变资产审批状态。仅用户提供资产自动批准模板下，执行和下发仍严格限于用户明确给定的主机与端口，禁止端口扫描和子域名探测。封禁、撤回、删除、任务隔离和独立动作审批仍生效。"
+  },
+  {
+    "prompt": "planner_retrieval",
+    "to": "工具绑定、任务隔离、用户取消和禁报约束",
+    "reason": "fate 无资产审批机制",
+    "occurrences": 1,
+    "from": "资产审批、工具绑定、任务隔离、用户取消和禁报约束"
+  },
+  {
+    "prompt": "checkpoint",
+    "to": "\n【长任务进度】只更新待办时用 todo_write.todos。重要阶段可用实际可用的待办或事实工具保存进度；fate 的 todo_write 不接受 checkpoint、base_version、refs 或 sources，context_get 不提供 checkpoint:current。仅记录待办或未验证的想法时可省略证据引用；已验证的进度必须引用已读取的原始 fact/finding。来源变化时先回读原文，笔记只供导航。",
+    "reason": "fate 无 series 检查点工具参数与读取引用，不可照搬虚构能力",
+    "occurrences": 1,
+    "from": "\n【长任务进度】只更新待办时用TodoWrite.todos，省略checkpoint。重要阶段可用checkpoint保存进度，省略todos则保留待办。首次base_version=0，之后用当前version。每个refs里的node引用都要在同次checkpoint.sources登记对应的ref和原文source_stamp。仅记录待办或未验证的想法时可省略refs；verified必须引用已读取的原始fact/finding。完整检查点用context_get读取checkpoint:current。来源变化时先回读原文，笔记只供导航。"
+  },
+  {
+    "prompt": "reporter",
+    "from": "形如 \"finding recorded: <id>\" —— 这个 **<id> 是探索节点 ID**",
+    "to": "JSON 中的 finding_node_id —— 这个 **finding_node_id 是探索节点 ID**",
+    "reason": "fate report_finding 回执为 finding_node_id/finding_id，不返回 finding recorded 文本",
+    "occurrences": 1
+  },
+  {
+    "prompt": "planner",
+    "from": "审批",
+    "to": "工具准入",
+    "reason": "fate add_intent 无资产审批流程，执行准入以工具授权与任务范围校验为准",
+    "occurrences": 2
+  },
+  {
+    "prompt": "worker",
+    "from": "待审批 pending 只限制 Planner 下发新意图，不限制你执行当前意图时访问新发现的合法资产；及时登记和写回，不把执行当作自动批准。",
+    "to": "fate 的资产工具不使用 pending 审批状态；执行当前意图时可访问新发现的合法资产，及时登记和写回，仍遵守实际工具授权。",
+    "reason": "fate 已移除资产审批状态，不能让 Worker 依赖不存在的状态或批准行为",
+    "occurrences": 1
+  }
+]

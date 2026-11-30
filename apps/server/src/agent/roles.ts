@@ -2,20 +2,18 @@ import {priorityHintContext} from './priority-hints.js';
 import {directionFollowUpContext,directionFollowUps} from './direction-review.js';
 import {nativeToolNames} from './native-tools.js';
 import {pendingHumanInputSources} from '../db/human-input.js';
-import {normalizeWorkerInstructions} from './worker-fact-policy.js';
 import {stoppedWorkerCriteria} from './worker-correction.js';
-import {stoppedAcceptanceIndices,plannerDispatchReminder,WORK_COORDINATION_GUIDANCE} from './worker-assignment.js';
+import {stoppedAcceptanceIndices} from './worker-assignment.js';
 import {plannerConvergenceContext,plannerConvergenceState} from './planner-convergence.js';
 import {resolveShell} from '../config/execution.js';
 import {targetProxy} from '../egress/upstream.js';
 import {withRuntimeResources,type RuntimeResourceLease} from '../engine/runtime-resources.js';
 import {ConstraintBoundary} from './constraint-boundary.js';
-import {PLANNER_TITLE_PROTOCOL} from './planner-title.js';
 import {plannerContextPolicy} from './planner-context-policy.js';
 import {roleContextPolicy} from './context-policy.js';
 import {beginPlannerDisplayRound,finishPlannerDisplayRound} from '../db/planner-rounds.js';
 import {goalsBootstrap,activeBootstrap,saveBootstrapGoals,noteGoalsToolResult,SERIES_GOALS_POLICY,type GoalsPhase} from '../db/goals-bootstrap.js';
-import {GOALS_STAGE_TOOLS,GOALS_STAGE_PROTOCOL,goalsStageVariables} from './goals-policy.js';
+import {GOALS_STAGE_TOOLS,goalsStageVariables} from './goals-policy.js';
 import {assertActiveRole} from '../agent/retired-roles.js';
 import {plannerReceipt,plannerReceiptContext} from './planner-grounding.js';
 import {readPlannerDispatchPage} from '../db/planner-receipts.js';
@@ -26,7 +24,7 @@ import {contextNeedBoundary,CONTEXT_RETENTION_RULES} from './context-needs.js';
 import {terminalExtension,TERMINAL_TOOLS} from '../pi/terminal.js';
 import { applyToolBindings, disabledBuiltinTools } from './tool-bindings.js';
 import { CONTEXT_LAYOUT_VERSION } from './prompt-context.js';
-import {plannerSessionFile,lockPlannerSession,selectPlannerDelivery,selectIndexedPlannerDelivery,plannerCurrentState,plannerInvalidations,PLANNER_READING_RULES,PLANNER_COMPACTION_RULES} from './planner-memory.js';
+import {plannerSessionFile,lockPlannerSession,selectPlannerDelivery,selectIndexedPlannerDelivery,plannerCurrentState,plannerInvalidations,PLANNER_COMPACTION_RULES} from './planner-memory.js';
 import {syncPlannerHistory,type PlannerHistorySnapshot} from '../db/planner-history.js';
 import {recoverPlannerActiveSession,preparePlannerActiveSession,type PlannerActiveSession} from './planner-active-session.js';
 import {prepareAgentRunSession,acquireNativeWriter,type NativeRunSession} from './native-run-session.js';
@@ -55,7 +53,7 @@ import { buildGraphOverview, loadConstraints } from "../tools/index.js";
 import { taskCredentials } from "../egress/credentials.js";
 import {
   WORKER_WRAPUP, MAIN_WRAPUP, PLANNER_TASK_TIMEOUT_WRAPUP, PLANNER_WRAPUP,
-  systemRolePrompt, constraintBlock, hostProtocol,
+  systemRolePrompt, constraintBlock, GENERIC_WRAPUP,
 } from "./prompts.js";
 
 /** 技能根目录在启动时配置；角色资源和模型配置在每次会话创建时读取。 */
@@ -127,7 +125,6 @@ export function workerIntentToolRestriction(allowedTools: readonly string[] | un
   return {block:true,reason:'工具不在当前意图 allowed_tools 内'};
 }
 
-const WORKER_FINAL_JSON='调用工具时省略旁白。结束只返回 {"summary":"一句话结果或阻塞原因"}，summary 最多 160 字，无代码围栏，不复述回执。';
 /** Closing reads existing evidence; it cannot launch commands, MCP or custom exploration. */
 const WORKER_SETTLEMENT_TOOLS = [
   'record_fact','report_finding','insert_assets','asset_search','asset_get',
@@ -318,7 +315,7 @@ async function runWorkerSession(input:WorkerRunInput,active:NativeRunSession):Pr
     model: model.model,
     thinkingLevel: model.thinkingLevel,
     streaming: model.streaming,
-    systemPrompt: system+'\n\n'+CONTEXT_RETENTION_RULES+'\n宿主的 stopped_acceptance 列出已停止的原验收项下标，从 0 开始。停止的项不重做、不追加替代工作。纠偏仅可调整原目标和原授权内的方法、缩减验收范围或引用证据。\n'+WORKER_FINAL_JSON,
+    systemPrompt: system,
     customTools: tools,
     extensionFactories:execution.extensions,
     ...await roleResources(db, "worker", agentEnv.skillsDir),
@@ -331,7 +328,7 @@ async function runWorkerSession(input:WorkerRunInput,active:NativeRunSession):Pr
     wrapup: async ({reason}) => {
       // Natural completion ends immediately, including runs with no new observations.
       if (reason === 'settled') return undefined;
-      return { prompt: normalizeWorkerInstructions(input.wrapupPromptOverride ?? (rc.wrapupPrompt || WORKER_WRAPUP))+'\n'+WORKER_FINAL_JSON };
+      return { prompt: input.wrapupPromptOverride ?? (rc.wrapupPrompt || WORKER_WRAPUP) };
     },
     maxWrapupTurns: rc.wrapupMaxTurns || 2,
     settlementTools: WORKER_SETTLEMENT_TOOLS,
@@ -457,7 +454,7 @@ async function runPlannerSession(input:PlannerRoundInput,history?:PlannerHistory
     plannerBudget.maxTurns=plannerBudget.maxTurns>0?Math.min(plannerBudget.maxTurns,input.maxTurns):input.maxTurns;
     plannerBudget.maxDurationMs=plannerBudget.maxDurationMs>0?Math.min(plannerBudget.maxDurationMs,120_000):120_000;
   }
-  const system = await systemRolePrompt(db, "planner", { Goal: '见宿主当前状态的 task_goal' }, input.terminalOnly, input.terminalOnly ? input.wrapupPromptOverride : undefined)+'\n\n'+PLANNER_READING_RULES+'\n'+PLANNER_TITLE_PROTOCOL+'\n'+WORK_COORDINATION_GUIDANCE;
+  const system = await systemRolePrompt(db, "planner", { Goal: goal }, input.terminalOnly, input.terminalOnly ? input.wrapupPromptOverride : undefined);
 
   const overview = await buildGraphOverview(ctx);
   overview.asset_readers=tools.filter(t=>['asset_search','asset_get'].includes(t.name)).map(t=>t.name);
@@ -469,7 +466,6 @@ async function runPlannerSession(input:PlannerRoundInput,history?:PlannerHistory
   const execution=await executionTools(ctx,workDir,input);
   tools.push(...execution.tools);
   const plannerCounter = withUsageCounter(input.onActivity);
-  let dispatchReminded=false;
   let sessionEntries:()=>readonly import('@earendil-works/pi-coding-agent').SessionEntry[]=()=>[];
   let finalActivity:Extract<RunnerActivity,{kind:'assistant_message_end'}>|undefined;
   const runner = await createTrackedRunner(db,taskID,"planner",{
@@ -503,7 +499,7 @@ async function runPlannerSession(input:PlannerRoundInput,history?:PlannerHistory
     model: model.model,
     thinkingLevel: model.thinkingLevel,
     streaming: model.streaming,
-    systemPrompt: system+'\n\n'+CONTEXT_RETENTION_RULES,
+    systemPrompt: system,
     customTools: tools,
     ...await roleResources(db, "planner", agentEnv.skillsDir),
     signal: input.signal, ...plannerBudget,
@@ -517,11 +513,8 @@ async function runPlannerSession(input:PlannerRoundInput,history?:PlannerHistory
     summaryTargetTokens:contextPolicy.summaryTargetTokens,
     compactionInstructions:PLANNER_COMPACTION_RULES+'\n'+CONTEXT_RETENTION_RULES,
     wrapup: async ({reason}) => {
-      if(reason!=='settled')return {prompt:(input.wrapupPromptOverride??(input.terminalOnly?PLANNER_TASK_TIMEOUT_WRAPUP:prc.wrapupPrompt||PLANNER_WRAPUP))+'\n'+PLANNER_TITLE_PROTOCOL};
-      if(input.terminalOnly||dispatchReminded)return;
-      dispatchReminded=true;
-      const prompt=await plannerDispatchReminder(db,taskID,expID);
-      return prompt?{prompt,continueExecution:true}:undefined;
+      if(reason!=='settled')return {prompt:(input.wrapupPromptOverride??(input.terminalOnly?PLANNER_TASK_TIMEOUT_WRAPUP:prc.wrapupPrompt||PLANNER_WRAPUP))};
+      return undefined;
     },
     maxWrapupTurns: prc.wrapupMaxTurns || 1,
     onActivity: (a) => {
@@ -565,7 +558,7 @@ async function runPlannerSession(input:PlannerRoundInput,history?:PlannerHistory
     const savedInput=await ctx.plannerState();
     if(!savedInput||!(await readPlannerDispatchPage(db,savedInput,delivery.id,{leafID:runner.sessionLeafId})).input_saved)
       await runner.appendContextOnce(`planner:${delivery.id}`,delivery.input);
-    const res = await runner.prompt('按最新宿主状态处理本轮变化，完成后返回约定的短 JSON。');
+    const res = await runner.prompt('按最新宿主状态处理本轮变化。');
     const checked=await plannerReceipt(ctx,runner.sessionEntries,delivery.id,res.stopReason??'completed');
     runner.appendSessionEntry('planner_grounded_result',checked);
     res.lastAssistantText=checked.summary;
@@ -617,7 +610,7 @@ async function runMainSession(input:MainChatInput,active:NativeRunSession):Promi
   const ctx: ToolRunContext = runContext(db, taskID, expID, "mainagent", { hooks,mainSegment:input.segment??0,userMessage:input.message });
   const tools = await applyToolBindings(db, "mainagent", mainTools(ctx));
   const disabled = await disabledBuiltinTools(db, "mainagent");
-  const system = await systemRolePrompt(db, "mainagent", { Goal: '见宿主当前状态的 task_goal' });
+  const system = await systemRolePrompt(db, "mainagent", { Goal: input.goal });
   const workDir = path.resolve(dataDir, "tasks", String(taskID));
   mkdirSync(workDir, { recursive: true });
   ctx.agentSessionState=active.snapshot;
@@ -739,7 +732,7 @@ async function runLegacyGoalsDecompose(input: GoalsRunInput): Promise<WorkerRunR
     toolAllowlist: [...nativeToolNames('goals'),'mcp__*',...execution.names,...tools.map((t) => t.name)].filter(name=>!disabled.has(name)),
     signal: input.signal, ...agentBudgets(gc,{maxTurns:input.maxTurns??8,maxDurationMs:120_000}),
     inMemory: true,
-    wrapup: () => goalsSaved ? undefined : {prompt:gc.wrapupPrompt||hostProtocol('goals')},
+    wrapup: () => goalsSaved ? undefined : {prompt:gc.wrapupPrompt||GENERIC_WRAPUP},
     maxWrapupTurns: gc.wrapupMaxTurns||1,
     onActivity:a=>{if(a.kind==='tool_end'&&a.toolName==='set_goals'&&!a.isError)goalsSaved=true;return goalCounter.wrapped(a,{worker:"goals"});},
     onRawEvent: (ev) => {
@@ -776,10 +769,10 @@ async function runIsolatedGoals(input:GoalsRunInput):Promise<WorkerRunResult>{
     resourceLease:input.resourceLease,nativeActivity:input.nativeActivity,
    turnID:input.turnID,
    ...model,cwd,agentDir:path.join(dataDir,'pi-agent'),inMemory:true,goalsPhase:phase,
-   systemPrompt:await systemRolePrompt(db,'goals',goalsStageVariables(state.goal,state.description,phase),false,hostProtocol('goals')+'\n'+GOALS_STAGE_PROTOCOL[phase]),
+   systemPrompt:await systemRolePrompt(db,'goals',goalsStageVariables(state.goal,state.description,phase))+'\n\n本阶段可用写入工具：'+GOALS_STAGE_TOOLS[phase].join('、')+'。仅调用实际提供的工具；其余步骤由后续阶段处理。',
    customTools:tools,toolAllowlist:tools.map(t=>t.name),signal:input.signal,
    ...agentBudgets(config,{maxTurns:input.maxTurns??8,maxDurationMs:120_000}),
-   maxWrapupTurns:config.wrapupMaxTurns||1,wrapup:phase==='objectives'?()=>({prompt:GOALS_STAGE_PROTOCOL[phase]}):undefined,
+   maxWrapupTurns:config.wrapupMaxTurns||1,wrapup:phase==='objectives'?()=>({prompt:GENERIC_WRAPUP}):undefined,
    stopWhen:async()=>phase==='objectives'&&(await goalsBootstrap(db,taskID))?.phase==='completed',
    onRequestSize:async()=>{await db.transaction(tx=>activeBootstrap(phaseCtx,tx));await agentRunConfig(db,'goals');if(phase==='objectives'&&!(await applyToolBindings(db,'goals',goalsTools(phaseCtx))).some(t=>t.name==='set_goals'))throw new Error('Goals 的 set_goals 已禁用，初始化暂停');},
    guard:async()=>{await db.transaction(tx=>activeBootstrap(phaseCtx,tx));return undefined;},
@@ -835,13 +828,12 @@ async function runCombinedGoals(input:GoalsRunInput):Promise<WorkerRunResult>{
  tools.push(...execution.tools);
  const disabled=await disabledBuiltinTools(db,'goals');
  const file=path.join(cwd,'session.jsonl');
- const protocol=GOALS_STAGE_PROTOCOL.combined;
  const prematureGoalCalls=new Set<string>();
  await input.onActivity?.({kind:'host_status',phase:'combined',text:'目标初始化：同一会话提取约束、登记资产，再保存目标'}, {worker:'goals'});
  const runner=await createTrackedRunner(db,taskID,'goals',{
     resourceLease:input.resourceLease,nativeActivity:input.nativeActivity,
   turnID:input.turnID,...model,cwd,agentDir:path.join(dataDir,'pi-agent'),goalsPhase:'combined',
-  systemPrompt:await systemRolePrompt(db,'goals',goalsStageVariables(state.goal,state.description,'combined'),false,hostProtocol('goals')+'\n'+protocol),
+  systemPrompt:await systemRolePrompt(db,'goals',goalsStageVariables(state.goal,state.description,'combined')),
   ...await roleResources(db,'goals',agentEnv.skillsDir),
   customTools:tools,toolAllowlist:[...nativeToolNames('goals'),'mcp__*',...execution.names,...tools.map(t=>t.name)].filter(name=>!disabled.has(name)),signal:input.signal,resumeSessionPath:file,
   extensionFactories:[...execution.extensions,pi=>{
@@ -869,7 +861,7 @@ async function runCombinedGoals(input:GoalsRunInput):Promise<WorkerRunResult>{
   onActivity:a=>counter.wrapped(a,{worker:'goals'}),
  });
  try{
-  const result=await runner.prompt(`【目标栏原文；最终验收结果唯一来源】\n${state.goal}\n\n【任务描述；背景、约束及资产】\n${state.description}\n\n${protocol}`);
+  const result=await runner.prompt(`【目标栏原文；最终验收结果唯一来源】\n${state.goal}\n\n【任务描述；背景、约束及资产】\n${state.description}`);
   input.signal?.throwIfAborted();await db.transaction(tx=>activeBootstrap(ctx,tx));
   if((await goalsBootstrap(db,taskID))?.phase==='completed')return {...result,usage:counter.usage()};
   if(result.aborted||result.stopReason==='aborted')throw new Error('Goals 初始化已中断，保持暂停');

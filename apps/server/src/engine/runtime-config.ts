@@ -1,3 +1,4 @@
+import {seriesRuntimeToolPrompt} from '../agent/series-exact-prompts.js';
 import {waitForHumanInput,interruptHumanInputs,reconcileHumanInputs} from '../db/human-input.js';
 import {acquireRuntimeResources,resourceScope,type RuntimeResourceLease} from './runtime-resources.js';
 import {prepareToolLoading} from '../agent/tool-loading.js';
@@ -52,11 +53,8 @@ async function createAdmittedRunner(db:Database,taskID:number,role:string,option
   const servers=await db.query('SELECT id,name FROM mcp_servers WHERE name=ANY($1::text[])',[options.mcpEntries.map(e=>e.name)]);
   options={...options,resourceServers:new Map(servers.rows.map(r=>[String(r.name),Number(r.id)]))};
  }
- if(taskID>0 && !conversationID && options.toolAllowlist?.some(name=>['write','edit','bash','shell_open'].includes(name))){
-  const note='工作区文件：把可丢弃的中间文件放在当前工作区的 tmp/。供后续执行引用的脚本、产出及证据不要放进 tmp/、.tmp/ 或 temp/。';
-  if(options.contextLayout)options={...options,taskContext:[options.taskContext,note].filter(Boolean).join('\n')};
-  else if(options.systemPrompt)options={...options,systemPrompt:options.systemPrompt+'\n\n'+note};
- }
+ if(options.systemPrompt)options={...options,systemPrompt:options.systemPrompt+seriesRuntimeToolPrompt(role,options.cwd,options.toolAllowlist??[])};
+
  if (options.nativeActivity && options.turnID && (conversationID || taskID > 0)) {
   options = { ...options, writeWorkspaceFile: trackWorkspaceFileWrites(db, {
    scope: { kind: conversationID ? 'conversation' : 'task', id: conversationID ?? taskID, turnID: options.turnID },
