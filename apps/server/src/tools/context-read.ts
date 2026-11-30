@@ -12,7 +12,7 @@ import {domainTool} from './define.js';
 import {ToolResultError} from './errors.js';
 import {graphSources,resolveGraphNode,authorizedNodes} from '../db/graph_view.js';
 import {nodeDetailTool} from './graph.js';
-import {progressSummary,resultSummary,stopSummary} from '../agent/context-projection.js';
+import {progressSummary,resultSummary,stopSummary,retryAttemptSummary} from '../agent/context-projection.js';
 import {searchPlannerHistory,getPlannerHistory,getPlannerHistoryContent,getPlannerDispatchOutput,PLANNER_HISTORY_ROLES} from './planner-history.js';
 
 interface Search {source?:'graph'|'planner_session'|'operations'|'needs';q?:string;types?:string[];roles?:string[];include_content?:boolean;state?:string;asset_id?:number;intent_id?:number;task_id?:number;limit?:number;cursor?:string;}
@@ -61,6 +61,7 @@ export async function searchContext(c:ToolRunContext,args:Search) {
     after=parsed.after;upper=parsed.upper;order=parsed.order??'asc';
   }
   const result=await c.db.query(`SELECT n.id,n.kind,CASE WHEN n.kind='goal' THEN goal_display_state(n.id) ELSE n.state END state,left(COALESCE(n.payload->>'summary',n.payload->>'text',''),300) summary,n.content_version,n.owner,n.payload->>'observation_type' observation_type,n.payload->'writeback' writeback,
+      left(n.payload->'scope'->>'not_tested',180) not_tested,
       hit.field,hit.snippet,hit.match_offset
     FROM exploration_nodes n
     LEFT JOIN LATERAL (
@@ -80,10 +81,11 @@ export async function searchContext(c:ToolRunContext,args:Search) {
       AND ($7::bigint=0 OR EXISTS(SELECT 1 FROM exploration_anchors a WHERE a.node_id=n.id AND a.asset_id=$7))
       AND ($8::bigint=0 OR n.id=$8 OR EXISTS(SELECT 1 FROM exploration_edges e WHERE e.exploration_id=$1 AND e.src_id=$8 AND e.dst_id=n.id AND e.rel='yields'))
       AND exploration_node_readable($1,n.id) ORDER BY n.id ${order==='desc'?'DESC':'ASC'} LIMIT $9`,[source.expID,after,upper,types,args.q??'',args.state??'',args.asset_id??0,args.intent_id??0,limit+1]);
-  const items=boundedContextPage(result.rows.slice(0,limit).map(n=>({ref:`node:${n.id}`,node_id:Number(n.id),version:Number(n.content_version),kind:n.kind,state:n.state,summary:n.summary,owner:String(n.owner??'').slice(0,100),...(['fact','finding'].includes(String(n.kind))?{observation_type:n.observation_type??'unknown',writeback:n.writeback??{scope_status:'legacy_unspecified'}}:{}),
+  const items=boundedContextPage(result.rows.slice(0,limit).map(n=>({ref:`node:${n.id}`,node_id:Number(n.id),version:Number(n.content_version),kind:n.kind,state:n.state,summary:n.summary,owner:String(n.owner??'').slice(0,100),...(['fact','finding'].includes(String(n.kind))?{observation_type:n.observation_type??'unknown',writeback:n.writeback??{scope_status:'legacy_unspecified'},...(n.not_tested?{not_tested:n.not_tested}:{})}:{}),
     ...(n.field?{field:n.field,snippet:n.snippet,match_offset:Number(n.match_offset),read:{ref:`node:${n.id}`,view:'detail',field:n.field,version:Number(n.content_version),offset:Math.max(0,Number(n.match_offset)-60)}}:{})})));
   const more=result.rows.length>items.length;
   return {source_task_id:source.taskID,inherited:source.taskID!==c.taskID,read_only:true,items,
+    search_scope:{types,activity_included:false,...(!items.length?{note:'当前查询未命中图谱节点；未检索 Worker 活动或原生会话，不能据此断言从未执行。'}:{})},
     has_more:more,order:order==='desc'?'newest_first':'oldest_first',
     next_cursor:more&&items.length?Buffer.from(JSON.stringify({signature,upper,after:items.at(-1)!.node_id,...(order==='desc'?{order}: {})})).toString('base64url'):null,
     detail_tool:'context_get'};
@@ -161,6 +163,7 @@ async function searchActivitiesAndNodes(c:ToolRunContext,args:Search){
     [c.expID,cursor.nodes,cursor.activities,types,cursor.after,cursor.kind,args.q??'',args.state??'',args.intent_id??0,args.asset_id??0,limit+1,cursor.time??null])).rows;
   const page=boundedContextPage(rows.slice(0,limit)),last=page.at(-1);
   return {source_task_id:c.taskID,read_only:true,items:page.map(r=>({ref:`${r.category}:${r.id}`,kind:r.category==='activity'?'activity':r.kind,activity_kind:r.category==='activity'?r.kind:undefined,intent_id:r.category==='activity'?Number(r.node_id):undefined,state:r.state,version:Number(r.version),summary:Array.from(String(r.summary??'')).slice(0,300).join(''),is_error:r.is_error,worker:r.worker})),
+    search_scope:{types,activity_included:true,...(!page.length?{note:'当前查询未命中已索引的图谱或活动；原生会话可能包含尚未投影到活动中的原始记录。'}:{})},
     has_more:rows.length>page.length,order:cursor.order==='desc'?'newest_first':'oldest_first',
     next_cursor:rows.length>page.length&&last?Buffer.from(JSON.stringify({...cursor,after:Number(last.id),kind:last.category,...(cursor.order==='desc'?{time:String(last.created_at)}:{})})).toString('base64url'):null};
 }
@@ -310,6 +313,10 @@ export async function workerLaunchContext(c:ToolRunContext,intentID:number){
   const rows=await c.db.query(`SELECT src_id FROM exploration_edges WHERE exploration_id=$1 AND dst_id=$2 AND rel='derived_from' ORDER BY id LIMIT 21`,[c.expID,intentID]);
   const parents=await authorizedNodes(c.db,c.taskID,c.expID,await c.db.exploration(c.expID).nodesByIDs(rows.rows.slice(0,20).map(r=>Number(r.src_id))));
   const node=await c.db.exploration(c.expID).getNode(intentID);
+  const retryID=Number(node?.payload.retry_of);
+  const previous=Number.isSafeInteger(retryID)&&retryID>0&&retryID!==intentID
+    ?await c.db.exploration(c.expID).getNode(retryID):null;
+  const previousAttempt=retryAttemptSummary(intentID,previous);
   const inherited=[];
   const basis=(node?.payload.contract as {basis?:{node_id:number}[]}|undefined)?.basis??[];
   for(const ref of basis){
@@ -330,6 +337,7 @@ export async function workerLaunchContext(c:ToolRunContext,intentID:number){
   return {intent_id:intentID,private_observations:drafts.map(d=>({ref:`node:${d.node_id}`,kind:d.kind,summary:String((d.payload as Record<string,unknown>).summary??'').slice(0,300),staged:true,version:Number(d.draft_version)})),upstream:[...parents.map(n=>({ref:`node:${n.id}`,version:n.content_version,summary:String(n.payload.summary??'').slice(0,600)})),...inherited],more_parents:rows.rows.length>20,
     related_directions:peers.map(p=>({ref:`node:${p.id}`,state:p.state,owner:p.owner,summary:p.summary,objective:p.objective})),
     progress:progressSummary((await c.db.query('SELECT progress FROM worker_checkpoints WHERE intent_id=$1',[intentID])).rows[0]?.progress??node?.payload.progress),previous_result:resultSummary(node?.payload.previous_result),execution_stop:stopSummary(node?.payload.execution_stop),
+    ...(previousAttempt?{previous_attempt:previousAttempt}:{}),
     own_findings:await searchContext(c,{intent_id:intentID,types:['fact','finding'],limit:10}),
     graph_access:{search:'context_search',detail:'context_get',note:'只执行当前意图；执行中及时用 record_fact 保存已形成的结论并合并相关观察，已验证漏洞及时用 report_finding，最后简洁总结。意图外的新增线索保留依据与未验证部分交回 Planner，不接续执行。private_observations 和 progress 是旧版历史材料，须复核后重新写回，不自动发布。'}};
 }

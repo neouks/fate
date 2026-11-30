@@ -18,9 +18,19 @@ export function resultSummary(value:unknown){
 export function stopSummary(value:unknown){
   if(!value||typeof value!=='object')return undefined;
   const s=value as Record<string,unknown>;
+  const h=s.history as {activity_search?:{types?:unknown;intent_id?:unknown}}|undefined;
+  const intentID=h?.activity_search?.intent_id;
   // Full references remain on context_get; current authorization is checked there.
   return {reason:short(s.reason,64),summary:short(s.summary,240),recovery:short(s.recovery,240),
-    accepted_result:s.accepted_result===true,recorded_at:short(s.recorded_at,64)};
+    accepted_result:s.accepted_result===true,recorded_at:short(s.recorded_at,64),
+    ...(Number.isSafeInteger(intentID)&&Number(intentID)>0?{activity_search:{types:['activity'],intent_id:intentID}}:{})};
+}
+
+export function retryAttemptSummary(intentID:number,previous:{id:number;kind:string;payload:Record<string,unknown>}|null|undefined){
+  if(!previous||previous.kind!=='intent'||previous.id===intentID)return undefined;
+  return {ref:`node:${previous.id}`,execution_stop:stopSummary(previous.payload.execution_stop),
+    activity_search:{types:['activity'],intent_id:previous.id},
+    note:'重试前核对前次工具回执；图谱没有已发布事实不代表此前没有执行或取得结果。活动是待核对历史，不自动构成已验证事实。'};
 }
 
 /** Trusted SQL expressions only: trim before transfer, not after loading a whole
@@ -32,7 +42,8 @@ export const progressProjectionSQL=(p:string)=>`CASE WHEN jsonb_typeof(${p}->'pr
 export const stopProjectionSQL=(p:string)=>`CASE WHEN jsonb_typeof(${p}->'execution_stop')='object' THEN jsonb_build_object(
  'reason',left(${p}->'execution_stop'->>'reason',64),'summary',left(${p}->'execution_stop'->>'summary',240),
  'recovery',left(${p}->'execution_stop'->>'recovery',240),'accepted_result',${p}->'execution_stop'->'accepted_result',
- 'recorded_at',left(${p}->'execution_stop'->>'recorded_at',64)) END`;
+ 'recorded_at',left(${p}->'execution_stop'->>'recorded_at',64),
+ 'activity_search',${p}->'execution_stop'->'history'->'activity_search') END`;
 export const resultProjectionSQL=(p:string)=>`CASE WHEN jsonb_typeof(${p}->'execution_result')='object' THEN jsonb_build_object(
  'outcome',left(${p}->'execution_result'->>'outcome',40),'summary',left(${p}->'execution_result'->>'summary',240),
  'remaining',left(${p}->'execution_result'->>'remaining',160),

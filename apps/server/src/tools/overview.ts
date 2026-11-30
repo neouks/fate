@@ -108,6 +108,7 @@ async function buildGraphProjection(c:ToolRunContext,opts:OverviewOptions):Promi
   // original once rather than once per summary/confidence/writeback expression.
   const recentFacts = opts.currentOnly?{rows:[]}:await c.db.query(
     `SELECT n.id,n.content_version, left(p.summary,180) AS summary, left(p.confidence,40) AS confidence,
+            left(p.scope->>'not_tested',180) not_tested,
             p.from_intent AS from_intent,left(p.observation_type,40) observation_type,
             CASE WHEN jsonb_typeof(p.writeback)='object' THEN jsonb_build_object(
              'version',p.writeback->'version','asset_binding',left(p.writeback->>'asset_binding',40),
@@ -119,7 +120,7 @@ async function buildGraphProjection(c:ToolRunContext,opts:OverviewOptions):Promi
         WHERE e.dst_id=exploration_nodes.id AND e.rel='covers' AND d.kind='digest' AND d.state='active')
      ORDER BY id DESC LIMIT 20) n
      CROSS JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(n.payload)='object' THEN n.payload ELSE '{}'::jsonb END)
-       p(summary text,confidence text,from_intent text,observation_type text,writeback jsonb)
+       p(summary text,confidence text,from_intent text,observation_type text,writeback jsonb,scope jsonb)
      ORDER BY n.id DESC`,
     [c.expID],
   );
@@ -174,6 +175,7 @@ async function buildGraphProjection(c:ToolRunContext,opts:OverviewOptions):Promi
       summary: String(r["summary"]??""),
       confidence: r["confidence"] ?? "medium",
       observation_type:r.observation_type??'unknown',writeback:r.writeback??{scope_status:'legacy_unspecified'},
+      ...(r.not_tested?{not_tested:r.not_tested}:{}),
       from_intent: r["from_intent"] === null ? null : Number(r["from_intent"]),
     })),
     facts_total: factsCount,

@@ -6,7 +6,7 @@ import {TOKEN_LIMIT_REACHED, TOKEN_USAGE_UNCERTAIN, UNSETTLED_WORKER_USAGE} from
 export type WorkerStopReason = 'completed'|'partial'|'blocked'|'missing_result'|'invalid_result'
   |'token_limit'|'token_usage_unknown'|'turn_limit'|'duration_limit'|'task_timeout'|'planner_terminated'|'main_terminated'|'user_cancelled'
   |'task_paused'|'intent_paused'|'task_completed'|'task_ended'|'service_shutdown'|'executor_stopped'
-  |'lease_lost'|'executor_recovered'|'model_connection_error'|'model_error'|'aborted'|'operation_uncertain'|'basis_changed'|'basis_unavailable'|'tool_retries_exhausted';
+  |'lease_lost'|'executor_recovered'|'model_connection_error'|'model_error'|'compaction_error'|'aborted'|'operation_uncertain'|'basis_changed'|'basis_unavailable'|'tool_retries_exhausted';
 
 const labels:Record<WorkerStopReason,string> = {
   completed:'当前意图执行结束',partial:'已提交部分结果',blocked:'已提交阻塞结果',missing_result:'会话结束但未提交可验收结果',invalid_result:'结果验收失败',
@@ -15,7 +15,7 @@ const labels:Record<WorkerStopReason,string> = {
   planner_terminated:'Planner 终止当前意图',main_terminated:'Main 终止当前意图',user_cancelled:'用户取消当前意图',
   task_paused:'任务已暂停',intent_paused:'当前意图已暂停',task_completed:'任务目标已达成',task_ended:'任务已结束或删除',
   service_shutdown:'服务关闭',executor_stopped:'执行器已停止',lease_lost:'执行租约失效',executor_recovered:'原执行器不可用，由新租约恢复',
-  model_connection_error:'模型连接失败',model_error:'模型或会话执行失败',aborted:'会话被中断（未提供原因）',
+  model_connection_error:'模型连接失败',model_error:'模型或会话执行失败',compaction_error:'会话压缩失败',aborted:'会话被中断（未提供原因）',
   operation_uncertain:'存在未核对的工具执行结果，已停止自动重放',
   tool_retries_exhausted:'工具重复失败，已停止探测并保留已写回的观察',
   basis_changed:'当前意图依据已变化，已停止新探测并结束收尾，待 Planner 重新评估',
@@ -25,12 +25,13 @@ const labels:Record<WorkerStopReason,string> = {
 export function failureReason(message:string):WorkerStopReason {
   if (message.includes(TOKEN_LIMIT_REACHED)) return 'token_limit';
   if (message.includes(TOKEN_USAGE_UNCERTAIN)) return 'token_usage_unknown';
+  if (/会话压缩失败|摘要未完整生成|摘要重试耗尽/.test(message)) return 'compaction_error';
   return /connection error|fetch failed|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EADDRNOTAVAIL|EPIPE|UND_ERR_|socket|network error|timed?\s*out/i.test(message)?'model_connection_error':'model_error';
 }
 
 /** Lifecycle controls and accepted domain blockers are not execution errors. */
 export function workerStopIsError(reason:WorkerStopReason):boolean {
-  return ['missing_result','invalid_result','token_usage_unknown','model_connection_error','model_error','aborted','operation_uncertain','basis_unavailable','tool_retries_exhausted'].includes(reason);
+  return ['missing_result','invalid_result','token_usage_unknown','model_connection_error','model_error','compaction_error','aborted','operation_uncertain','basis_unavailable','tool_retries_exhausted'].includes(reason);
 }
 
 /** A pending human tool can observe durable control before the engine heartbeat.
@@ -90,9 +91,12 @@ export async function workerStopReceipt(db:Database,expID:number,node:Node,reaso
   const recovery=reason==='completed'?'':changedBasis
     ?`由 Planner 重新读取当前意图、依据 ${basis.map(b=>`node:${b.node_id}`).join(', ')||'引用'} 和已保存事实，核对最新版本及剩余条件后重新评估；Worker 不自行恢复探测。`
     :String(result?.remaining||('先读取当前意图、最新已保存观察及工具结果，核对未完成条件，不重复已完成操作。'+(progress?.next_step?' 较早检查点（可能已完成）：'+progress.next_step:progress?.blocker?' 阻塞：'+progress.blocker:''))).slice(0,2000);
+  const history=reason==='completed'?null:{intent_id:node.id,activity_search:{types:['activity'],intent_id:node.id},
+    note:'已保存事实为空仅表示未发布到图谱；前次工具调用和回执可能仍在活动记录及原生会话中。检索并核对后再判断。'};
+  const activityRecovery=history?`先用 context_search(types=["activity"],intent_id=${node.id}) 核对前次工具回执；无已发布事实不等于无执行记录。`:'';
   return {version:1,attempt_id:attemptID,reason,summary,
     recorded_at:new Date().toISOString(),progress_at:progress?.updated_at??null,
     fact_refs:refs.rows.map(r=>({node_id:Number(r.id),version:Number(r.content_version)})),
-    recovery:operations.length?'先用 context_get 读取未知操作 '+operations.map(o=>o.ref).join(', ')+'；核对实际结果后再恢复，不能盲目重做。':recovery,
-    operations,accepted_result:false};
+    recovery:(operations.length?'先用 context_get 读取未知操作 '+operations.map(o=>o.ref).join(', ')+'；核对实际结果后再恢复，不能盲目重做。':activityRecovery+recovery).trim().slice(0,2000),
+    history,operations,accepted_result:false};
 }
