@@ -1,8 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { AgentToolBindingsEditor } from "@/components/agent-tool-bindings";
-import { useSettingsPanelActive } from "@/components/system-settings/panel-scope";
+import { openSystemSettings } from "@/lib/system-settings";
 import { toast } from "sonner";
 import { EyeIcon, GitCompareIcon, InfoIcon, PencilIcon, RotateCcwIcon, SaveIcon, Trash2Icon, XIcon } from "lucide-react";
 
@@ -28,26 +27,21 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Markdown } from "@/components/markdown";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import type { Agent, AgentDetail, AgentTrigger, MCPServer, PromptVar, PromptVersion, Settings, SkillItem, Tool } from "@/lib/types";
+import type { Agent, AgentDetail, AgentTrigger, PromptVar, PromptVersion, SkillItem, Tool } from "@/lib/types";
 
 // AgentEditor is the tabbed editor for one agent, used inside the agents-page
-// drawer (and reused full-page for deep links). Tabs: 配置与提示词 / MCP / Skill /
-// Tools. Config + prompt save as before; visibility + tool bindings toggle live.
+// drawer (and reused full-page for deep links). Tool authorization has one settings entry.
 export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?: () => void }) {
-  const panelActive = useSettingsPanelActive();
   const [detail, setDetail] = React.useState<AgentDetail | null>(null);
   const [versions, setVersions] = React.useState<PromptVersion[]>([]);
   const [variables, setVariables] = React.useState<PromptVar[]>([]);
-  const [mcp, setMcp] = React.useState<MCPServer[]>([]);
   const [skills, setSkills] = React.useState<SkillItem[]>([]);
-  const [tools, setTools] = React.useState<Tool[]>([]);
   const [loaded, setLoaded] = React.useState(false);
   const [loadError, setLoadError] = React.useState("");
   const [viewVer, setViewVer] = React.useState<PromptVersion | null>(null);
   const [diffVer, setDiffVer] = React.useState<PromptVersion | null>(null);
 
   const [prompt, setPrompt] = React.useState("");
-  const [mcpVisible, setMcpVisible] = React.useState<number[]>([]);
   const [skillVisible, setSkillVisible] = React.useState<string[]>([]);
   const [preview, setPreview] = React.useState("");
   const [maxTurns, setMaxTurns] = React.useState("0");
@@ -55,8 +49,6 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   // "" = 跟随(未绑定)；否则为 profile id 字符串
   const [llmProfileId, setLlmProfileId] = React.useState("");
   const [llmProfiles, setLlmProfiles] = React.useState<NonNullable<AgentDetail["llm_profiles"]>>([]);
-  const [webSearch, setWebSearch] = React.useState(false);
-  const [interactiveShell, setInteractiveShell] = React.useState(false);
   const [wrapup, setWrapup] = React.useState("");
   const [wrapupDefault, setWrapupDefault] = React.useState("");
   const [wrapupTurns, setWrapupTurns] = React.useState("0");
@@ -67,23 +59,10 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   const [ttWrapupDefault, setTtWrapupDefault] = React.useState("");
   const [ttTurns, setTtTurns] = React.useState("0");
   const [ttTurnsDefault, setTtTurnsDefault] = React.useState(5);
-  const [settings, setSettings] = React.useState<Settings | null>(null);
 
   React.useEffect(() => {
-    api.mcpServers().then(setMcp).catch(() => {});
     api.skills().then(setSkills).catch(() => {});
-    api.tools().then(setTools).catch(() => {});
   }, []);
-  React.useEffect(() => {
-    if (!panelActive) return;
-    let current = true;
-    api.settings().then(value => { if (current) setSettings(value); }).catch(() => { if (current) setSettings(null); });
-    return () => { current = false; };
-  }, [panelActive]);
-  // global gates: traffic tools need 流量捕获, web search needs the master switch.
-  const captureOn = !!settings?.traffic_capture;
-  const webSearchGlobalOn = !!settings?.web_search_enabled;
-
   const reload = React.useCallback(() => {
     setLoaded(false);
     setLoadError("");
@@ -94,14 +73,11 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
         setPrompt(d.prompt ?? "");
         setVariables(d.variables ?? []);
         setVersions(d.versions ?? []);
-        setMcpVisible(d.visibility?.mcp ?? []);
         setSkillVisible(d.visibility?.skill ?? []);
         setMaxTurns(String(d.agent?.max_turns ?? 0));
         setRunSecs(String(d.agent?.run_seconds ?? 600));
         setLlmProfileId(d.agent?.llm_profile_id != null ? String(d.agent.llm_profile_id) : "");
         setLlmProfiles(d.llm_profiles ?? []);
-        setWebSearch(!!d.agent?.web_search);
-        setInteractiveShell(!!d.agent?.interactive_shell);
         setWrapup(d.wrapup_prompt ?? "");
         setWrapupDefault(d.wrapup_default ?? "");
         setWrapupTurns(String(d.wrapup_max_turns ?? 0));
@@ -194,8 +170,6 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
         patch.max_turns = Math.max(0, Math.floor(Number(maxTurns) || 0));
         patch.run_seconds = Math.max(0, Math.floor(Number(runSecs) || 0));
       }
-      if (showWebSearch) patch.web_search = webSearch;
-      if (showInteractiveShell) patch.interactive_shell = interactiveShell;
       await api.saveAgentConfig(agentKey, patch);
       toast.success("已保存运行配置（立即生效）");
       reload();
@@ -203,59 +177,16 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
       toast.error("保存失败：" + (e as Error).message);
     }
   }
-  // applyVis optimistically updates, persists, and toasts success/failure. On
-  // failure it reverts to the prior selection so the UI never lies about state.
-  async function applyVis(nextMcp: number[], nextSkill: string[], okMsg: string) {
-    const prevMcp = mcpVisible;
-    const prevSkill = skillVisible;
-    setMcpVisible(nextMcp);
-    setSkillVisible(nextSkill);
+  async function toggleSkill(name: string) {
+    const previous = skillVisible;
+    const next = previous.includes(name) ? previous.filter(item => item !== name) : [...previous, name];
+    setSkillVisible(next);
     try {
-      await api.setAgentVisibility(agentKey, nextMcp, nextSkill);
-      toast.success(okMsg);
-      onSaved?.(); // refresh the list so the card's MCP/Skill counts stay in sync
+      await api.setAgentSkills(agentKey, next);
+      onSaved?.();
     } catch (e) {
-      setMcpVisible(prevMcp);
-      setSkillVisible(prevSkill);
-      toast.error("保存失败：" + (e as Error).message);
-    }
-  }
-  function toggleMcp(id: number) {
-    const on = mcpVisible.includes(id);
-    const name = mcp.find((m) => m.id === id)?.name ?? String(id);
-    applyVis(
-      on ? mcpVisible.filter((x) => x !== id) : [...mcpVisible, id],
-      skillVisible,
-      `${on ? "已取消" : "已开启"} MCP「${name}」可见`,
-    );
-  }
-  function toggleSkill(name: string) {
-    const on = skillVisible.includes(name);
-    applyVis(
-      mcpVisible,
-      on ? skillVisible.filter((x) => x !== name) : [...skillVisible, name],
-      `${on ? "已取消" : "已开启"} Skill「${name}」可见`,
-    );
-  }
-  async function toggleTool(t: Tool) {
-    const on = t.agents.includes(agentKey);
-    const nextAgents = on ? t.agents.filter((k) => k !== agentKey) : [...t.agents, agentKey];
-    // optimistic update
-    setTools((ts) => ts.map((x) => (x.key === t.key ? { ...x, agents: nextAgents } : x)));
-    try {
-      await api.saveTool(t.key, {
-        description: t.description,
-        schema: t.schema,
-        agents: nextAgents,
-        enabled: t.enabled,
-      });
-      toast.success(`${on ? "已解绑" : "已绑定"}工具「${t.key}」`);
-      api.tools().then(setTools).catch(() => {});
-      onSaved?.(); // refresh the list so the card's 工具 count stays in sync
-    } catch (e) {
-      toast.error("保存工具绑定失败：" + (e as Error).message);
-      reload();
-      api.tools().then(setTools).catch(() => {});
+      setSkillVisible(previous);
+      toast.error("保存 Skill 绑定失败：" + (e as Error).message);
     }
   }
 
@@ -266,10 +197,6 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   // config is meaningless for the conversational main agent and the fixed-budget
   // goals decomposer; every other agent (workers, custom assistants) honors it.
   const showConfig = agentKey !== "mainagent" && agentKey !== "goals";
-  // Users configure search for every agent; the global switch still applies.
-  const showWebSearch = true;
-  // Interactive shell is configurable for every agent.
-  const showInteractiveShell = true;
   // 每个 agent(含 goals/mainagent)都跑在某个 LLM 上,故「默认模型」绑定对所有 agent 开放。
   const showLLM = true;
   // triggers (P3) only attach to custom agents.
@@ -280,16 +207,18 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
       <TabsList className="mx-4 mt-2 w-fit">
         <TabsTrigger value="prompt">配置与提示词</TabsTrigger>
         <TabsTrigger value="wrapup">收尾提示词</TabsTrigger>
-        <TabsTrigger value="mcp">MCP</TabsTrigger>
         <TabsTrigger value="skill">Skill</TabsTrigger>
-        <TabsTrigger value="tools">Tools</TabsTrigger>
         {isCustom && <TabsTrigger value="triggers">触发</TabsTrigger>}
       </TabsList>
 
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4">
+        <p className="text-sm text-muted-foreground">内置、自定义和 MCP 工具统一在「工具授权」中管理。</p>
+        <Button variant="outline" size="sm" onClick={() => openSystemSettings("tool-access", agentKey)}>管理工具授权</Button>
+      </div>
       {/* 配置 + 提示词 */}
       <TabsContent value="prompt" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
         <div className="grid gap-4">
-          {(showLLM || showConfig || showWebSearch || showInteractiveShell) && (
+          {(showLLM || showConfig) && (
             <div className="grid gap-3 rounded-md border p-3">
               {showLLM && (
                 <div className="grid gap-1.5">
@@ -333,39 +262,6 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                   <SaveIcon /> 保存配置
                 </Button>
               </div>
-              {showWebSearch && (
-                <div className="flex items-center gap-3 border-t pt-3">
-                  <Switch
-                    id="web-search"
-                    checked={webSearch}
-                    disabled={!webSearchGlobalOn}
-                    onCheckedChange={setWebSearch}
-                  />
-                  <div className="grid gap-0.5">
-                    <Label htmlFor="web-search" className="text-sm">网络搜索</Label>
-                    <span className="text-muted-foreground text-xs">
-                      {webSearchGlobalOn
-                        ? "为该 Agent 开启后（点上方保存生效），可用 web_search 联网检索"
-                        : "需先在「系统配置」开启网络搜索并配置后端，才能在此启用"}
-                    </span>
-                  </div>
-                </div>
-              )}
-              {showInteractiveShell && (
-                <div className="flex items-center gap-3 border-t pt-3">
-                  <Switch
-                    id="interactive-shell"
-                    checked={interactiveShell}
-                    onCheckedChange={setInteractiveShell}
-                  />
-                  <div className="grid gap-0.5">
-                    <Label htmlFor="interactive-shell" className="text-sm">交互式 Shell</Label>
-                    <span className="text-muted-foreground text-xs">
-                      为该 Agent 开启后（点上方保存生效），可用持久 PTY 会话工具（shell_open/send/read/close/list）驱动 msfconsole/ssh/REPL 等交互程序
-                    </span>
-                  </div>
-                </div>
-              )}
             </div>
           )}
 
@@ -598,21 +494,6 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
         </div>
       </TabsContent>
 
-      {/* MCP 可见性 */}
-      <TabsContent value="mcp" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-        <p className="text-muted-foreground mb-3 text-xs">{detail?.agent.mcp_supported === false ? "此角色不支持 MCP 授权。" : "勾选此 Agent 可见的 MCP 服务器。新增授权在新会话生效；撤销会阻止后续调用。"}</p>
-        <div className="grid gap-2">
-          {mcp.map((m) => (
-            <label key={m.id} className="flex items-center gap-2 rounded-md border p-2 text-sm">
-              <Checkbox disabled={detail?.agent.mcp_supported === false} checked={mcpVisible.includes(m.id)} onCheckedChange={() => toggleMcp(m.id)} />
-              {m.name}
-              <span className="text-muted-foreground ml-auto text-xs">{m.transport}</span>
-            </label>
-          ))}
-          {mcp.length === 0 && <span className="text-muted-foreground text-xs">（暂无 MCP）</span>}
-        </div>
-      </TabsContent>
-
       {/* Skill 可见性 */}
       <TabsContent value="skill" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
         <p className="text-muted-foreground mb-3 text-xs">勾选此 Agent 可见的 Skill。新增授权在新会话生效；撤销会阻止后续读取。</p>
@@ -626,11 +507,6 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
           ))}
           {skills.length === 0 && <span className="text-muted-foreground text-xs">（暂无 Skill）</span>}
         </div>
-      </TabsContent>
-
-      {/* Tools 绑定 */}
-      <TabsContent value="tools" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-        <AgentToolBindingsEditor key={agentKey} agentKey={agentKey} tools={tools} captureOn={captureOn} onToggle={toggleTool} />
       </TabsContent>
 
       {/* 触发(P3, 仅自定义 agent) */}

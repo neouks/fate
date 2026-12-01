@@ -110,13 +110,14 @@ export function registerAgentConfigRoutes(app: FastifyInstance): void {
     return agent;
   }
 
-  // ─── 运行配置列（max_turns/run_seconds/llm_profile_id/web_search/enabled 等）───
+  // ─── 运行配置列（max_turns/run_seconds/llm_profile_id/enabled 等）───
 
   app.put("/api/agents/:key/config", async (req, reply) => {
     const key = (req.params as { key: string }).key;
     const agent = await agentOr404(reply, key);
     if (!agent) return reply;
     const b = (req.body ?? {}) as Record<string, unknown>;
+    if ("web_search" in b || "interactive_shell" in b) return reply.code(400).send({ error: "请在工具授权中管理工具能力" });
     const sets: string[] = [];
     const params: unknown[] = [];
 
@@ -142,11 +143,9 @@ export function registerAgentConfigRoutes(app: FastifyInstance): void {
         sets.push(`${col}=$${params.length}`);
       }
     }
-    for (const col of ["web_search", "interactive_shell", "enabled"] as const) {
-      if (typeof b[col] === "boolean") {
-        params.push(b[col]);
-        sets.push(`${col}=$${params.length}`);
-      }
+    if (typeof b.enabled === "boolean") {
+      params.push(b.enabled);
+      sets.push(`enabled=$${params.length}`);
     }
     if (b["trigger_run_mode"] !== undefined) {
       const v = String(b["trigger_run_mode"]);

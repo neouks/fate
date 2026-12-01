@@ -1,6 +1,7 @@
 export const SYSTEM_SETTING_KEYS = [
   "llm",
   "agents",
+  "tool-access",
   "mcp",
   "skills",
   "tools",
@@ -20,7 +21,7 @@ export function systemSettingsURL(current: string, section: SystemSettingKey | n
   if (section) {
     url.searchParams.set("settings", "true");
     url.searchParams.set("settingsTab", section);
-    if (section === "agents" && agentKey) url.searchParams.set("settingsAgent", agentKey);
+    if ((section === "agents" || section === "tool-access") && agentKey) url.searchParams.set("settingsAgent", agentKey);
   }
   return url.pathname + url.search + url.hash;
 }
@@ -36,6 +37,6 @@ export function closeSystemSettings() {
   window.history.replaceState(null, "", systemSettingsURL(window.location.href, null));
 }
 export function legacySettingsSection(path: string): SystemSettingKey | null {
-  const match = path.replace(/\/+$/, "").match(/^\/system\/(llm|agents|mcp|skills|tools|logs|settings)(?:\/detail)?$/);
+  const match = path.replace(/\/+$/, "").match(/^\/system\/(llm|agents|tool-access|mcp|skills|tools|logs|settings)(?:\/detail)?$/);
   return match ? (match[1] as SystemSettingKey) : null;
 }

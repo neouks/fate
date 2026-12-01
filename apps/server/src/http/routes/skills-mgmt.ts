@@ -3,7 +3,7 @@ import {resourceUsageDetail} from '../../db/resource-usage.js';
 // 批次 C2：skills 管理面（文件树读写/上传解包/目录/用量/缺口）+ 可见性（MCP 资源 + Skill）。
 // 对齐前端 web/src/lib/api.ts 的 skills 方法族：skillFiles/readSkillFile/writeSkillFile/
 // deleteSkillPath/createSkillDir/uploadSkill/skillUsage/missingSkills/deleteSkill/updateSkillMeta/
-// createSkill，以及 getAgentVisibility/setAgentVisibility/resourceVisibility/toggleVisibility/
+// createSkill，以及 getAgentVisibility/setAgentSkills/resourceVisibility/
 // skillVisibility/toggleSkillVisibility。
 // GET /api/skills 与 POST /api/skills/file 已由 routes/config.ts 提供，此处不重复注册。
 // 可见性落库表：agent_visibility（mcp 资源，schema §G）与 agent_skill_visibility（skill 按名）。
@@ -367,7 +367,7 @@ export function registerSkillMgmtRoutes(app: FastifyInstance): void {
     if (!agent) return reply.code(404).send({ error: `agent ${key} 不存在` });
     const [mcp, skill] = await Promise.all([
       db().query<{ resource_id: number }>(
-        `SELECT resource_id FROM agent_visibility WHERE agent_id=$1 AND resource_kind='mcp' AND mcp_tool_name='' AND enabled`,
+        `SELECT DISTINCT v.resource_id FROM agent_visibility v WHERE v.agent_id=$1 AND v.resource_kind='mcp' AND v.enabled AND NOT EXISTS (SELECT 1 FROM agent_visibility blocked WHERE blocked.agent_id=v.agent_id AND blocked.resource_kind='mcp' AND blocked.resource_id=v.resource_id AND blocked.mcp_tool_name='' AND NOT blocked.enabled)`,
         [agent.id],
       ),
       db().query<{ skill_name: string }>(
@@ -386,8 +386,8 @@ export function registerSkillMgmtRoutes(app: FastifyInstance): void {
     const b = (req.body ?? {}) as Record<string, unknown>;
     const agent = await db().platform().getAgentByKey(key);
     if (!agent) return reply.code(404).send({ error: `agent ${key} 不存在` });
-    const mcp = Array.isArray(b["mcp"]) ? [...new Set(b["mcp"].map((v) => Number(v)).filter((n) => Number.isInteger(n) && n > 0))] : [];
-    if(mcp.length&&!roleSupportsMcp(key))return reply.code(400).send({error:`角色 ${key} 不支持 MCP；可清空旧绑定，不能新增授权`});
+    if('mcp' in b)return reply.code(400).send({error:'请在工具授权中管理 MCP 绑定'});
+    if(!Array.isArray(b.skill)||b.skill.some(name=>typeof name!=='string'||!name.trim()))return reply.code(400).send({error:'skill 必须为非空名称组成的数组'});
     const skill = Array.isArray(b["skill"])
       ? [...new Set(b["skill"].map((v) => String(v)).filter((s) => s !== ""))]
       : [];
@@ -396,15 +396,7 @@ export function registerSkillMgmtRoutes(app: FastifyInstance): void {
       await client.query("BEGIN");
       const owner=await client.query("SELECT id FROM agents WHERE id=$1 FOR UPDATE",[agent.id]);
       if(!owner.rowCount)throw Object.assign(new Error("Agent 不存在或已删除"),{statusCode:404});
-      await client.query(`DELETE FROM agent_visibility WHERE agent_id=$1 AND resource_kind='mcp' AND (mcp_tool_name='' OR NOT(resource_id=ANY($2::bigint[])))`, [agent.id,mcp]);
       await client.query(`DELETE FROM agent_skill_visibility WHERE agent_id=$1`, [agent.id]);
-      for (const id of mcp) {
-        await client.query(
-          `INSERT INTO agent_visibility(agent_id, resource_kind, resource_id, mcp_tool_name, enabled)
-           VALUES ($1,'mcp',$2,'',true) ON CONFLICT (agent_id, resource_kind, resource_id, mcp_tool_name) DO UPDATE SET enabled=true`,
-          [agent.id, id],
-        );
-      }
       for (const name of skill) {
         await client.query(
           `INSERT INTO agent_skill_visibility(agent_id, skill_name, enabled) VALUES ($1,$2,true)
@@ -422,39 +414,17 @@ export function registerSkillMgmtRoutes(app: FastifyInstance): void {
     return { ok: true };
   });
 
-  // ─── 可见性：资源视角（MCP 按 id / Skill 按名 + toggle）────────────────────
+  // ─── 可见性：资源视角（MCP 只读 / Skill 按名 + toggle）────────────────────
 
   app.get("/api/visibility/:kind/:id", async (req, reply) => {
     const p = req.params as { kind: string; id: string };
     if (p["kind"] !== "mcp") return reply.code(400).send({ error: "kind 仅支持 mcp" });
     const res = await db().query<{ key: string }>(
-      `SELECT a.key FROM agent_visibility v JOIN agents a ON a.id=v.agent_id
-       WHERE v.resource_kind='mcp' AND v.resource_id=$1 AND v.mcp_tool_name='' AND v.enabled ORDER BY a.key`,
+      `SELECT DISTINCT a.key FROM agent_visibility v JOIN agents a ON a.id=v.agent_id
+       WHERE v.resource_kind='mcp' AND v.resource_id=$1 AND v.enabled AND NOT EXISTS (SELECT 1 FROM agent_visibility blocked WHERE blocked.agent_id=v.agent_id AND blocked.resource_kind='mcp' AND blocked.resource_id=v.resource_id AND blocked.mcp_tool_name='' AND NOT blocked.enabled) ORDER BY a.key`,
       [Number(p["id"])],
     );
     return { agents: res.rows.map((r) => r.key).filter(roleSupportsMcp) };
-  });
-
-  app.post("/api/visibility/toggle", async (req, reply) => {
-    const b = (req.body ?? {}) as Record<string, unknown>;
-    const agentID = String(b["agent_id"] ?? "");
-    const kind = String(b["kind"] ?? "");
-    const resourceID = Number(b["resource_id"]);
-    const visible = b["visible"] === true;
-    if (kind !== "mcp" || !Number.isInteger(resourceID) || resourceID <= 0) {
-      return reply.code(400).send({ error: "kind 仅支持 mcp 且 resource_id 必须为正整数" });
-    }
-    const agent = await db().platform().getAgentByKey(agentID);
-    if (!agent) return reply.code(404).send({ error: `agent ${agentID} 不存在` });
-    if(visible&&!roleSupportsMcp(agent.key))return reply.code(400).send({error:`角色 ${agent.key} 不支持 MCP；可取消旧绑定，不能新增授权`});
-    await db().query(
-      `INSERT INTO agent_visibility(agent_id, resource_kind, resource_id, mcp_tool_name, enabled)
-       VALUES ($1,'mcp',$2,'',$3)
-       ON CONFLICT (agent_id, resource_kind, resource_id, mcp_tool_name) DO UPDATE SET enabled=EXCLUDED.enabled`,
-      [agent.id, resourceID, visible],
-    );
-    if(!visible)await db().query("UPDATE agent_visibility SET enabled=false WHERE agent_id=$1 AND resource_kind='mcp' AND resource_id=$2 AND mcp_tool_name<>''",[agent.id,resourceID]);
-    return { ok: true };
   });
 
   app.get("/api/visibility/skill/:name", async (req) => {

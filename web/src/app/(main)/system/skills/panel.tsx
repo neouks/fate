@@ -928,7 +928,7 @@ export default function SkillsPage() {
                   <div className="space-y-2">
                     <Label className="text-xs text-muted-foreground">
                       关联 MCP
-                      <span className="ml-1 font-normal">（依赖说明，需另行向 Agent 绑定对应 MCP）</span>
+                      <span className="ml-1 font-normal">（依赖说明，需在「工具授权」中授权对应 MCP）</span>
                     </Label>
                     {mcpOptions.length === 0 ? (
                       <p className="text-xs text-muted-foreground">暂无 MCP，可在「MCP」页添加。</p>
@@ -1084,7 +1084,7 @@ export default function SkillsPage() {
 
             {/* 关联 MCP */}
             <TabsContent value="mcp" className="overflow-y-auto px-4 pb-4 pt-4 data-[state=inactive]:hidden">
-              <p className="mb-3 text-xs text-muted-foreground">这里记录 MCP 依赖；使用工具仍需向该 Agent 单独绑定对应 MCP。</p>
+              <p className="mb-3 text-xs text-muted-foreground">这里记录 MCP 依赖；使用权限请在「工具授权」中统一设置。</p>
               {mcpOptions.length === 0 ? (
                 <p className="text-xs text-muted-foreground">暂无 MCP，可在「MCP」页添加。</p>
               ) : (

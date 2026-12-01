@@ -1,7 +1,7 @@
 // Mock 路由：把 (method, path) 映射到 lib/mock/data 的静态数据。
 // 未命中的一律返回安全默认（[] / {} / {ok:true}），保证任何页面都不崩。
 // 只在 NEXT_PUBLIC_MOCK=1 时经由 api.ts 的 http() 短路进入这里。
-import type { NotificationQuery, WebSearchSettings } from "../types";
+import type { AgentToolAccess, NotificationQuery, WebSearchSettings } from "../types";
 
 // 已删除模块的就地桩（路由保留、返回空），避免大面积改动调用点。
 class StubLedger {
@@ -125,6 +125,27 @@ const mockActivity = structuredClone(D.activity);
 const mockTools: Tool[] = structuredClone(D.tools);
 const mockMcpServers: MCPServer[] = structuredClone(D.mcpServers);
 const mockMcpToolsById: Record<number, import("../types").MCPTool[]> = structuredClone(D.mcpToolsById);
+const mockToolAccessMcp = new Map<string, Map<number, { mode: "none" | "all" | "selected"; tools: Record<string, boolean> }>>();
+function mockAccess(key: string): AgentToolAccess {
+  const agent = D.agents.find(a => a.key === key);
+  if (!agent) throw new Error("Agent 不存在");
+  let bindings = mockToolAccessMcp.get(key);
+  if (!bindings) {
+    bindings = new Map((D.agentDetail(key).visibility?.mcp ?? []).map(id => [id, {mode:"all" as const,tools:{}}]));
+    mockToolAccessMcp.set(key, bindings);
+  }
+  return {agent:{key,name:agent.name,enabled:agent.enabled},capabilities:{web_search:agent.web_search??false,interactive_shell:agent.interactive_shell??false,web_search_enabled:true},tools:mockTools.map(t => {
+    const bound=t.agents.includes(key),available=bound&&t.enabled&&agent.enabled;
+    return {key:t.key,description:t.description,kind:t.kind??"builtin",source:t.source??"platform",registration_id:`mock:${t.key}`,
+      bound,enabled:t.enabled,available,reason:!bound?"未绑定此角色":!t.enabled?"工具已禁用":!agent.enabled?"角色已禁用":undefined};
+  }),mcp:mockMcpServers.map(s => {
+    const binding=bindings.get(s.id)??{mode:"none" as const,tools:{}};
+    return {id:s.id,name:s.name,enabled:s.enabled,supported:true,mode:binding.mode,tools:(mockMcpToolsById[s.id]??[]).map(t=>{
+      const bound=binding.mode!=="none"&&(binding.tools[t.name]??binding.mode==="all");
+      return {name:t.name,description:t.description,bound,available:bound&&s.enabled&&agent.enabled,cached:true};
+    })};
+  })};
+}
 let nextMockMcpID = Math.max(0, ...mockMcpServers.map((server) => server.id)) + 1;
 type MockTaskArchiveSnapshot = {
   task: Task;
@@ -2885,6 +2906,47 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     return { deleted: Number(seg[2]) };
 
   // ── agents ──
+  if (seg[0] === "agents" && seg[2] === "tool-access") {
+    const key=seg[1], current=mockAccess(key);
+    if (m === "GET") return current;
+    if (m === "PATCH") {
+      if (!Array.isArray(b.changes) || !b.changes.length || b.changes.length > 1000) throw new Error("changes 必须包含 1–1000 项授权变更");
+      const beforeTools=structuredClone(mockTools), beforeMcp=structuredClone(mockToolAccessMcp), agent=D.agents.find(a=>a.key===key)!, beforeAgent={...agent};
+      try {
+        for (const raw of b.changes) {
+          if (!raw || typeof raw!=="object" || Array.isArray(raw)) throw new Error("无效授权变更");
+          const b=raw as Record<string,unknown>;
+          if (b.kind!=="mcp" && typeof b.enabled!=="boolean") throw new Error("enabled 必须为布尔值");
+          if (b.kind === "capability") {
+            const agent=D.agents.find(a=>a.key===key)!;
+            if (b.key!=="web_search"&&b.key!=="interactive_shell") throw new Error("无效工具能力开关");
+            agent[b.key]=b.enabled===true;
+          } else if (b.kind === "tool") {
+            const tool=mockTools.find(t=>t.key===b.key);
+            if (!tool || b.registration_id!==`mock:${tool.key}`) throw new Error("工具已变更，请刷新后重试");
+            tool.agents=b.enabled?[...new Set([...tool.agents,key])]:tool.agents.filter(a=>a!==key);
+          } else {
+            const server=mockAccess(key).mcp.find(s=>s.id===b.server_id);
+            if (!server) throw new Error("MCP 服务不存在");
+            const bindings=mockToolAccessMcp.get(key)!;
+            if (b.kind === "mcp") {
+              if (!["none","all","selected"].includes(String(b.mode))) throw new Error("无效授权范围");
+              bindings.set(server.id,{mode:b.mode as "none"|"all"|"selected",tools:b.mode==="selected"?Object.fromEntries(server.tools.map(t=>[t.name,t.bound])):{}});
+            } else if (b.kind === "mcp_tool") {
+              const binding=bindings.get(server.id)??{mode:"selected" as const,tools:{}};
+              if (b.enabled && binding.mode==="none") binding.mode="selected";
+              binding.tools[String(b.tool)]=b.enabled===true;bindings.set(server.id,binding);
+            } else throw new Error("无效授权类型");
+          }
+        }
+      } catch (error) {
+        mockTools.splice(0,mockTools.length,...beforeTools);mockToolAccessMcp.clear();beforeMcp.forEach((v,k)=>mockToolAccessMcp.set(k,v));Object.assign(agent,beforeAgent);
+        throw error;
+      }
+      return {ok:true};
+    }
+  }
+
   if (path === "/agents" && m === "GET") return { agents: D.agents };
   if (path === "/agents" && m === "POST")
     return {
@@ -2994,6 +3056,13 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
 
   // ── tools ──
   if (path === "/tools" && m === "GET") return { tools: mockTools };
+  if (seg[0] === "tools" && ["PUT","POST"].includes(m) && "agents" in b) throw new Error("请在工具授权中管理 Agent 绑定");
+  if (seg[0] === "tools" && seg.length === 2 && m === "PUT") {
+    const tool=mockTools.find(t=>t.key===seg[1]);if(!tool)throw new Error("工具不存在");
+    if(typeof b.description==="string")tool.description=b.description;
+    if(typeof b.enabled==="boolean")tool.enabled=b.enabled;
+    return {ok:true};
+  }
   if (path === "/tools/custom" && m === "POST") {
     const key = String(b.key ?? "custom_tool");
     const kind = String(b.kind ?? "command");
@@ -3003,7 +3072,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       system: false,
       description: String(b.description ?? ""),
       schema: b.schema && typeof b.schema === "object" ? (b.schema as Tool["schema"]) : {},
-      agents: Array.isArray(b.agents) ? b.agents.map(String) : [],
+      agents: [],
       enabled: typeof b.enabled === "boolean" ? b.enabled : true,
       kind,
       exec: b.exec && typeof b.exec === "object" ? (b.exec as Tool["exec"]) : {},
@@ -3021,7 +3090,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       ...current,
       description: String(b.description ?? current.description),
       schema: b.schema && typeof b.schema === "object" ? (b.schema as Tool["schema"]) : current.schema,
-      agents: Array.isArray(b.agents) ? b.agents.map(String) : current.agents,
+      agents: current.agents,
       enabled: typeof b.enabled === "boolean" ? b.enabled : current.enabled,
       kind,
       exec: b.exec && typeof b.exec === "object" ? (b.exec as Tool["exec"]) : {},
@@ -3127,6 +3196,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     return { content: "# SKILL.md\n\n（demo）这是该 skill 的说明文件示例。", file: seg.slice(3).join("/") };
 
   // ── visibility ──
+  if (seg[0] === "visibility" && seg[1] === "mcp" && m === "GET") return { agents: D.agents.filter(a=>mockAccess(a.key).mcp.some(s=>s.id===Number(seg[2])&&s.mode!=="none")).map(a=>a.key) };
   if (seg[0] === "visibility" && m === "GET") return { agents: [] };
 
   // ── 写操作兜底：成功但不落库 ──

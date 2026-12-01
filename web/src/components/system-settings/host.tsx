@@ -2,7 +2,7 @@
 import { Suspense, useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import { useSearchParams } from "next/navigation";
-import { Brain, Bot, Plug, Sparkles, Wrench, ScrollText, Settings2, Palette } from "lucide-react";
+import { Brain, Bot, Plug, Sparkles, Wrench, ScrollText, Settings2, Palette, ShieldCheck } from "lucide-react";
 import { SettingsDialog, SettingsPanel } from "@/components/settings-dialog";
 import { Button } from "@/components/ui/button";
 import { SettingsPanelActive } from "./panel-scope";
@@ -15,6 +15,7 @@ const loading = () => (
 const panels = {
   llm: dynamic(() => import("@/app/(main)/system/llm/panel"), { loading }),
   agents: dynamic(() => import("@/app/(main)/system/agents/panel"), { loading }),
+  "tool-access": dynamic(() => import("@/app/(main)/system/tool-access/panel"), { loading }),
   mcp: dynamic(() => import("@/app/(main)/system/mcp/panel"), { loading }),
   skills: dynamic(() => import("@/app/(main)/system/skills/panel"), { loading }),
   tools: dynamic(() => import("@/app/(main)/system/tools/panel"), { loading }),
@@ -28,9 +29,10 @@ const panels = {
 const sections = [
   { key: "llm", label: "模型配置", icon: Brain },
   { key: "agents", label: "Agent", icon: Bot },
+  { key: "tool-access", label: "工具授权", icon: ShieldCheck },
   { key: "mcp", label: "MCP", icon: Plug },
   { key: "skills", label: "Skill", icon: Sparkles },
-  { key: "tools", label: "工具", icon: Wrench },
+  { key: "tools", label: "工具目录", icon: Wrench },
   { key: "logs", label: "系统日志", icon: ScrollText },
   { key: "settings", label: "系统配置", icon: Settings2 },
   { key: "appearance", label: "外观与布局", icon: Palette },
@@ -60,7 +62,7 @@ function SettingsHost() {
       onSectionChange={(value) => openSystemSettings(settingsSection(value))}
       footer={
         <>
-          <p className="mr-auto text-xs text-muted-foreground">请使用各项保存按钮提交修改，开关按说明即时生效。</p>
+          <p className="mr-auto text-xs text-muted-foreground">{section === "tool-access" ? "勾选自动保存，分组操作一次提交。" : "请使用各项保存按钮提交修改，开关按说明即时生效。"}</p>
           <Button variant="outline" onClick={closeSystemSettings}>
             关闭
           </Button>
@@ -72,7 +74,7 @@ function SettingsHost() {
         return (
           <SettingsPanel key={key} value={key} className="system-settings-panel">
             <SettingsPanelActive value={open && section === key}>
-              {key === "agents" ? <panels.agents initialAgentKey={agentKey} /> : <Panel />}
+              {key === "agents" ? <panels.agents initialAgentKey={agentKey} /> : key === "tool-access" ? <Panel initialAgentKey={agentKey} /> : <Panel />}
             </SettingsPanelActive>
           </SettingsPanel>
         );

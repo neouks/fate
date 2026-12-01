@@ -158,7 +158,7 @@ export function WebSearchCard() {
         <div className="flex flex-wrap gap-x-5 gap-y-3">{agents.map(([role, name]) => <FieldLabel key={role} htmlFor={`web-agent-${role}`}>
           <Checkbox id={`web-agent-${role}`} disabled={disabled} checked={roles.includes(role)} onCheckedChange={on => setRoles(current => on === true ? [...new Set([...current, role])] : current.filter(value => value !== role))} />{name}
         </FieldLabel>)}</div>
-        <FieldDescription>同时遵守工具页已有的启用状态和 Agent 绑定。工具为 web_search、fetch_content、get_search_content。</FieldDescription>
+        <FieldDescription>同时遵守工具目录的启用状态和「工具授权」中的 Agent 配置。工具为 web_search、fetch_content、get_search_content。</FieldDescription>
         {settings && <FieldDescription role="status">{!settings.web_search_enabled ? "总开关已关闭" : !settings.ready ? "默认来源所需凭证或地址未配置" : settings.effective_agent_roles.length ? `已生效：${agents.filter(([role]) => settings.effective_agent_roles.includes(role)).map(([,name]) => name).join("、")}` : "没有可调用的 Agent，请检查角色和工具绑定"}</FieldDescription>}
       </FieldSet>
       <Field>

@@ -17,7 +17,6 @@ interface CustomToolInput {
   key: string;
   description: string;
   schema: Record<string, unknown>;
-  agents: string[];
   enabled: boolean;
   kind: string;
   exec: Record<string, unknown>;
@@ -25,6 +24,7 @@ interface CustomToolInput {
 
 /** 从请求体解析自定义工具字段（宽松：缺省按零值）。 */
 function parseToolBody(b: Record<string, unknown>, forCreate: boolean): CustomToolInput | { error: string } {
+  if('agents' in b)return {error:'请在工具授权中管理 Agent 绑定'};
   const key = typeof b["key"] === "string" ? b["key"].trim() : "";
   if (forCreate) {
     if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(key)) return { error: "key 仅限字母数字/_/.-/且不以符号开头" };
@@ -37,7 +37,6 @@ function parseToolBody(b: Record<string, unknown>, forCreate: boolean): CustomTo
     schema: (typeof b["schema"] === "object" && b["schema"] !== null && !Array.isArray(b["schema"])
       ? (b["schema"] as Record<string, unknown>)
       : {}),
-    agents: Array.isArray(b["agents"]) ? b["agents"].map(String).filter((s) => s !== "") : [],
     enabled: b["enabled"] !== false,
     kind,
     exec: (typeof b["exec"] === "object" && b["exec"] !== null && !Array.isArray(b["exec"])
@@ -74,7 +73,7 @@ export function registerCustomToolRoutes(app: FastifyInstance): void {
         parsed.key,
         parsed.description,
         JSON.stringify(parsed.schema ?? {}),
-        JSON.stringify(parsed.agents ?? []),
+        JSON.stringify([]),
         parsed.enabled,
         parsed.kind,
         JSON.stringify(parsed.exec ?? {}),
@@ -93,12 +92,11 @@ export function registerCustomToolRoutes(app: FastifyInstance): void {
     const parsed = parseToolBody({ ...b, key }, false);
     if ("error" in parsed) return reply.code(400).send({ error: parsed.error });
     const updated = await db().query(
-      `UPDATE tools SET description=$2, schema=$3::jsonb, agents=$4::jsonb, enabled=$5, kind=$6, exec=$7::jsonb WHERE key=$1 AND registration_id=$8 RETURNING key`,
+      `UPDATE tools SET description=$2, schema=$3::jsonb, enabled=$4, kind=$5, exec=$6::jsonb WHERE key=$1 AND registration_id=$7 RETURNING key`,
       [
         key,
         parsed.description,
         JSON.stringify(parsed.schema ?? {}),
-        JSON.stringify(parsed.agents ?? []),
         parsed.enabled,
         parsed.kind,
         JSON.stringify(parsed.exec ?? {}),

@@ -19,7 +19,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { api } from "@/lib/api";
-import type { Agent, CustomToolKind, Tool, RoleToolPreview } from "@/lib/types";
+import { openSystemSettings } from "@/lib/system-settings";
+import type { CustomToolKind, Tool, RoleToolPreview } from "@/lib/types";
 
 // Show both platform and pi tools; MCP resources remain in MCP settings.
 // Older catalogs may omit source.
@@ -36,14 +37,12 @@ const TRAFFIC_TOOL_KEYS = new Set(["traffic_search", "traffic_get"]);
 // ToolEditor is the full edit form for one tool, rendered inside the drawer.
 function ToolEditor({
   tool,
-  agents,
   roles,
   captureOn,
   onSaved,
   onClose,
 }: {
   tool: Tool;
-  agents: Agent[];
   roles: RoleToolPreview[];
   captureOn: boolean;
   onSaved: () => void;
@@ -57,18 +56,15 @@ function ToolEditor({
   const [previewRole, setPreviewRole] = React.useState(previews[0]?.role ?? "");
   const preview = previews.find((r) => r.role === previewRole) ?? previews[0];
   const schema = preview?.schemas?.[tool.key] ?? (Object.keys(tool.schema ?? {}).length ? tool.schema : null);
-  const [bound, setBound] = React.useState<string[]>(tool.agents);
   const [enabled, setEnabled] = React.useState(tool.enabled);
   const [saving, setSaving] = React.useState(false);
 
-  const toggleAgent = (k: string) => setBound((b) => (b.includes(k) ? b.filter((x) => x !== k) : [...b, k]));
 
   async function save() {
     setSaving(true);
     try {
       await api.saveTool(tool.key, {
         ...(description !== initialDescription ? { description } : {}),
-        agents: bound,
         enabled,
       });
       toast.success(`已保存工具「${tool.key}」`);
@@ -99,29 +95,11 @@ function ToolEditor({
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4">
         {trafficGated && (
           <div className="border-amber-500/40 bg-amber-500/10 text-muted-foreground rounded-md border px-3 py-2 text-xs">
-            该工具依赖<b>流量捕获</b>。请先在「系统配置」开启流量捕获，才能绑定给 Agent 并启用。
+            该工具依赖<b>流量捕获</b>。请先在「系统配置」开启流量捕获，后才能使用。授权统一在「工具授权」管理。
           </div>
         )}
         {/* binding + switch */}
         <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
-          <div className="grid gap-1.5">
-            <Label className="text-muted-foreground text-xs">绑定 Agent（决定该工具给哪些 Agent）</Label>
-            <div className="flex flex-wrap gap-3">
-              {agents.map((ag) => (
-                <label key={ag.key} htmlFor={`system-tool-agent-${ag.key}`} className="flex items-center gap-2 text-sm">
-                  <Checkbox
-                    id={`system-tool-agent-${ag.key}`}
-                    checked={bound.includes(ag.key)}
-                    disabled={trafficGated}
-                    onCheckedChange={() => toggleAgent(ag.key)}
-                  />
-                  {ag.name}
-                  <span className="text-muted-foreground font-mono text-xs">{ag.key}</span>
-                </label>
-              ))}
-              {agents.length === 0 && <span className="text-muted-foreground text-xs">（无 Agent）</span>}
-            </div>
-          </div>
           <div className="flex items-center gap-2">
             <Switch checked={enabled} onCheckedChange={setEnabled} id={`en-${tool.key}`} />
             <Label htmlFor={`en-${tool.key}`} className="text-sm">
@@ -230,7 +208,6 @@ function ToolGridCard({ tool, onClick }: { tool: Tool; onClick: () => void }) {
 export default function ToolsPage() {
   const [tools, setTools] = React.useState<Tool[]>([]);
   const [roles, setRoles] = React.useState<RoleToolPreview[]>([]);
-  const [agents, setAgents] = React.useState<Agent[]>([]);
   const [captureOn, setCaptureOn] = React.useState(false);
   const [selectedKey, setSelectedKey] = React.useState<string | null>(null);
   const [customEdit, setCustomEdit] = React.useState<Tool | "new" | null>(null);
@@ -244,12 +221,6 @@ export default function ToolsPage() {
   React.useEffect(() => {
     reload();
     api
-      .agents()
-      .then(setAgents)
-      .catch(() => {
-        /* optional page data */
-      });
-    api
       .settings()
       .then((s) => setCaptureOn(!!s.traffic_capture))
       .catch(() => {
@@ -260,7 +231,6 @@ export default function ToolsPage() {
   const [query, setQuery] = React.useState("");
 
   const platformTools = tools.filter(isPlatformTool);
-  const platformKeys = new Set(platformTools.map((t) => t.key));
   const selected = platformTools.find((t) => t.key === selectedKey) ?? null;
   const matchTool = React.useCallback(
     (t: Tool) => {
@@ -279,11 +249,15 @@ export default function ToolsPage() {
   const customTools = tools.filter((t) => !t.system && matchTool(t));
   const allSystemCount = currentPlatformTools.length;
   const allCustomCount = tools.filter((t) => !t.system).length;
-  // clicking a built-in tool opens the binding drawer; a custom tool opens its full editor.
+  // clicking a built-in tool opens its definition drawer; a custom tool opens its full editor.
   const openTool = (t: Tool) => (t.system ? setSelectedKey(t.key) : setCustomEdit(t));
 
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm text-muted-foreground">管理工具定义与全局启停；Agent 可用工具在「工具授权」集中设置。</p>
+        <Button variant="outline" size="sm" onClick={() => openSystemSettings("tool-access")}>管理工具授权</Button>
+      </div>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="relative w-64">
           <SearchIcon className="text-muted-foreground absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2" />
@@ -296,26 +270,6 @@ export default function ToolsPage() {
         </div>
       </div>
 
-      {roles.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle>角色装配预览</CardTitle>
-            <CardDescription>
-              预览当前配置下的新任务会话。数量包含平台和 pi 工具；绑定不会覆盖角色限制，未生效项会显示原因。Schema 大小不含 MCP。
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {roles.map((r) => (
-              <div key={r.role} className="rounded-md border p-3 text-sm">
-                <strong>{r.role}</strong>
-                <p>内置常驻 {r.resident.filter((key) => platformKeys.has(key)).length}</p>
-                <p className="text-muted-foreground text-xs">运行 Schema（含 pi 和自定义工具）{(r.schema_bytes.resident / 1024).toFixed(1)} KiB</p>
-                <p className="text-muted-foreground text-xs">{r.policy_version}</p>
-              </div>
-            ))}
-          </CardContent>
-        </Card>
-      )}
       <Tabs defaultValue="system">
         <TabsList>
           <TabsTrigger value="system">现行工具</TabsTrigger>
@@ -328,8 +282,8 @@ export default function ToolsPage() {
               <CardTitle>内置工具（平台与 pi）</CardTitle>
               <CardDescription>
                 {query.trim()
-                  ? `${systemTools.length} / ${allSystemCount} 个匹配，点击卡片编辑描述、只读参数及 Agent 绑定`
-                  : `共 ${allSystemCount} 个，点击卡片编辑描述、只读参数及 Agent 绑定`}
+                  ? `${systemTools.length} / ${allSystemCount} 个匹配，点击卡片编辑描述、查看参数和设置启停`
+                  : `共 ${allSystemCount} 个，点击卡片编辑描述、查看参数和设置启停`}
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -388,12 +342,11 @@ export default function ToolsPage() {
             <>
               <SheetHeader className="px-4">
                 <SheetTitle className="font-mono">{selected.key}</SheetTitle>
-                <SheetDescription>编辑描述、只读参数及 Agent 绑定</SheetDescription>
+                <SheetDescription>编辑描述、查看参数和设置启停</SheetDescription>
               </SheetHeader>
               <ToolEditor
                 key={selected.key}
                 tool={selected}
-                agents={agents}
                 roles={roles}
                 captureOn={captureOn}
                 onSaved={reload}
@@ -406,7 +359,6 @@ export default function ToolsPage() {
 
       <CustomToolDialog
         edit={customEdit}
-        agents={agents}
         onClose={() => setCustomEdit(null)}
         onSaved={() => {
           setCustomEdit(null);
@@ -433,12 +385,10 @@ type ExecState = {
 
 function CustomToolDialog({
   edit,
-  agents,
   onClose,
   onSaved,
 }: {
   edit: Tool | "new" | null;
-  agents: Agent[];
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -466,7 +416,6 @@ function CustomToolDialog({
     use_recording_proxy: false,
   });
   const [schemaText, setSchemaText] = React.useState("");
-  const [bound, setBound] = React.useState<string[]>([]);
   const [enabled, setEnabled] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
   const [paramsText, setParamsText] = React.useState("");
@@ -501,7 +450,6 @@ function CustomToolDialog({
         use_recording_proxy: false,
       });
       setSchemaText("");
-      setBound([]);
       setEnabled(true);
       return;
     }
@@ -522,11 +470,9 @@ function CustomToolDialog({
       use_recording_proxy: !!e.use_recording_proxy,
     });
     setSchemaText(t.schema && Object.keys(t.schema).length ? JSON.stringify(t.schema, null, 2) : "");
-    setBound(t.agents ?? []);
     setEnabled(t.enabled);
   }, [edit]);
 
-  const toggleAgent = (k: string) => setBound((b) => (b.includes(k) ? b.filter((x) => x !== k) : [...b, k]));
 
   function buildExec(): Record<string, unknown> {
     const t = ex.timeout_ms ? Number(ex.timeout_ms) : undefined;
@@ -592,7 +538,6 @@ function CustomToolDialog({
     const payload = {
       description,
       schema,
-      agents: bound,
       enabled,
       kind,
       exec: buildExec(),
@@ -811,23 +756,6 @@ function CustomToolDialog({
               placeholder={'{"type":"object","properties":{"target":{"type":"string"}},"required":["target"]}'}
               onChange={(e) => setSchemaText(e.target.value)}
             />
-          </div>
-
-          <div className="grid gap-1.5">
-            <Label className="text-muted-foreground text-xs">绑定 Agent</Label>
-            <div className="flex flex-wrap gap-3">
-              {agents.map((a) => (
-                <label key={a.key} htmlFor={`custom-tool-agent-${a.key}`} className="flex items-center gap-2 text-sm">
-                  <Checkbox
-                    id={`custom-tool-agent-${a.key}`}
-                    checked={bound.includes(a.key)}
-                    onCheckedChange={() => toggleAgent(a.key)}
-                  />
-                  {a.name}
-                  <span className="text-muted-foreground font-mono text-xs">{a.key}</span>
-                </label>
-              ))}
-            </div>
           </div>
 
           <div className="flex items-center gap-6">

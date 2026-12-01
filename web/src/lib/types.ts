@@ -1360,6 +1360,19 @@ export interface MissingSkill {
 }
 
 // ---- Tools (内置工具目录) ----
+export interface AgentToolAccess {
+  agent: { key: string; name: string; enabled: boolean };
+  capabilities: { web_search: boolean; interactive_shell: boolean; web_search_enabled: boolean };
+  tools: Array<{ key: string; kind: string; source: string; registration_id: string; description: string;
+    bound: boolean; enabled: boolean; available: boolean; reason?: string }>;
+  mcp: Array<{ id: number; name: string; enabled: boolean; supported: boolean; mode: "none" | "all" | "selected";
+    tools: Array<{ name: string; description: string; bound: boolean; available: boolean; cached: boolean }> }>;
+}
+export type AgentToolAccessPatch =
+  | { kind: "capability"; key: "web_search" | "interactive_shell"; enabled: boolean }
+  | { kind: "tool"; key: string; registration_id: string; enabled: boolean }
+  | { kind: "mcp"; server_id: number; mode: "none" | "all" | "selected" }
+  | { kind: "mcp_tool"; server_id: number; tool: string; enabled: boolean };
 // Builtin parameter schemas are read-only and come from each role's loadout.
 export interface RoleToolPreview {
   role: string; scope: string; policy_version: string; resident: string[];

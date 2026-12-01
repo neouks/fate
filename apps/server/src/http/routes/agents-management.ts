@@ -24,7 +24,7 @@ async function versions(db:Database,id:number) {
   return (await db.query('SELECT version,created_at AS ts,COALESCE(note,\'\') AS note,template_text FROM agent_prompts WHERE agent_id=$1 ORDER BY version DESC',[id])).rows;
 }
 async function bindings(db:Database,id:number,key:string) {
-  const mcp=await db.query("SELECT resource_id FROM agent_visibility WHERE agent_id=$1 AND resource_kind='mcp' AND mcp_tool_name='' AND enabled",[id]);
+  const mcp=await db.query("SELECT DISTINCT v.resource_id FROM agent_visibility v WHERE v.agent_id=$1 AND v.resource_kind='mcp' AND v.enabled AND NOT EXISTS (SELECT 1 FROM agent_visibility blocked WHERE blocked.agent_id=v.agent_id AND blocked.resource_kind='mcp' AND blocked.resource_id=v.resource_id AND blocked.mcp_tool_name='' AND NOT blocked.enabled)",[id]);
   const skill=await db.query('SELECT skill_name FROM agent_skill_visibility WHERE agent_id=$1 AND enabled',[id]);
   return {mcp:roleSupportsMcp(key)?mcp.rows.map(r=>Number(r.resource_id)):[],skill:skill.rows.map(r=>String(r.skill_name))};
 }
@@ -32,7 +32,7 @@ export function registerAgentManagementRoutes(app:FastifyInstance) {
   app.get('/api/agents',async()=>{
     const agents=await app.db.platform().listAgents();
     const counts=(await app.db.query(`SELECT a.key,
-      (SELECT count(*) FROM agent_visibility v WHERE v.agent_id=a.id AND v.resource_kind='mcp' AND v.mcp_tool_name='' AND v.enabled) AS mcp_count,
+      (SELECT count(DISTINCT v.resource_id) FROM agent_visibility v WHERE v.agent_id=a.id AND v.resource_kind='mcp' AND v.enabled AND NOT EXISTS (SELECT 1 FROM agent_visibility blocked WHERE blocked.agent_id=v.agent_id AND blocked.resource_kind='mcp' AND blocked.resource_id=v.resource_id AND blocked.mcp_tool_name='' AND NOT blocked.enabled)) AS mcp_count,
       (SELECT count(*) FROM agent_skill_visibility v WHERE v.agent_id=a.id AND v.enabled) AS skill_count,
       (SELECT count(*) FROM tools t WHERE t.agents ? a.key AND t.enabled) AS tool_count FROM agents a`)).rows;
     return {agents:agents.map(a=>{const c=counts.find(r=>r.key===a.key);return {...agentDTO(a),mcp_count:roleSupportsMcp(a.key)?Number(c?.mcp_count??0):0,skill_count:Number(c?.skill_count??0),tool_count:Number(c?.tool_count??0)};})};

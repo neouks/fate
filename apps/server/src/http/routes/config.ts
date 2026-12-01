@@ -1,3 +1,4 @@
+import {registerAgentToolAccessRoutes} from './agent-tool-access.js';
 import { readPreferences } from '../../search/sources.js';
 import {executionSettings,EXECUTION_DEFAULTS,resolveShell,pythonInterpreter,runProgram} from '../../config/execution.js';
 import {normalizeProbeProxy} from './global-proxy.js';
@@ -60,6 +61,7 @@ function profileDTO(p: LLMProfile): Record<string, unknown> {
 }
 
 export function registerConfigRoutes(app: FastifyInstance): void {
+  registerAgentToolAccessRoutes(app);
   registerGlobalProxyRoutes(app);
   registerWebSearchRoutes(app);
   app.get('/api/tasks/:id/runtime-config',async(req,reply)=>{const id=Number((req.params as {id:string}).id);if(!await app.db.tasks().getTask(id))return reply.code(404).send({error:'task not found'});return runtimeConfiguration(app.db,{taskID:id});});
@@ -78,11 +80,10 @@ export function registerConfigRoutes(app: FastifyInstance): void {
     if('schema' in b && catalogRow.kind==='builtin')return reply.code(400).send({error:'内置工具参数由代码定义，只读'});
     if('description' in b && typeof b.description!=='string')return reply.code(400).send({error:'description 必须为字符串'});
     if('enabled' in b && typeof b.enabled!=='boolean')return reply.code(400).send({error:'enabled 必须为布尔值'});
-    if('agents' in b && (!Array.isArray(b.agents)||b.agents.some(a=>typeof a!=='string')))return reply.code(400).send({error:'agents 必须为字符串数组'});
+    if('agents' in b)return reply.code(400).send({error:'请在工具授权中管理 Agent 绑定'});
     const sets: string[] = [];
     const params: unknown[] = [];
     if (typeof b["description"] === "string") { params.push(b["description"]); sets.push(`description=$${params.length}`); }
-    if (Array.isArray(b["agents"])) { params.push(JSON.stringify(b["agents"])); sets.push(`agents=$${params.length}::jsonb`); }
     if (typeof b["enabled"] === "boolean") { params.push(b["enabled"]); sets.push(`enabled=$${params.length}`); }
     if (sets.length === 0) return reply.code(400).send({ error: "无可更新字段" });
     params.push(p["key"]);

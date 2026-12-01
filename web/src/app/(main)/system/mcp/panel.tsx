@@ -38,6 +38,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { normalizeMCPImportConfig, type MCPImportItem } from "@/lib/mcp-import";
 import { api } from "@/lib/api";
+import { openSystemSettings } from "@/lib/system-settings";
 import type { Agent, MCPCall, MCPServer, MCPTestResult, MCPTool, MCPUsageStat } from "@/lib/types";
 
 type Transport = "stdio" | "http" | "sse";
@@ -290,16 +291,6 @@ export default function MCPPage() {
       toast.error(`操作失败：${(error as Error).message}`);
     }
   }
-  async function toggleVisibility(serverId: number, agentId: string, agentName: string) {
-    const on = (visibility[serverId] ?? []).includes(agentId);
-    try {
-      await api.toggleVisibility(agentId, "mcp", serverId, !on);
-      toast.success(`${on ? "取消" : "授予"}「${agentName}」可见`);
-      load();
-    } catch (error) {
-      toast.error(`操作失败：${(error as Error).message}`);
-    }
-  }
   function parseImport() {
     setImportError("");
     setImportPreview(null);
@@ -445,21 +436,9 @@ export default function MCPPage() {
               <FieldLabel htmlFor="mcp-enabled">启用服务器（即时保存）</FieldLabel>
             </Field>
             <Field>
-              <FieldLabel>Agent 授权（即时保存）</FieldLabel>
-              <div className="flex flex-wrap gap-3">
-                {agents.map((agent) => (
-                  <label key={agent.key} htmlFor={`mcp-agent-${editing.id}-${agent.id}`} className="flex items-center gap-2 text-sm">
-                    <Checkbox
-                      id={`mcp-agent-${editing.id}-${agent.id}`}
-                      disabled={agent.mcp_supported === false}
-                      checked={(visibility[editing.id] ?? []).includes(agent.key)}
-                      onCheckedChange={() => toggleVisibility(editing.id, agent.key, agent.name)}
-                    />
-                    {agent.name}{agent.mcp_supported === false && "（不支持 MCP）"}
-                  </label>
-                ))}
-              </div>
-              <FieldDescription>新增授权和服务配置在新会话生效；撤销会阻止后续调用。</FieldDescription>
+              <FieldLabel>Agent 工具授权</FieldLabel>
+              <FieldDescription>服务器和单个工具的使用权限统一在「工具授权」管理。</FieldDescription>
+              <Button variant="outline" onClick={() => openSystemSettings("tool-access")}>管理工具授权</Button>
             </Field>
           </>
         )}
