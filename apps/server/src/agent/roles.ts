@@ -114,7 +114,7 @@ const GUARD_SKIP_TOOLS = new Set([
   'context_search','context_get','steer_work','kill_work',
   "insert_assets", "record_fact", "report_finding", "add_intent", "dispatch_intents",
   "prove_goal", "set_goals", "set_constraints", "register_user_target", "add_task_scope",
-  "graph_overview", "node_detail", "search_worker_traces", "get_worker_trace",
+  "graph_overview", "node_detail", "search_worker_traces", "get_worker_trace", "traffic_search",
   "asset_search", "asset_get", "list_findings", "list_assets", "list_untested_assets", "todo_write",
 ]);
 
