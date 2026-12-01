@@ -4,7 +4,10 @@ export {isCoverageGoal} from './goal-criteria.js';
 
 const conflict=(message:string)=>Object.assign(new Error(message),{statusCode:409});
 async function lockGoal(db:Database,taskID:number,goalID:number){
- const task=(await db.query('SELECT * FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR UPDATE',[taskID])).rows[0];
+ // Proofs serialize on the graph lock; they do not update the task row.
+ // SHARE blocks pause/delete but permits graph-writer FK checks (KEY SHARE).
+ // FOR UPDATE here formed a task-row / graph-lock deadlock with Worker completion.
+ const task=(await db.query('SELECT * FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR SHARE',[taskID])).rows[0];
  if(!task)throw Object.assign(new Error('任务不存在'),{statusCode:404});
  await db.query('SELECT pg_advisory_xact_lock($1)',[-Number(task.exploration_id)]);
  const goal=(await db.query("SELECT id,payload,goal_text_hash(id) hash,goal_verification_method(payload) verification_method FROM exploration_nodes WHERE id=$1 AND exploration_id=$2 AND kind='goal'",[goalID,task.exploration_id])).rows[0];
