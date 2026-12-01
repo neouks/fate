@@ -21,7 +21,6 @@ interface CustomToolInput {
   enabled: boolean;
   kind: string;
   exec: Record<string, unknown>;
-  deferred: boolean;
 }
 
 /** 从请求体解析自定义工具字段（宽松：缺省按零值）。 */
@@ -44,7 +43,6 @@ function parseToolBody(b: Record<string, unknown>, forCreate: boolean): CustomTo
     exec: (typeof b["exec"] === "object" && b["exec"] !== null && !Array.isArray(b["exec"])
       ? (b["exec"] as Record<string, unknown>)
       : {}),
-    deferred: b["deferred"] === true,
   };
 }
 
@@ -69,8 +67,8 @@ export function registerCustomToolRoutes(app: FastifyInstance): void {
     const parsed = parseToolBody(b, true);
     if ("error" in parsed) return reply.code(400).send({ error: parsed.error });
     const created = await db().query(
-      `INSERT INTO tools(key, system, description, schema, agents, enabled, kind, exec, deferred)
-       VALUES ($1, false, $2, $3::jsonb, $4::jsonb, $5, $6, $7::jsonb, $8)
+      `INSERT INTO tools(key, system, description, schema, agents, enabled, kind, exec)
+       VALUES ($1, false, $2, $3::jsonb, $4::jsonb, $5, $6, $7::jsonb)
        ON CONFLICT (key) DO NOTHING RETURNING key`,
       [
         parsed.key,
@@ -80,7 +78,6 @@ export function registerCustomToolRoutes(app: FastifyInstance): void {
         parsed.enabled,
         parsed.kind,
         JSON.stringify(parsed.exec ?? {}),
-        parsed.deferred,
       ],
     );
     if (created.rows.length === 0) return reply.code(409).send({ error: `工具 key ${parsed.key} 已存在` });
@@ -96,8 +93,7 @@ export function registerCustomToolRoutes(app: FastifyInstance): void {
     const parsed = parseToolBody({ ...b, key }, false);
     if ("error" in parsed) return reply.code(400).send({ error: parsed.error });
     const updated = await db().query(
-      `UPDATE tools SET description=$2, schema=$3::jsonb, agents=$4::jsonb, enabled=$5, kind=$6, exec=$7::jsonb,
-         deferred=$8 WHERE key=$1 AND registration_id=$9 RETURNING key`,
+      `UPDATE tools SET description=$2, schema=$3::jsonb, agents=$4::jsonb, enabled=$5, kind=$6, exec=$7::jsonb WHERE key=$1 AND registration_id=$8 RETURNING key`,
       [
         key,
         parsed.description,
@@ -106,7 +102,6 @@ export function registerCustomToolRoutes(app: FastifyInstance): void {
         parsed.enabled,
         parsed.kind,
         JSON.stringify(parsed.exec ?? {}),
-        parsed.deferred,
         cur.rows[0]!.registration_id,
       ],
     );

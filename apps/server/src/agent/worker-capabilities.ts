@@ -4,21 +4,17 @@ import {applyToolBindings, disabledBuiltinTools} from './tool-bindings.js';
 import {boundCustomTools} from '../tools/custom.js';
 import type {ToolRunContext} from '../tools/context.js';
 import {roleResources} from './resources.js';
-import {hasDeferredMcp} from '../pi/platform-mcp.js';
-import {prepareToolLoading} from './tool-loading.js';
-import {platformPolicy} from '../pi/platform-policy.js';
-import {resolveRolePrompt} from './prompts.js';
+import {prepareToolDeclarations} from './tool-declarations.js';
 import {skillDir} from '../config/index.js';
 
 /** Uses the same factories/bindings as execution, without connecting MCP or running a model. */
 export async function workerCapabilities(ctx: ToolRunContext) {
   // Lazy import avoids a module initialization cycle through graph_overview/add_intent.
   const {workerTools} = await import('../tools/index.js');
-  const [tools, disabled, custom, resources, agent, policy, prompt] = await Promise.all([
+  const [tools, disabled, custom, resources, agent] = await Promise.all([
     applyToolBindings(ctx.db, 'worker', workerTools({...ctx, role:'worker'})),
     disabledBuiltinTools(ctx.db), boundCustomTools(ctx.db, 'worker'),
     roleResources(ctx.db, 'worker',skillDir()), ctx.db.platform().getAgentByKey('worker'),
-    platformPolicy(ctx.db,'worker'),resolveRolePrompt(ctx.db,'worker'),
   ]);
   const candidates = [...new Set([
     ...nativeToolNames('worker').filter(name => !disabled.has(name)),
@@ -26,11 +22,8 @@ export async function workerCapabilities(ctx: ToolRunContext) {
     ...tools.map(t => t.name), ...custom.map(t => t.key),
     ...(resources.mcpEntries?.length ? resources.mcpResourceTools ?? [] : []),
   ])].sort();
-  const loadout=await prepareToolLoading(ctx.db,'worker',{
-    customTools:tools,toolAllowlist:candidates,
-    systemPrompt:prompt.template,...resources,
-  },policy.builtinLoading==='direct',policy.fallback);
-  const names=[...loadout.toolAllowlist,...(loadout.toolLoading.deferred.length||hasDeferredMcp(resources)?['tool_search']:[])];
+  const loadout=await prepareToolDeclarations(ctx.db,'worker',{customTools:tools,toolAllowlist:candidates});
+  const names=loadout.toolAllowlist;
   const cached=(await ctx.db.query(`SELECT s.name,c.tool_name FROM mcp_servers s JOIN mcp_tools_cache c ON c.server_id=s.id ORDER BY s.id,c.tool_name`)).rows;
   const mcp = (resources.mcpEntries ?? []).map(e => {
     const config=e.config as {exposure?:string;toolExposure?:Record<string,string>};

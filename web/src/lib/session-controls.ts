@@ -10,7 +10,6 @@ export type SessionTools = {
   updated_at: string | null;
   recorded: boolean;
   active: string[];
-  deferred: string[];
 };
 export type SessionControlTarget = { taskId: string; session: string } | { conversationId: number };
 export type SessionControlSettings = {

@@ -3,7 +3,7 @@ import {constraintSourceHash,renderConstraints} from './constraint-policy.js';
 
 /** A native pi request snapshots constraints. Older generated batches cannot start
  * new target actions. Local reads and already-observed evidence remain usable. */
-const SAFE_LOCAL = new Set(['traffic_search','tool_search','context_search','context_get','asset_search','asset_get','list_assets','list_untested_assets','list_findings','list_facts','graph_overview','node_detail','search_worker_traces','get_worker_trace','read','read_tool_output','read_attachment','traffic_body','expand_index','expand_digest','shell_read','shell_list','shell_close','insert_assets','record_fact','report_finding','todo_write','kill_work']);
+const SAFE_LOCAL = new Set(['traffic_search','context_search','context_get','asset_search','asset_get','list_assets','list_untested_assets','list_findings','list_facts','graph_overview','node_detail','search_worker_traces','get_worker_trace','read','read_tool_output','read_attachment','traffic_body','expand_index','expand_digest','shell_read','shell_list','shell_close','insert_assets','record_fact','report_finding','todo_write','kill_work']);
 export class ConstraintBoundary {
  private observed?:string;
  private announced?:string;

@@ -9,30 +9,14 @@ export const PLATFORM_ROLES = ['goals','planner','mainagent','worker','auto','pe
 export interface PlatformPolicy {
   version: typeof PLATFORM_POLICY_VERSION;
   compaction: 'native';
-  mcpLoading: 'deferred' | 'direct';
-  builtinLoading?: 'deferred' | 'direct';
-  toolPolicyVersion?: string;
-  fallback?: string;
 }
 
 /** Settings are read once per new runner, never mutate an active SDK session. */
 export async function platformPolicy(db: Database, role: string): Promise<PlatformPolicy> {
   assertActiveRole(role);
-  const [compression, loading, search, builtin] = await Promise.all([
-    db.platform().getSetting('pi_context_policy'), db.platform().getSetting('pi_mcp_loading'),
-    db.query('SELECT enabled,agents FROM tools WHERE key=$1',['tool_search']),db.platform().getSetting('pi_builtin_loading'),
-  ]);
+  const compression=await db.platform().getSetting('pi_context_policy');
   if (compression && !['domain','native'].includes(compression)) throw new Error('无效 pi_context_policy');
-  if (loading && !['deferred','direct'].includes(loading)) throw new Error('无效 pi_mcp_loading');
-  if(builtin&&!['direct','deferred'].includes(builtin))throw new Error('无效 pi_builtin_loading');
-  const binding = search.rows[0];
-  const disabled = binding && (!binding.enabled || !Array.isArray(binding.agents) || !binding.agents.includes(role));
-  // Historical domain settings remain readable, but new sessions always use
-  // PI's native compactor, cut points, file tracking and summary format.
-  return {version:PLATFORM_POLICY_VERSION, compaction:'native',
-    toolPolicyVersion:'lean-tools-v1',builtinLoading:disabled||builtin==='direct'?'direct':'deferred',
-    mcpLoading: disabled || loading === 'direct' ? 'direct':'deferred',
-    ...(disabled ? {fallback:'tool_search 已禁用或未绑定，使用直接装配'}:{})};
+  return {version:PLATFORM_POLICY_VERSION,compaction:'native'};
 }
 
 export function validatePlatformRunner(role: string, options: {systemPrompt?:string;toolAllowlist?:string[];cwd:string}, taskID:number) {

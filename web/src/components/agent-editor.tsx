@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { AgentToolLoadingEditor } from "@/components/agent-tool-loading";
+import { AgentToolBindingsEditor } from "@/components/agent-tool-bindings";
 import { useSettingsPanelActive } from "@/components/system-settings/panel-scope";
 import { toast } from "sonner";
 import { EyeIcon, GitCompareIcon, InfoIcon, PencilIcon, RotateCcwIcon, SaveIcon, Trash2Icon, XIcon } from "lucide-react";
@@ -630,8 +630,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
 
       {/* Tools 绑定 */}
       <TabsContent value="tools" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-        <AgentToolLoadingEditor key={agentKey} agentKey={agentKey} tools={tools} captureOn={captureOn} onToggle={toggleTool}
-          onSaved={() => { api.tools().then(setTools).catch(() => {}); onSaved?.(); }} />
+        <AgentToolBindingsEditor key={agentKey} agentKey={agentKey} tools={tools} captureOn={captureOn} onToggle={toggleTool} />
       </TabsContent>
 
       {/* 触发(P3, 仅自定义 agent) */}

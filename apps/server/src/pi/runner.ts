@@ -1,9 +1,8 @@
 import {toolAllowedInSession} from '../agent/tool-registry.js';
 import {toolFailureLimit} from './tool-failure-policy.js';
-import {SDK_NATIVE_TOOLS,nativeToolDefinitions,nativeToolRejection} from '../agent/native-tools.js';
+import {SDK_NATIVE_TOOLS,nativeToolRejection} from '../agent/native-tools.js';
 import {webAccessLifecycle} from '../search/web-access-host.js';
 import {WORKER_FACT_GUIDANCE} from '../agent/worker-fact-policy.js';
-import {toolDeclarationWindow} from './tool-declaration-window.js';
 import {humanInputUI,maskedHumanResult,type HumanInputHandler} from './human-input.js';
 import {ActiveClock} from './active-clock.js';
 import {projectRecallHistory} from './recall-history.js';
@@ -13,8 +12,8 @@ import {loadBoundSkills} from '../agent/skill-files.js';
 import {ActivityDelivery} from './activity-delivery.js';
 import type {WorkerTokenBudget} from '../db/worker-token-budget.js';
 import {nativeStreamID,withNativeActivity,type NativeActivityIdentity,type NativeActivityReference} from './native-activity.js';
-import type {ToolLoading} from '../agent/tool-loading.js';
-import { platformMcpExtension,declaredToolNames,toolDiscoveryInstructions } from './platform-mcp.js';
+import {compactToolDeclaration,compactWireToolDeclarations} from '../agent/compact-tool-declarations.js';
+import { platformMcpExtension,declaredToolNames,mcpAuthorizationInstructions } from './platform-mcp.js';
 import {nativeCompactionExtension,type CompactionHealth} from './native-compaction.js';
 import {validatePlatformRunner,type PlatformPolicy} from './platform-policy.js';
 import {requestSize,systemPromptSize,textSize} from '../agent/prompt-diagnostics.js';
@@ -123,11 +122,6 @@ function closingToolError(name: string, text: string | undefined, closing: Closi
   return closing.active && tools && (!tools.includes(name) || closing.control?.excludedTool === name) && text === `Tool ${name} not found`
     ? `${CLOSING_RULE}\n原始工具错误：${text}` : text;
 }
-function toolAvailabilityError(name:string,text:string|undefined,closing:ClosingState,opts:AgentRunnerOptions){
-  const result=closingToolError(name,text,closing,opts.settlementTools);
-  if(result!==text||text!==`Tool ${name} not found`||!opts.toolLoading?.deferred.includes(name))return result;
-  return `工具 ${name} 尚未在当前声明中激活；先用 tool_search(query=${JSON.stringify(name)}) 检索，成功加载后再调用。若已禁用或撤销则停止，不能绕过。\n原始工具错误：${text}`;
-}
 
 /** 归一化后的 activity 事件（对接 Go/norma 的 activity 流） */
 export type RunnerActivity = (
@@ -175,8 +169,7 @@ export interface AgentRunnerOptions {
   boundaryContext?: () => Promise<string>;
   /** Request-only projection; native transcript stays immutable, including during compaction. */
   projectMessages?: (messages:import('@earendil-works/pi-coding-agent').ContextEvent['messages']) => import('@earendil-works/pi-coding-agent').ContextEvent['messages'];
-  toolLoading?: ToolLoading;
-  discoveryGuard?: (name:string)=>Promise<void>;
+  toolAuthorizationGuard?: (name:string)=>Promise<void>;
   platform?: {role:string;taskID:number;conversationID?:number;policy:PlatformPolicy};
   intentID?: number;
   turnID?:string;
@@ -402,12 +395,12 @@ export class AgentRunner {
             const skills=formatSkillsForPrompt(loadBoundSkills(opts.skillsDir,names).skills,'read').trim();
             messages=messages.map(m=>m.role==='system'&&m.sections?{...m,sections:{...m.sections,skills:skills||null}}:m);
           }
-          if(opts.discoveryGuard){
+          if(opts.toolAuthorizationGuard){
             const revoked=new Set<string>();
             const names=new Set([...api.getActiveTools(),...messages.flatMap(m=>m.role==='system'?m.toolsAdded?.map(t=>t.name)??[]:[])]);
             for(const name of names){
               if(name.startsWith('mcp__'))continue;
-              try{if(opts.toolAllowlist&&!permitted(name))throw new Error('未授权');await opts.discoveryGuard(name);}catch{revoked.add(name);}
+              try{if(opts.toolAllowlist&&!permitted(name))throw new Error('未授权');await opts.toolAuthorizationGuard(name);}catch{revoked.add(name);}
             }
             if(revoked.size){
               api.setActiveTools(api.getActiveTools().filter(name=>!revoked.has(name)));
@@ -491,14 +484,14 @@ export class AgentRunner {
       api.on('message_end', event => {
         const message=event.message;
         if(message.role!=='toolResult'||!message.isError)return;
-        const original=toolResultText(message),text=toolAvailabilityError(message.toolName,original,closing,opts);
+        const original=toolResultText(message),text=closingToolError(message.toolName,original,closing,opts.settlementTools);
         if(text!==original && text)return {message:{...message,content:[{type:'text' as const,text}]}};
       });
       api.on('before_provider_request', async (event,context) => {
         if(finalResponse.done){context.abort();return event.payload;}
         if(hostContextFailure.error){context.abort();return event.payload;}
         if(closing.active)enterClosing();
-        const payload=opts.contextLayout?orderTools(event.payload):event.payload;
+        const payload=opts.contextLayout?orderTools(compactWireToolDeclarations(event.payload)):event.payload;
         await opts.onRequestSize?.(requestSize(payload));
         return payload;
       });
@@ -511,7 +504,7 @@ export class AgentRunner {
       cacheWarming: 'off',
       // Corrections received during cancellation all belong to the next request.
       steeringMode: 'all',
-      ...(opts.toolLoading?{defaultTools:declared.filter(n=>!opts.toolLoading!.deferred.includes(n)&&!n.includes('*'))}:{}),
+      ...(opts.toolAllowlist?{defaultTools:declared.filter(n=>!n.includes('*'))}:{}),
 			// pi owns conversation compaction; graph compaction remains a separate domain projection.
 			retry: { enabled: false },
 			compaction: { enabled: true,...opts.compactionSettings },
@@ -540,7 +533,7 @@ export class AgentRunner {
 			? (pi) => {
 					pi.on('tool_call', async (event, context): Promise<ToolCallEventResult | undefined> => {
             if(opts.toolAllowlist&&!permitted(event.toolName))return {block:true,reason:`工具 ${event.toolName} 未获当前会话授权`,terminate:false};
-            try{await opts.discoveryGuard?.(event.toolName);}catch(error){return {block:true,reason:String(error),terminate:false};}
+            try{await opts.toolAuthorizationGuard?.(event.toolName);}catch(error){return {block:true,reason:String(error),terminate:false};}
             if(await opts.stopWhen?.())return {block:true,reason:'本角色的最终结果已提交，不能继续操作',terminate:false};
             if (closing.active && opts.settlementTools && (!opts.settlementTools.includes(event.toolName) || closing.control?.excludedTool === event.toolName))
               return {block:true,reason:CLOSING_RULE,terminate:false};
@@ -705,7 +698,7 @@ export class AgentRunner {
 			});
 		};
 
-		const mcpFactory=opts.mcpEntries?.length||opts.toolLoading?.deferred.length?platformMcpExtension(opts):undefined;
+		const mcpFactory=opts.mcpEntries?.length?platformMcpExtension(opts,error=>{hostContextFailure.error=error;}):undefined;
 
 
 		const compactionHealth:CompactionHealth={requests:0,completed:0,failed:0};
@@ -715,11 +708,11 @@ export class AgentRunner {
 			agentDir: opts.agentDir,
 			settingsManager: settings,
 			noExtensions: true,
-			extensionFactories: [webAccessLifecycle(opts.customTools),activityExtension, diagnosticsExtension, modelPolicyExtension, compactionExtension, guardExtension, wrapupExtension, budgetExtension, mcpFactory,toolDeclarationWindow(opts.toolLoading,()=>closing.active),...(opts.extensionFactories??[])].filter(
+			extensionFactories: [webAccessLifecycle(opts.customTools),activityExtension, diagnosticsExtension, modelPolicyExtension, compactionExtension, guardExtension, wrapupExtension, budgetExtension, mcpFactory,...(opts.extensionFactories??[])].filter(
 				(e): e is ExtensionFactory => typeof e === 'function',
 			).map(factory=>wrapRegisteredTools(opts.toolAllowlist||opts.platform?.role==='planner'?restrictRegisteredTools(factory,permitted):factory,tool=>{
         const wrapped=opts.wrapExecutionTool?.(tool)??tool;
-        return opts.toolLoading?.deferred.includes(tool.name)?{...wrapped,exposure:'deferred'}:wrapped;
+        return {...wrapped,exposure:tool.exposure==='hidden'?'hidden':'direct'};
       })),
 			noSkills: true, // Only the explicitly bound platform Skills below; no cwd/global discovery.
 			skillsOverride: opts.skillsDir
@@ -731,7 +724,7 @@ export class AgentRunner {
 			noPromptTemplates: true,
 			noThemes: true,
 			noContextFiles: true,
-			systemPrompt: opts.systemPrompt ? opts.systemPrompt+toolDiscoveryInstructions(opts) : opts.systemPrompt,
+			systemPrompt: opts.systemPrompt ? opts.systemPrompt+mcpAuthorizationInstructions(opts) : opts.systemPrompt,
 		});
 		await loader.reload();
 
@@ -743,12 +736,6 @@ export class AgentRunner {
 				: SessionManager.create(opts.cwd, opts.sessionDir);
 
     const customTools=[...(opts.customTools??[])];
-    // Deferred native definitions need native exposure metadata as well as an
-    // inactive initial loadout, so discovery never exposes them prematurely.
-    if(opts.toolLoading)for(const tool of nativeToolDefinitions(opts.cwd)){
-      if(permitted(tool.name)&&opts.toolLoading.deferred.includes(tool.name)&&!customTools.some(t=>t.name===tool.name))
-        customTools.push({...tool,exposure:'deferred'});
-    }
     if(opts.wrapExecutionTool || opts.writeWorkspaceFile)for(const definition of nativeWorkspaceFileTools(opts.cwd, opts.writeWorkspaceFile)){
       const tool=definition as ToolDefinition;
       if(opts.toolAllowlist?.includes(tool.name)&&!customTools.some(t=>t.name===tool.name))customTools.push(tool);
@@ -762,7 +749,7 @@ export class AgentRunner {
 			settingsManager: settings,
 			sessionManager,
 			resourceLoader: loader,
-			tools:opts.toolLoading?undefined:opts.toolAllowlist?declared:undefined,
+			tools:undefined,
       excludeTools:SDK_NATIVE_TOOLS.filter(name=>nativeToolRejection(opts.platform?.role,name,opts.platform?opts.platform.taskID>0:true)||opts.toolAllowlist&&!permitted(name)),
 			customTools:(opts.toolAllowlist?customTools.filter(t=>permitted(t.name)):customTools).map(t=>opts.wrapExecutionTool?.(t)??t),
 		});
@@ -794,26 +781,10 @@ export class AgentRunner {
     runner.compactionHealth=compactionHealth;
 		try {
 			await session.bindExtensions(opts.humanInput?{mode:'rpc',uiContext:humanInputUI(session.extensionRunner.getUIContext(),opts.humanInput,opts.signal?AbortSignal.any([opts.signal,runner.inputAbort.signal]):runner.inputAbort.signal,waiting=>{runner.humanWaiting=waiting;if(waiting)runner.activeClock?.pause();else runner.activeClock?.resume();},()=>{if(runner.phase!=='running'||runner.durationClosingDue)throw new Error('已进入收尾或完成，不能请求人工输入');},()=>{if(!runner.correction.pending)void runner.abort();})}:{}); // Fires session_start: native MCP connects here.
-      if(opts.toolLoading||opts.platform?.role==='planner'){
-        // Native recovery restores the previous declaration, which can be an old
-        // or budget-closing loadout. Add today's permitted resident tools while
-        // retaining discovered tools; never reactivate an unregistered binding.
-        const registered=new Set(session.getAllTools().map(tool=>tool.name));
-        const policy=opts.toolLoading;
-        const prior=policy?sessionManager.getBranch().findLast(entry=>entry.type==='custom'&&entry.customType===policy.version):undefined;
-        const saved=prior?.type==='custom'?(prior.data as {initial_active?:unknown})?.initial_active:undefined;
-        const previousResident=new Set(Array.isArray(saved)?saved.filter((name):name is string=>typeof name==='string'):[]);
-        const deferred=new Set(policy?.deferred);
-        session.setActiveToolsByName([...new Set([
-          ...session.getActiveToolNames().filter(name=>!deferred.has(name)||!previousResident.has(name)),
-          ...declared.filter(name=>!deferred.has(name)),
-        ])].filter(name=>permitted(name)&&registered.has(name)));
-        if(policy){
-          const initial=policy.initialActive.filter(name=>registered.has(name)).sort();
-          if(initial.length!==previousResident.size||initial.some(name=>!previousResident.has(name)))
-            sessionManager.appendCustomEntry(policy.version,{initial_active:initial});
-        }
-        // pi restores its transcript loadout and pending MCP names. No host replay of tools or messages.
+      if(opts.toolAllowlist){
+        // Old sessions may persist an incomplete or settlement-only loadout.
+        // Rebuild from current registrations; hidden/revoked tools stay unavailable.
+        session.setActiveToolsByName(session.getAllTools().filter(tool=>tool.exposure!=='hidden'&&permitted(tool.name)).map(tool=>tool.name));
       }
 			return runner;
 		} catch (err) { await runner.dispose(); throw err; }
@@ -931,7 +902,7 @@ export class AgentRunner {
 					toolName: event.toolName,
 					isError: event.isError,
 					durationMs: event.durationMs,
-					text: toolAvailabilityError(event.toolName,toolResultText(event.result),this.closing,this.opts),
+					text: closingToolError(event.toolName,toolResultText(event.result),this.closing,this.opts.settlementTools),
 				});
 				break;
 			case 'queue_update':
@@ -1140,8 +1111,12 @@ export class AgentRunner {
 
   get promptDiagnostics() {
     const names = new Set(this.session.getActiveToolNames());
-    const tools = this.session.getAllTools().filter(t => names.has(t.name)).map(t => ({name:t.name,description:t.description,parameters:t.parameters}));
+    const tools = this.session.getAllTools().filter(t => names.has(t.name)).map(t => {
+      const effective=this.opts.contextLayout?compactToolDeclaration(t):t;
+      return {name:effective.name,description:effective.description,parameters:effective.parameters};
+    });
     return {...systemPromptSize(this.session.systemPrompt, tools),context_layout:this.opts.contextLayout??'legacy',
+      tool_declarations:'all_authorized',
       host_task_context:{...textSize(this.opts.contextLayout?hostTaskContext(this.opts.cwd,this.opts.taskContext):''),source:this.opts.contextLayout==='stable-prefix-v7'?'host_context_prefix':'host_request_tail'},
       assignment_context:{...textSize(this.opts.assignmentContext??''),source:'after_shared_task_prefix'},
       boundary_mode:this.opts.persistBoundaryContext?'native_snapshot_on_change':'request_tail'};

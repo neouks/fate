@@ -1,4 +1,3 @@
-import {platformPolicy} from '../pi/platform-policy.js';
 import {MCP_RESOURCE_TOOLS} from '../pi/platform-mcp.js';
 import type { Database } from "../db/index.js";
 import type { AgentRunnerOptions } from "../pi/runner.js";
@@ -48,7 +47,6 @@ export async function roleResources(db: Database, role: string, skillsDir?: stri
     `SELECT v.resource_id,v.mcp_tool_name,v.enabled FROM agent_visibility v JOIN agents a ON a.id=v.agent_id
      WHERE a.key=$1 AND v.resource_kind='mcp' ORDER BY v.resource_id,v.mcp_tool_name`, [role]);
   const servers = await db.platform().listMCP();
-  const policy=await platformPolicy(db,role);
   const mcpEntries = servers.filter((server) => server.enabled).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:a.id-b.id).flatMap((server) => {
     const rows = visibility.rows.filter((v) => Number(v.resource_id) === server.id);
     const service=rows.find((v)=>!v.mcp_tool_name);
@@ -59,8 +57,8 @@ export async function roleResources(db: Database, role: string, skillsDir?: stri
       transport: server.transport, insecure: server.insecure,
       ...(server.transport === "stdio" ? { command: server.command, args: server.args, env: server.env }
         : { url: server.url, headers: server.env }),
-      exposure: all ? policy.mcpLoading : "hidden",
-      toolExposure: Object.fromEntries(rows.filter((v) => v.mcp_tool_name).map((v) => [v.mcp_tool_name, v.enabled ? policy.mcpLoading : "hidden"])),
+      exposure: all ? "direct" : "hidden",
+      toolExposure: Object.fromEntries(rows.filter((v) => v.mcp_tool_name).map((v) => [v.mcp_tool_name, v.enabled ? "direct" : "hidden"])),
     };
     return [{ name: server.name, config }];
   });

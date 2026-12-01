@@ -1360,19 +1360,9 @@ export interface MissingSkill {
 }
 
 // ---- Tools (内置工具目录) ----
-export interface AgentToolLoading {
-  overrides: Record<string, "resident" | "deferred">;
-  editable_tools: string[];
-  resident: string[];
-  deferred: string[];
-  default_mode: "resident" | "deferred";
-  default_resident: string[];
-  fallback: string | null;
-  applies_on: "next_run";
-}
 // Builtin parameter schemas are read-only and come from each role's loadout.
 export interface RoleToolPreview {
-  role: string; scope: string; policy_version: string; resident: string[]; deferred: string[]; compatibility: string[]; fallback?: string;
+  role: string; scope: string; policy_version: string; resident: string[];
   schema_bytes: { before: number; resident: number; registered: number };
   schemas?: Record<string, Record<string, unknown>>;
   descriptions?: Record<string, string>;
@@ -1392,8 +1382,8 @@ export interface Tool {
   schema_source?: string;
   schema_read_only?: boolean;
   description_source?: string;
-  loading?: Record<string, "resident" | "deferred">;
-  effective?: Record<string, {configured_bound: boolean; status: "resident" | "deferred" | "unavailable"; reason?: string}>;
+  loading?: Record<string, "resident">;
+  effective?: Record<string, {configured_bound: boolean; status: "resident" | "unavailable"; reason?: string}>;
   key: string;
   system: boolean;
   description: string;
@@ -1404,7 +1394,6 @@ export interface Tool {
   kind?: "builtin" | CustomToolKind; // 自定义工具类型
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   exec?: Record<string, any>; // 自定义工具执行规格(kind!=builtin)
-  deferred?: boolean; // 自定义工具的默认按需加载开关
   calls?: number; // distinct calls in retained activity logs (older APIs may omit it)
 }
 

@@ -1,7 +1,7 @@
 import {seriesRuntimeToolPrompt} from '../agent/series-exact-prompts.js';
 import {waitForHumanInput,interruptHumanInputs,reconcileHumanInputs} from '../db/human-input.js';
 import {acquireRuntimeResources,resourceScope,type RuntimeResourceLease} from './runtime-resources.js';
-import {prepareToolLoading} from '../agent/tool-loading.js';
+import {prepareToolDeclarations} from '../agent/tool-declarations.js';
 import {assertToolBinding} from '../agent/tool-registry.js';
 import {customToolRegistration} from '../tools/custom.js';
 import {skillReadAccess} from '../agent/resources.js';
@@ -20,7 +20,7 @@ const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value))
 export async function configuredRole(db:Database,taskID:number,role:string,conversationID?:number,sessionKey?:string){
  const agent=await db.platform().getAgentByKey(role);
  const prompt=await resolveRolePrompt(db,role);
- const tools=(await db.query('SELECT key,enabled,description,exec,deferred FROM tools WHERE agents ? $1 ORDER BY key',[role])).rows;
+ const tools=(await db.query('SELECT key,enabled,description,exec FROM tools WHERE agents ? $1 ORDER BY key',[role])).rows;
  const resources=(await db.query(`SELECT v.resource_kind,v.resource_id,v.mcp_tool_name,v.enabled,m.enabled AS server_enabled,m.transport,m.url,m.command,m.args,m.env,m.insecure
   FROM agent_visibility v JOIN agents a ON a.id=v.agent_id LEFT JOIN mcp_servers m ON m.id=v.resource_id
   WHERE a.key=$1 ORDER BY v.resource_id,v.mcp_tool_name`,[role])).rows;
@@ -61,13 +61,13 @@ async function createAdmittedRunner(db:Database,taskID:number,role:string,option
    taskID, intentID: options.intentID, cwd: options.cwd, dataDir: path.dirname(options.agentDir),
   }) };
  }
- options={...options,...await prepareToolLoading(db,role,options,configured.platform_policy.builtinLoading==='direct',configured.platform_policy.fallback)};
+ options={...options,...await prepareToolDeclarations(db,role,options)};
  const registrations = new Map(options.customTools?.map(tool => [tool.name, customToolRegistration(tool)]));
  options.modelPolicy?.setRuntimeID?.(id);
  options.modelPolicy?.setScope?.({intentID:options.intentID,mainSegment:options.mainSegment,turnID:options.turnID});
  const controller=new AbortController();
  const signal=options.signal?AbortSignal.any([options.signal,controller.signal]):controller.signal;
- const effective={run_kind:options.runtimeKind??'agent',resource_reservation:{id:options.resourceLease.id,bytes:options.resourceLease.bytes,lane:options.resourceLease.lane},usage_scope:{intentID:options.intentID,mainSegment:options.mainSegment,turnID:options.turnID},goals_phase:options.goalsPhase,tool_loading:options.toolLoading,context_layout:options.contextLayout??'legacy',collaboration_policy:'blackboard-v1',platform_policy:configured.platform_policy,max_turns:options.maxTurns??null,max_duration_ms:options.maxDurationMs??null,wrapup_max_turns:options.maxWrapupTurns??null,
+ const effective={run_kind:options.runtimeKind??'agent',resource_reservation:{id:options.resourceLease.id,bytes:options.resourceLease.bytes,lane:options.resourceLease.lane},usage_scope:{intentID:options.intentID,mainSegment:options.mainSegment,turnID:options.turnID},goals_phase:options.goalsPhase,tool_declarations:'all_authorized',context_layout:options.contextLayout??'legacy',collaboration_policy:'blackboard-v1',platform_policy:configured.platform_policy,max_turns:options.maxTurns??null,max_duration_ms:options.maxDurationMs??null,wrapup_max_turns:options.maxWrapupTurns??null,
   model:configured.model,model_route:{provider:options.model.provider,id:options.model.id},streaming:options.streaming!==false,
   prompt_hash:digest(options.systemPrompt??''),tools:options.toolAllowlist??[],skills:options.allowedSkills??[],mcp:(options.mcpEntries??[]).map(e=>e.name)};
  const guard=options.guard;
@@ -110,11 +110,11 @@ async function createAdmittedRunner(db:Database,taskID:number,role:string,option
    if(skillAccess==='disabled')return {block:true,reason:'Skill 已禁用或解除角色绑定'};
    return guard?.({...g,skillDocument:skillAccess==='document'});
   },
-  discoveryGuard:async name=>{
+  toolAuthorizationGuard:async name=>{
    if(name.startsWith('shell_')&&!(await db.query('SELECT 1 FROM agents WHERE key=$1 AND enabled AND interactive_shell',[role])).rowCount)
     throw new Error('交互终端已禁用');
    await assertToolBinding(db,role,name,registrations.get(name));
-   await options.discoveryGuard?.(name);
+   await options.toolAuthorizationGuard?.(name);
   },
   mcpGuard:async(server,method,tool)=>{
    if(method.startsWith('notifications/')||method==='ping')return;

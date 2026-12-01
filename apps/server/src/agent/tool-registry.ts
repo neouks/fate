@@ -1,4 +1,4 @@
-import {NATIVE_TOOLS,RESIDENT_NATIVE_TOOLS,nativeToolRejection} from './native-tools.js';
+import {NATIVE_TOOLS,nativeToolRejection} from './native-tools.js';
 export {NATIVE_TOOLS} from './native-tools.js';
 /** Catalog identity and exposure policy. Execution implementations remain native pi/domain tools. */
 export const TOOL_POLICY_VERSION = 'lean-tools-v1';
@@ -9,7 +9,7 @@ export const TOOL_ALIASES: Record<string,string> = {
   read_tool_output:'context_get',read_attachment:'context_get',traffic_body:'context_get',
   list_assets:'asset_search',list_untested_assets:'asset_search',
 };
-export const RETIRED_TOOLS = new Set(['web_read','get_finding_retest_context','record_finding_retest_result','checkpoint_intent','complete_intent',...Object.keys(TOOL_ALIASES)]);
+export const RETIRED_TOOLS = new Set(['tool_search','web_read','get_finding_retest_context','record_finding_retest_result','checkpoint_intent','complete_intent',...Object.keys(TOOL_ALIASES)]);
 export const DOMAIN_TOOL_NAMES = [
   'ask_user',
   'traffic_search','search_finding_traffic','bind_finding_traffic','web_search','fetch_content','get_search_content','context_search','context_get','graph_overview','asset_search','asset_get','insert_assets',
@@ -19,30 +19,12 @@ export const DOMAIN_TOOL_NAMES = [
   'get_finding','update_finding_report','record_conversation_fact','report_conversation_finding',
   'shell_open','shell_send','shell_read','shell_close','shell_list',
 ];
-const supported = new Set([...NATIVE_TOOLS,...DOMAIN_TOOL_NAMES,...Object.keys(TOOL_ALIASES),'tool_search',
+const supported = new Set([...NATIVE_TOOLS,...DOMAIN_TOOL_NAMES,...Object.keys(TOOL_ALIASES),
   'list_mcp_resources','list_mcp_resource_templates','read_mcp_resource']);
-// Keep frequent evidence read/write contracts available through corrections,
-// idle turns and resume. Loadouts still filter user switches and bindings;
-// residency never grants a tool. Goals retains its fixed bootstrap protocol.
-const common = ['context_search','ask_user','context_get','record_fact'];
-const core:Record<string,string[]>={
-  // Keep the authorized writeback contract stable through the run. Adding its
-  // schema after a long history has accumulated can invalidate the cache.
-  worker:[...common,'report_finding'],
-  planner:[...common,'graph_overview'],
-  mainagent:common,
-  goals:['context_search','context_get','set_goals','set_constraints','register_user_target'],
-  auto:common,
-  pentest:common,
-  reporter:common,
-};
-export function isCoreTool(role:string,name:string) {
-  return RESIDENT_NATIVE_TOOLS.includes(name)||name==='tool_search'||core[role]?.includes(name)===true;
-}
 export function toolIdentity(name:string,kind='builtin') {
   const status=kind!=='builtin'?'active':RETIRED_TOOLS.has(name)?'retired':TOOL_ALIASES[name]?'compatibility':supported.has(name)?'active':'unsupported';
   return {implementation_status:status,canonical_name:TOOL_ALIASES[name]??name,
-    source:['web_search','fetch_content','get_search_content'].includes(name)&&kind==='builtin'?'pi-web-access':kind!=='builtin'?'custom':NATIVE_TOOLS.includes(name)||name==='tool_search'?'pi':name.includes('mcp_resource')?'mcp':'platform',
+    source:['web_search','fetch_content','get_search_content'].includes(name)&&kind==='builtin'?'pi-web-access':kind!=='builtin'?'custom':NATIVE_TOOLS.includes(name)?'pi':name.includes('mcp_resource')?'mcp':'platform',
     aliases:Object.entries(TOOL_ALIASES).filter(([,target])=>target===name).map(([alias])=>alias)};
 }
 

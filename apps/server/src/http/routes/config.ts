@@ -243,7 +243,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
       planner_context_budget_tokens:Number((await platform().getSetting('planner_context_budget_tokens'))??CONTEXT_DEFAULTS.planner),
       [WORKER_TOKEN_LIMIT]:await workerTokenLimit(app.db),
       worker_context_budget_tokens:Number((await platform().getSetting('worker_context_budget_tokens'))??CONTEXT_DEFAULTS.worker),
-      pi_context_policy:'native',pi_mcp_loading:(await platform().getSetting('pi_mcp_loading'))??'deferred', task_concurrency_enabled:(await platform().getSetting("task_concurrency_enabled"))==="true", task_concurrency_limit:Number(await platform().getSetting("task_concurrency_limit"))||5, effective:{[WORKER_TOKEN_LIMIT]:'next worker model request',traffic_capture:'next proxy request',global_proxy:'next target request',agent_traffic_binding:'next reporter session; revocation immediate',constraints_inject_planner:'next model request',constraints_inject_worker:'next model request',shell_mode:'next session',python_interpreter:'next script call',runtime_resource_policy:'queued and next admission; existing executions are not preempted',workers:"per task; next claim",role_settings:"next session",task_concurrency:"next admission",planner_context_budget_tokens:'next planner session',worker_context_budget_tokens:'next worker session'}, active_task: activeTask ?? "" };
+      pi_context_policy:'native',task_concurrency_enabled:(await platform().getSetting("task_concurrency_enabled"))==="true", task_concurrency_limit:Number(await platform().getSetting("task_concurrency_limit"))||5, effective:{[WORKER_TOKEN_LIMIT]:'next worker model request',traffic_capture:'next proxy request',global_proxy:'next target request',agent_traffic_binding:'next reporter session; revocation immediate',constraints_inject_planner:'next model request',constraints_inject_worker:'next model request',shell_mode:'next session',python_interpreter:'next script call',runtime_resource_policy:'queued and next admission; existing executions are not preempted',workers:"per task; next claim",role_settings:"next session",task_concurrency:"next admission",planner_context_budget_tokens:'next planner session',worker_context_budget_tokens:'next worker session'}, active_task: activeTask ?? "" };
   };
   app.get("/api/settings",readSettings);
   app.post("/api/settings/python/detect",async()=>({python_interpreter:pythonInterpreter()}));
@@ -252,7 +252,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
     const b = (req.body ?? {}) as Record<string, unknown>;
     const out: Record<string, unknown> = {};
     if(!b||typeof b!=='object'||Array.isArray(b))return reply.code(400).send({error:'请求体必须为对象'});
-    const known=new Set([WORKER_TOKEN_LIMIT,...Object.keys(EXECUTION_DEFAULTS),'web_search_enabled','web_search_backend','llm_pool_enabled','llm_pool_bind_fallback','llm_record','runtime_resource_policy','pi_context_policy','pi_mcp_loading','task_concurrency_enabled','task_concurrency_limit','workers','active_task','planner_context_budget_tokens','worker_context_budget_tokens']);
+    const known=new Set([WORKER_TOKEN_LIMIT,...Object.keys(EXECUTION_DEFAULTS),'web_search_enabled','web_search_backend','llm_pool_enabled','llm_pool_bind_fallback','llm_record','runtime_resource_policy','pi_context_policy','task_concurrency_enabled','task_concurrency_limit','workers','active_task','planner_context_budget_tokens','worker_context_budget_tokens']);
     for(const key of Object.keys(b))if(!known.has(key))return reply.code(400).send({error:`不支持的设置：${key}`});
     for(const [key,value] of Object.entries(EXECUTION_DEFAULTS))if(b[key]!==undefined&&typeof b[key]!==typeof value)return reply.code(400).send({error:`${key} 类型无效`});
     try{
@@ -275,7 +275,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
     for(const key of [...poolKeys,'llm_record'])if(b[key]!==undefined&&typeof b[key]!=='boolean')return reply.code(400).send({error:`${key} 必须为布尔值`});
     let resources:ReturnType<typeof resourcePolicy>|undefined;
     if(b.runtime_resource_policy!==undefined){try{resources=resourcePolicy(b.runtime_resource_policy);validateRuntimeResources(app.db,resources);}catch(error){return reply.code(400).send({error:(error as Error).message});}}
-    for(const [key,allowed] of Object.entries({pi_context_policy:['native'],pi_mcp_loading:['deferred','direct']})){
+    for(const [key,allowed] of Object.entries({pi_context_policy:['native']})){
       if(b[key]!==undefined&&!allowed.includes(String(b[key])))return reply.code(400).send({error:`无效 ${key}`});
     }
     const contextKeys=(['planner','worker'] as const).map(role=>({role,key:`${role}_context_budget_tokens`}));
@@ -288,7 +288,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
     // Both role settings are validated before either is changed.
     await app.db.transaction(async tx=>{
       if(b.workers!==undefined)await tx.platform().setWorkers(Number(b.workers));
-      for(const key of [WORKER_TOKEN_LIMIT,'pi_context_policy','pi_mcp_loading','task_concurrency_enabled','task_concurrency_limit','active_task'])if(b[key]!==undefined)await tx.platform().setSetting(key,String(b[key]));
+      for(const key of [WORKER_TOKEN_LIMIT,'pi_context_policy','task_concurrency_enabled','task_concurrency_limit','active_task'])if(b[key]!==undefined)await tx.platform().setSetting(key,String(b[key]));
       for(const key of Object.keys(EXECUTION_DEFAULTS))if(b[key]!==undefined)await tx.platform().setSetting(key,String(b[key]).trim());
       if(b.web_search_enabled!==undefined){await tx.platform().setSetting('web_search_enabled',String(b.web_search_enabled));out.web_search_enabled=b.web_search_enabled;}
       if(b.web_search_backend!==undefined)out.web_search_backend=b.web_search_backend;

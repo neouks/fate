@@ -6,7 +6,7 @@ import { join } from 'node:path';
 const dir = await mkdtemp(join(tmpdir(), 'series-web-schemas-'));
 const worker = new Worker(new URL('../src/search/web-access-worker.mjs', import.meta.url), {
   env: { PATH: process.env.PATH, PI_CODING_AGENT_DIR: dir, PI_WEB_ACCESS_CACHE_ROOT: dir },
-  workerData: { configDir: dir, config: { webSearch: { allowedProviders: ['deepseek', 'exa', 'brave', 'tavily', 'bocha', 'jina', 'searxng', 'duckduckgo'] }, tools: { sourceCheck: { enabled: false } }, toolActivation: 'none', toolExposure: 'deferred', maxInlineContentChars: 12000, fetch: { allowedModes: ['readable', 'raw'] } } },
+  workerData: { configDir: dir, config: { webSearch: { allowedProviders: ['deepseek', 'exa', 'brave', 'tavily', 'bocha', 'jina', 'searxng', 'duckduckgo'] }, tools: { sourceCheck: { enabled: false } }, toolActivation: 'none', toolExposure: 'direct', maxInlineContentChars: 12000, fetch: { allowedModes: ['readable', 'raw'] } } },
 });
 try {
   const tools = await new Promise((resolve, reject) => { worker.once('error', reject); worker.once('message', value => resolve(value.tools)); });

@@ -8,25 +8,21 @@ import {terminalToolDefinitions} from '../pi/terminal.js';
 import {customWorkerTools} from '../tools/custom.js';
 import {applyToolBindings,disabledBuiltinTools} from './tool-bindings.js';
 import {toolIdentity,ACTIVE_ROLES} from './tool-registry.js';
-import {prepareToolLoading} from './tool-loading.js';
+import {prepareToolDeclarations} from './tool-declarations.js';
 import {platformPolicy} from '../pi/platform-policy.js';
-import {hasDeferredMcp,toolSearchDefinition} from '../pi/platform-mcp.js';
-import {resolveRolePrompt} from './prompts.js';
-import {PLANNER_READING_RULES} from './planner-memory.js';
 import {roleResources} from './resources.js';
 import {skillDir} from '../config/index.js';
 import type {Database} from '../db/index.js';
 import {toolCallStats,emptyToolCallStats} from '../db/tool-call-stats.js';
 const previewCwd='/tmp/fate-tool-preview';
 const native=()=>nativeToolDefinitions(previewCwd);
-export const searchDefinition=toolSearchDefinition;
 /** Constructors only: no model, MCP connection, terminal process, or domain action. */
 export function roleDefinitions(db:Database,role:string,taskBound=true):ToolDefinition[]{
  const ctx=runContext(db,taskBound?1:0,taskBound?1:0,role as never,{...(role==='goals'&&taskBound?{goalsPhase:'combined' as const}:{}),hooks:{platform:{} as never}});
  return availableDomainTools(ctx);
 }
 export function builtinDefinitions(db:Database){
- const all=[...ACTIVE_ROLES.flatMap(role=>roleDefinitions(db,role)),...native(),...terminalToolDefinitions(),searchDefinition()];
+ const all=[...ACTIVE_ROLES.flatMap(role=>roleDefinitions(db,role)),...native(),...terminalToolDefinitions()];
  return new Map(all.map(t=>[t.name,t]));
 }
 export async function previewRoleTools(db:Database,role:string,taskBound=true){
@@ -39,14 +35,13 @@ export async function previewRoleTools(db:Database,role:string,taskBound=true){
  const custom=await customWorkerTools(ctx,previewCwd);
  const candidate=[...domain,...native().filter(t=>nativeNames.includes(t.name)&&!disabled.has(t.name)),...(agent.interactiveShell?terminalToolDefinitions():[]),...custom];
  const permitted=new Set((await applyToolBindings(db,role,candidate.map(t=>({name:t.name})))).map(t=>t.name));
- const bound=candidate.filter(t=>permitted.has(t.name)),policy=await platformPolicy(db,role),prompt=await resolveRolePrompt(db,role),resources=await roleResources(db,role,skillDir());
- const loadout=await prepareToolLoading(db,role,{customTools:bound,toolAllowlist:bound.map(t=>t.name),systemPrompt:prompt.template+(role==='planner'?'\n'+PLANNER_READING_RULES:''),...resources},policy.builtinLoading==='direct',policy.fallback);
+ const bound=candidate.filter(t=>permitted.has(t.name)),policy=await platformPolicy(db,role),resources=await roleResources(db,role,skillDir());
+ const loadout=await prepareToolDeclarations(db,role,{customTools:bound,toolAllowlist:bound.map(t=>t.name)});
  const definitions=new Map(loadout.customTools.map(t=>[t.name,t]));
- const initial=loadout.toolLoading.initialActive.map(n=>definitions.get(n)!).filter(Boolean);
- if(loadout.toolLoading.deferred.length||hasDeferredMcp(resources)){const search=searchDefinition();definitions.set(search.name,search);initial.push(search);}
+ const initial=[...definitions.values()];
  const measure=(tools:ToolDefinition[])=>Buffer.byteLength(JSON.stringify(tools.map(t=>({name:t.name,description:t.description,parameters:t.parameters}))));
- return {role,enabled:agent.enabled!==false,interactive_shell:agent.interactiveShell===true,context_activation:{policy:'explicit-references-v1',task_context:'runtime_only'},stages:role==='goals'?Object.entries(GOALS_STAGE_TOOLS).filter(([phase])=>phase==='combined').map(([phase,names])=>({phase,resident:initial.filter(t=>(names as readonly string[]).includes(t.name)).map(t=>t.name),deferred:[],schema_bytes:measure(initial.filter(t=>(names as readonly string[]).includes(t.name))),protocol:GOALS_STAGE_PROTOCOL[phase as keyof typeof GOALS_STAGE_PROTOCOL],context:'同一会话提取约束、登记资产及保存目标；辅助工具按用户配置加载' })):undefined,scope:taskBound?'task_bound':'standalone',policy_version:loadout.toolLoading.version,platform_policy:policy,
-  resident:initial.map(t=>t.name),deferred:loadout.toolLoading.deferred,compatibility:loadout.toolLoading.compatibility,fallback:loadout.toolLoading.fallback,
+ return {role,enabled:agent.enabled!==false,interactive_shell:agent.interactiveShell===true,context_activation:{policy:'explicit-references-v1',task_context:'runtime_only'},stages:role==='goals'?Object.entries(GOALS_STAGE_TOOLS).filter(([phase])=>phase==='combined').map(([phase,names])=>({phase,resident:initial.filter(t=>(names as readonly string[]).includes(t.name)).map(t=>t.name),schema_bytes:measure(initial.filter(t=>(names as readonly string[]).includes(t.name))),protocol:GOALS_STAGE_PROTOCOL[phase as keyof typeof GOALS_STAGE_PROTOCOL],context:'同一会话提取约束、登记资产及保存目标；辅助工具按用户配置加载' })):undefined,scope:taskBound?'task_bound':'standalone',policy_version:'all-authorized-v1',platform_policy:policy,
+  resident:initial.map(t=>t.name),
   schema_bytes:{before:measure(bound),resident:measure(initial),registered:measure([...definitions.values()])},
   mcp:{status:'not_connected',servers:resources.mcpEntries?.map(e=>e.name)??[],schema_counted:false},
   descriptions:Object.fromEntries([...definitions.values()].map(t=>[t.name,t.description])),
@@ -59,7 +54,7 @@ export function catalogSchema(name:string,roles:Array<{schemas:Record<string,unk
  const shared=schemas.every(s=>JSON.stringify(s)===JSON.stringify(schemas[0]));
  return {schema:shared?schemas[0]:{},schema_source:shared?'role':'role_specific'};
 }
-export function effectiveToolState(row:{key:string;kind?:string;enabled?:boolean;agents?:unknown}, role:{role:string;enabled?:boolean;interactive_shell?:boolean;scope:string;resident:string[];deferred:string[]}) {
+export function effectiveToolState(row:{key:string;kind?:string;enabled?:boolean;agents?:unknown}, role:{role:string;enabled?:boolean;interactive_shell?:boolean;scope:string;resident:string[]}) {
  const configured_bound=Array.isArray(row.agents)&&row.agents.includes(role.role);
  const unavailable=(reason:string)=>({configured_bound,status:'unavailable' as const,reason});
  if(row.enabled===false)return unavailable('工具已禁用');
@@ -71,13 +66,11 @@ export function effectiveToolState(row:{key:string;kind?:string;enabled?:boolean
  if(['retired','unsupported'].includes(identity.implementation_status))return unavailable('工具已退役或尚未接入');
  if(row.key.startsWith('shell_')&&!role.interactive_shell)return unavailable('交互终端未启用');
  if(role.resident.includes(row.key))return {configured_bound,status:'resident' as const};
- if(role.deferred.includes(row.key))return {configured_bound,status:'deferred' as const};
  if(identity.implementation_status==='compatibility')return unavailable('仅在旧会话或兼容引用需要时加载');
- if(row.key==='tool_search')return unavailable('当前配置没有需要搜索加载的工具');
  return unavailable('当前会话缺少任务上下文、宿主支持或所需功能开关');
 }
 export async function catalogTools(db:Database){
- const definitions=builtinDefinitions(db),rows=(await db.query('SELECT key,system,description,schema,agents,enabled,kind,exec,deferred,updated_at FROM tools ORDER BY key')).rows;
+ const definitions=builtinDefinitions(db),rows=(await db.query('SELECT key,system,description,schema,agents,enabled,kind,exec,updated_at FROM tools ORDER BY key')).rows;
  const usage=await toolCallStats(db,rows.map(row=>String(row.key)));
  const roles:Awaited<ReturnType<typeof previewRoleTools>>[]=[];for(const {key:role} of await db.platform().listAgents())roles.push(await previewRoleTools(db,role));
  return {roles,tools:rows.filter(row=>!['retired','unsupported'].includes(toolIdentity(String(row.key),String(row.kind)).implementation_status)).map(row=>{

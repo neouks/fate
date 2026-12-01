@@ -90,7 +90,7 @@ export function extensionConfig(config: WebAccessConfig): Record<string, unknown
     ...Object.fromEntries(SOURCES.filter(source => PROVIDERS[source].key && config.keys[source]).map(source => [PROVIDERS[source].key, config.keys[source]])),
     ...(config.searxng_url ? { searxngBaseUrl: config.searxng_url } : {}),
     ...(config.proxy ? { proxy: config.proxy, lockProxy: true } : {}), webSearch: { allowedProviders: config.sources },
-    workflow: 'none', toolActivation: 'none', toolExposure: 'deferred', maxInlineContentChars: 12000,
+    workflow: 'none', toolActivation: 'none', toolExposure: 'direct', maxInlineContentChars: 12000,
     tools: { sourceCheck: { enabled: false } },
     fetch: { defaultMode: 'readable', allowedModes: ['readable', 'raw'] },
     githubClone: { enabled: false }, githubPrIssue: { enabled: false },

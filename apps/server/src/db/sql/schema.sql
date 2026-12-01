@@ -1044,7 +1044,6 @@ CREATE TABLE IF NOT EXISTS tools (
     enabled     BOOLEAN NOT NULL DEFAULT true,
     kind        TEXT    NOT NULL DEFAULT 'builtin',
     exec        JSONB   NOT NULL DEFAULT '{}',
-    deferred    BOOLEAN NOT NULL DEFAULT false,
     registration_id UUID NOT NULL DEFAULT gen_random_uuid(),
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );

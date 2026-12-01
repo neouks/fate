@@ -70,7 +70,7 @@ function ToolSnapshot({ target, titleId }: { target: SessionControlTarget; title
             <RefreshCw />
           </Button>
         </div>
-        <PopoverDescription>按角色配置加载工具，按需工具由 tool_search 检索后加入。</PopoverDescription>
+        <PopoverDescription>会话开始时统一声明已启用且获授权的工具。</PopoverDescription>
       </PopoverHeader>
       {error && (
         <Alert variant="destructive">
@@ -125,18 +125,7 @@ function ToolSnapshot({ target, titleId }: { target: SessionControlTarget; title
                     </Empty>
                   )}
                 </section>
-                {!!data.deferred.length && (
-                  <section aria-label="按需工具" className="flex flex-col gap-2">
-                    <h3 className="font-medium text-sm">按需工具 · 未加载（{data.deferred.length}）</h3>
-                    <ul className="flex flex-col gap-1">
-                      {data.deferred.map((name) => (
-                        <li key={name}>
-                          <code className="break-all text-xs">{name}</code>
-                        </li>
-                      ))}
-                    </ul>
-                  </section>
-                )}
+
               </div>
             </ScrollArea>
           )}

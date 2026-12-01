@@ -240,6 +240,9 @@ export async function openDatabase(): Promise<Database> {
       await migrateOperationJournal(db);
       // 内置种子（agents/规则/MCP/技能可见性）在迁移锁内执行，与 Go 同构。
       await seedBuiltins(db);
+      await db.query(`DELETE FROM settings WHERE key IN ('pi_builtin_loading','pi_mcp_loading') OR key ~ '^(agent_tool_loading_v1:|llm_tool_transport_v1:)';
+        DELETE FROM tools WHERE system AND kind='builtin' AND key='tool_search';
+        ALTER TABLE tools DROP COLUMN IF EXISTS deferred;`);
       await migrateReproduction(db);
       await migrateReporterConcisePrompt(db);
       await migrateReporterNaturalPrompt(db);

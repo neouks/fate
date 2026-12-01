@@ -14,7 +14,7 @@ export function preferencePatch(value:unknown):Partial<SessionPreferences>{
  const v=value as Record<string,unknown>,out:Partial<SessionPreferences>={};
  for(const [key,values] of [['thinking_level',THINKING_LEVELS],['tool_preset',TOOL_PRESETS]] as const){
   if(v[key]===undefined)continue;
-  if(key==='tool_preset'&&v[key]!=='configured')throw Object.assign(new Error('工具由平台角色配置和按需加载管理，不再支持 PI 内置工具预设'),{statusCode:400});
+  if(key==='tool_preset'&&v[key]!=='configured')throw Object.assign(new Error('工具由平台角色授权与绑定统一管理，不再支持 PI 内置工具预设'),{statusCode:400});
   if(!(values as readonly unknown[]).includes(v[key]))throw Object.assign(new Error(`无效的 ${key}`),{statusCode:400});
   (out as Record<string,unknown>)[key]=v[key];
  }

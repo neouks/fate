@@ -172,7 +172,6 @@ export interface Tool {
   enabled: boolean;
   kind: string; // builtin | command | script | http
   exec: Record<string, unknown>;
-  deferred: boolean;
   registrationId: string;
 }
 
@@ -264,7 +263,7 @@ const AGENT_COLS =
   `COALESCE(trigger_max_parallel,5) AS trigger_max_parallel,llm_profile_id`;
 
 const TOOL_COLS =
-  `key, system, description, schema, agents, enabled, kind, exec, deferred, registration_id`;
+  `key, system, description, schema, agents, enabled, kind, exec, registration_id`;
 
 // ─── Store ───────────────────────────────────────────────────────────────────
 
@@ -479,7 +478,6 @@ export class PlatformStore {
       enabled: row["enabled"] === true,
       kind: String(row["kind"] ?? "builtin"),
       exec: (row["exec"] as Record<string, unknown>) ?? {},
-      deferred: row["deferred"] === true,
       registrationId: String(row["registration_id"]),
     };
   }
@@ -904,7 +902,6 @@ export async function seedBuiltins(db: Database): Promise<void> {
     VALUES ('reporter','Reporter','assistant',false,true,'parallel','none',5) ON CONFLICT(key) DO NOTHING`);
   await seedBuiltinTools(db);
   await db.query(`INSERT INTO settings(key,value) SELECT 'tool_catalog_before_'||$1,jsonb_agg(to_jsonb(t) ORDER BY key)::text FROM tools t WHERE kind='builtin' ON CONFLICT(key) DO NOTHING`,[TOOL_POLICY_VERSION]);
-  await db.query(`INSERT INTO tools(key,system,kind,description,schema,agents,enabled) VALUES('tool_search',true,'builtin','按需发现已绑定工具；使用工具名或中英文关键词','{}',$1::jsonb,true) ON CONFLICT(key) DO NOTHING`,[JSON.stringify(ACTIVE_ROLES)]);
   await db.transaction(async tx=>{
     // Retire the active catalog entries, preserving customized historical metadata.
     const retired=['checkpoint_intent','complete_intent'];

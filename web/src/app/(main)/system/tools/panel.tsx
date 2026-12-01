@@ -201,11 +201,6 @@ function ToolGridCard({ tool, onClick }: { tool: Tool; onClick: () => void }) {
           </Badge>
         )}
         {tool.canonical_name && tool.canonical_name !== tool.key && <span className="text-xs text-muted-foreground">→ {tool.canonical_name}</span>}
-        {tool.deferred && (
-          <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
-            默认按需
-          </Badge>
-        )}
         {!tool.enabled && (
           <Badge variant="outline" className="text-destructive px-1.5 py-0 text-[10px]">
             已停用
@@ -224,7 +219,7 @@ function ToolGridCard({ tool, onClick }: { tool: Tool; onClick: () => void }) {
         {tool.agents.length === 0 && <span className="text-muted-foreground text-[10px]">（未绑定 Agent）</span>}
         {tool.agents.map((a) => (
           <Badge key={a} variant="outline" title={tool.effective?.[a]?.reason} className="px-1.5 py-0 text-[10px]">
-            {a}{tool.loading?.[a] ? ` · ${tool.loading[a] === "resident" ? "常驻" : "按需"}` : tool.effective?.[a]?.status === "unavailable" ? ` · 未生效：${tool.effective[a].reason}` : ""}
+            {a}{tool.loading?.[a] ? ` · ${"常驻"}` : tool.effective?.[a]?.status === "unavailable" ? ` · 未生效：${tool.effective[a].reason}` : ""}
           </Badge>
         ))}
       </div>
@@ -313,10 +308,9 @@ export default function ToolsPage() {
             {roles.map((r) => (
               <div key={r.role} className="rounded-md border p-3 text-sm">
                 <strong>{r.role}</strong>
-                <p>内置常驻 {r.resident.filter((key) => platformKeys.has(key)).length} · 内置按需 {r.deferred.filter((key) => platformKeys.has(key)).length}</p>
+                <p>内置常驻 {r.resident.filter((key) => platformKeys.has(key)).length}</p>
                 <p className="text-muted-foreground text-xs">运行 Schema（含 pi 和自定义工具）{(r.schema_bytes.resident / 1024).toFixed(1)} KiB</p>
                 <p className="text-muted-foreground text-xs">{r.policy_version}</p>
-                {r.fallback && <p className="text-xs">{r.fallback}</p>}
               </div>
             ))}
           </CardContent>
@@ -473,7 +467,6 @@ function CustomToolDialog({
   });
   const [schemaText, setSchemaText] = React.useState("");
   const [bound, setBound] = React.useState<string[]>([]);
-  const [deferred, setDeferred] = React.useState(false);
   const [enabled, setEnabled] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
   const [paramsText, setParamsText] = React.useState("");
@@ -509,7 +502,6 @@ function CustomToolDialog({
       });
       setSchemaText("");
       setBound([]);
-      setDeferred(false);
       setEnabled(true);
       return;
     }
@@ -531,7 +523,6 @@ function CustomToolDialog({
     });
     setSchemaText(t.schema && Object.keys(t.schema).length ? JSON.stringify(t.schema, null, 2) : "");
     setBound(t.agents ?? []);
-    setDeferred(!!t.deferred);
     setEnabled(t.enabled);
   }, [edit]);
 
@@ -605,7 +596,6 @@ function CustomToolDialog({
       enabled,
       kind,
       exec: buildExec(),
-      deferred,
     };
     try {
       if (isNew) await api.createCustomTool({ key: key.trim(), ...payload });
@@ -844,12 +834,9 @@ function CustomToolDialog({
             <label htmlFor="custom-tool-enabled" className="flex items-center gap-2 text-sm">
               <Switch id="custom-tool-enabled" checked={enabled} onCheckedChange={setEnabled} /> 启用
             </label>
-            <label htmlFor="custom-tool-deferred" className="flex items-center gap-2 text-sm">
-              <Switch id="custom-tool-deferred" checked={deferred} onCheckedChange={setDeferred} /> 按需加载
-            </label>
           </div>
 
-          <FieldDescription>开启后通过 tool_search 加载，关闭时默认常驻。Agent 的单独设置优先。未启用 tool_search 的 Agent 改用常驻。下次启动或恢复会话时生效。</FieldDescription>
+          <FieldDescription>已启用且绑定的工具在下次执行或恢复会话时统一声明。</FieldDescription>
 
           <FieldGroup className="gap-3 rounded-md border p-3">
             <Field>
