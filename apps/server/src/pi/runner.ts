@@ -164,7 +164,7 @@ export interface AgentRunnerOptions {
   contextPrefix?: () => Promise<string>;
   /** Per-child assignment follows the shared task prefix, before its isolated PI history. */
   assignmentContext?: string;
-  /** Commit changed Worker state through native PI boundaries; unchanged state is not resent. */
+  /** Commit changed host state through native PI boundaries; unchanged state is not resent. */
   persistBoundaryContext?: boolean;
   boundaryContext?: () => Promise<string>;
   /** Request-only projection; native transcript stays immutable, including during compaction. */

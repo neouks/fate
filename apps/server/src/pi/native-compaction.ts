@@ -22,12 +22,12 @@ class CompactionTimeoutError extends Error {
   constructor(message:string){super(message);}
 }
 
-function reuseWarmContext(opts:AgentRunnerOptions, entries:readonly SessionEntry[], tokens:number, window:number, remaining:number):boolean {
+export function reuseWarmContext(opts:AgentRunnerOptions, entries:readonly SessionEntry[], tokens:number, window:number, remaining:number):boolean {
   const policy=opts.contextPolicy, route=opts.modelPolicy?.cacheEconomyModel?.();
   if(!route||policy?.mode!=='working_set'||policy.budgetSource!=='automatic')return false;
   // Only a bounded extension of the working set. Explicit budgets, manual
   // checkpoints and overflow recovery remain under the SDK's original policy.
-  if(tokens<=0||tokens>=Math.min(policy.thresholdTokens*2,Math.floor(window/4)))return false;
+  if(tokens<=0||tokens>=Math.min(policy.thresholdTokens*3,Math.floor(window/2)))return false;
   for(let i=entries.length-1;i>=0;i--){
     const entry=entries[i]!;
     if(entry.type==='compaction')return false;
@@ -37,12 +37,15 @@ function reuseWarmContext(opts:AgentRunnerOptions, entries:readonly SessionEntry
     const {input,cacheRead,cacheWrite}=message.usage;
     const total=input+cacheRead+cacheWrite;
     const ratio=cacheRead/total;
-    if(!Number.isFinite(total)||total<=0||!Number.isFinite(ratio)||ratio<0.95||ratio>1)return false;
+    if(!Number.isFinite(total)||total<=0||!Number.isFinite(ratio)||ratio<0.9||ratio>1)return false;
     // Compare a short continuation with a cold pass over the removed history.
     // The hit ratio also charges the portion likely to miss. Summary output
     // and re-caching are additional costs on the compaction side.
     const removed=tokens-policy.compactionSettings.keepRecentTokens;
-    const horizon=Math.min(16,remaining);
+    // Re-evaluate at every boundary instead of charging sixteen hypothetical
+    // turns up front. That made one cold checkpoint trigger repeated compaction
+    // even when retaining four warm turns was cheaper than the next cold pass.
+    const horizon=Math.min(4,remaining);
     const cached=removed*horizon*ratio;
     const uncached=removed*horizon*(1-ratio);
     return removed>0&&horizon>0&&flashPeakCost(cached,uncached,0)<flashPeakCost(0,removed,0);

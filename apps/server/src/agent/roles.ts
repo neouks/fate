@@ -471,6 +471,7 @@ async function runPlannerSession(input:PlannerRoundInput,history?:PlannerHistory
   const runner = await createTrackedRunner(db,taskID,"planner",{
     resourceLease:input.resourceLease,nativeActivity:input.nativeActivity,
     turnID:input.planningRoundID,
+    persistBoundaryContext:true,
     contextLayout: CONTEXT_LAYOUT_VERSION,
     cwd: workDir,
     extensionFactories:execution.extensions,
@@ -621,6 +622,7 @@ async function runMainSession(input:MainChatInput,active:NativeRunSession):Promi
   const runner = await createTrackedRunner(db,taskID,"mainagent",{
     resourceLease:input.resourceLease,nativeActivity:input.nativeActivity,
     turnID:input.turnID,mainSegment:input.segment??0,
+    persistBoundaryContext:true,
     contextLayout: CONTEXT_LAYOUT_VERSION,
     stopWhen:async()=>receipts.length>0,
     guard:async g=>{await active.flush();return roleExecutionGuard(ctx,input.extraGuard)(g);},

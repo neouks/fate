@@ -189,7 +189,7 @@ export class ConversationService {
       ?pendingReports.size?{prompt:config.wrapupPrompt||hostProtocol('reporter')}:undefined
       :reason!=='settled'?{prompt:config.wrapupPrompt||GENERIC_WRAPUP}:undefined,
     extensionFactories:execution?.extensions,
-    contextLayout:CONTEXT_LAYOUT_VERSION,systemPrompt:prompt,customTools:bound,
+    contextLayout:CONTEXT_LAYOUT_VERSION,systemPrompt:prompt,customTools:bound,persistBoundaryContext:!!task,
     boundaryContext:task?async()=>{
       const current=(await this.db.query<{description:string;goal:string}>(
         'SELECT description,goal FROM tasks WHERE id=$1 AND exploration_id=$2 AND deleted_at IS NULL',
