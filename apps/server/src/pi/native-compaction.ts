@@ -2,18 +2,24 @@ import {createAssistantMessageEventStream} from '@earendil-works/pi-ai';
 import {compact,estimateTokens,type ExtensionFactory,type SessionEntry} from '@earendil-works/pi-coding-agent';
 import type {AgentRunnerOptions} from './runner.js';
 import {TOKEN_LIMIT_REACHED,TOKEN_USAGE_UNCERTAIN} from '../db/worker-token-budget.js';
+import {USAGE_STORAGE_ERROR} from './usage-outbox.js';
 import {requestSize} from '../agent/prompt-diagnostics.js';
 import {projectRecallHistory} from './recall-history.js';
 import {flashPeakCost} from './deepseek-pricing.js';
 import {HOST_BOUNDARY_SNAPSHOT} from './boundary-snapshot.js';
 
-export interface CompactionHealth {error?:Error; requests:number; completed:number; failed:number; cancelled?:number;deferred?:number;cacheDeferred?:number;}
+export interface CompactionHealth {error?:Error; requests:number; completed:number; failed:number; cancelled?:number;deferred?:number;cacheDeferred?:number;timedOut?:number;lastOutputLimit?:number;}
 const DEFERRED_COMPACTION='fate_compaction_deferred_v1';
 const DEFER_INTERVAL_MS=120_000;
-type DeferredCompaction={model:string;provider:string;tokens:number;retryAt:number};
+const REQUEST_TIMEOUT_MS=120_000;
+const COMPACTION_TIMEOUT_MS=360_000;
+type DeferredCompaction={model:string;provider:string;tokens:number;retryAt:number;outputLimit?:number};
 
 class CompactionLengthError extends Error {
-  constructor(){super('摘要未完整生成（达到模型输出长度上限），原始会话已保留');}
+  constructor(limit:number){super(`摘要未完整生成（达到 ${limit} token 输出上限），原始会话已保留`);}
+}
+class CompactionTimeoutError extends Error {
+  constructor(message:string){super(message);}
 }
 
 function reuseWarmContext(opts:AgentRunnerOptions, entries:readonly SessionEntry[], tokens:number, window:number, remaining:number):boolean {
@@ -50,13 +56,28 @@ export function nativeCompactionExtension(opts:AgentRunnerOptions,health:Compact
     pi.on('session_before_compact',async(event,ctx)=>{
       opts.modelPolicy?.setPurpose?.('compaction');
       health.error=undefined;
-      const signal=AbortSignal.any([event.signal,AbortSignal.timeout(60_000),...(opts.signal?[opts.signal]:[])]);
+      // Each physical request gets its own deadline. The overall bound also
+      // covers split summaries/retries, without ignoring task cancellation.
+      const deadline=AbortSignal.timeout(COMPACTION_TIMEOUT_MS);
+      const signal=AbortSignal.any([event.signal,deadline,...(opts.signal?[opts.signal]:[])]);
       const model=ctx.model??opts.model;
       const resilient=opts.contextLayout==='stable-prefix-v7'||opts.contextLayout==='stable-prefix-v6'||opts.runtimeKind==='compaction';
       const tokens=event.preparation.tokensBefore;
       // Threshold maintenance can wait briefly when the real provider window
       // has ample room. Overflow and manual requests always require a valid checkpoint.
       const canDefer=resilient&&event.reason==='threshold'&&tokens>0&&tokens<=model.contextWindow/2;
+      const latest=event.branchEntries.findLast(entry=>entry.type==='compaction'||entry.type==='custom'&&entry.customType===DEFERRED_COMPACTION);
+      const saved=latest?.type==='custom'?latest.data as DeferredCompaction|undefined:undefined;
+      const recovery=saved?.model===model.id&&saved.provider===model.provider?saved:undefined;
+      const checkpoint=latest?.type==='compaction'?latest.details as Partial<DeferredCompaction>|undefined:undefined;
+      const remembered=saved??checkpoint;
+      const previousLimit=remembered?.model===model.id&&remembered.provider===model.provider?remembered.outputLimit:undefined;
+      // The desired summary size is not the provider's total output budget:
+      // reasoning can consume that budget even when requested thinking is off.
+      const target=opts.summaryTargetTokens??4096;
+      const firstLimit=Math.min(model.maxTokens,Math.max(8192,target*2));
+      const extendedLimit=Math.min(model.maxTokens,Math.max(16384,target*4));
+      let outputLimit=Math.min(extendedLimit,Math.max(firstLimit,Number.isFinite(previousLimit)?previousLimit!:firstLimit));
       try{
         signal.throwIfAborted();
         if(event.reason==='threshold'&&reuseWarmContext(opts,event.branchEntries,tokens,model.contextWindow,remaining())){
@@ -64,19 +85,13 @@ export function nativeCompactionExtension(opts:AgentRunnerOptions,health:Compact
           return {cancel:true};
         }
         if(canDefer){
-          const latest=event.branchEntries.findLast(entry=>entry.type==='compaction'||entry.type==='custom'&&entry.customType===DEFERRED_COMPACTION);
-          const deferred=latest?.type==='custom'?latest.data as DeferredCompaction|undefined:undefined;
-          if(deferred?.model===model.id&&deferred.provider===model.provider&&Date.now()<deferred.retryAt&&
-              tokens<deferred.tokens+Math.max(8192,Math.ceil(deferred.tokens/4)))return {cancel:true};
+          if(recovery&&Date.now()<recovery.retryAt&&
+              tokens<recovery.tokens+Math.max(8192,Math.ceil(recovery.tokens/4)))return {cancel:true};
         }
         const request=async(context:Parameters<typeof opts.modelRuntime.completeSimple>[1])=>{
-          const target=opts.summaryTargetTokens??4096;
-          const firstLimit=Math.min(model.maxTokens,target);
-          const extendedLimit=Math.min(model.maxTokens,8192,target*2);
-          let maxTokens=firstLimit;
           if(opts.summaryTargetTokens){
             const guide=resilient
-              ?`摘要正文目标 ${Math.min(1600,Math.floor(firstLimit*0.55))} token，保留完整状态优先于目标长度。只保留继续执行所需的约束、决定、未完成事项、原始引用、版本与续读位置。已保存的结果只保留足以定位的真实引用和一句结论；没有可读引用的关键事实必须保留。合并重复内容，省略复述的日志、证据长文和回执。`
+              ?`摘要正文目标 ${Math.min(1600,Math.floor(target*0.55))} token，保留完整状态优先于目标长度。只保留继续执行所需的约束、决定、未完成事项、原始引用、版本与续读位置。已保存的结果只保留足以定位的真实引用和一句结论；没有可读引用的关键事实必须保留。合并重复内容，省略复述的日志、证据长文和回执。`
               :`摘要尽量控制在约 ${target} token 内；优先保留必要依据、未完成事项和可召回引用，不复制长篇原文。`;
             context={...context,messages:[{role:'system',content:guide,timestamp:Date.now()},...context.messages]};
           }
@@ -86,35 +101,44 @@ export function nativeCompactionExtension(opts:AgentRunnerOptions,health:Compact
             signal.throwIfAborted();
             if(remaining()<=0)throw new Error('模型请求预算已用尽，保留原始会话等待恢复');
             health.requests++;
+            health.lastOutputLimit=outputLimit;
+            const requestDeadline=AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+            const requestSignal=AbortSignal.any([signal,requestDeadline]);
+            const checkDeadline=()=>{
+              signal.throwIfAborted();
+              if(requestDeadline.aborted)throw new CompactionTimeoutError(`摘要单次请求超过 ${REQUEST_TIMEOUT_MS/1000} 秒，原始会话已保留`);
+            };
             let response;
             try{
-              response=await opts.modelRuntime.completeSimple(model,context,{signal,maxTokens,cacheRetention:'none',
+              response=await opts.modelRuntime.completeSimple(model,context,{signal:requestSignal,maxTokens:outputLimit,cacheRetention:'none',
                 onPayload:async payload=>{await opts.onRequestSize?.(requestSize(payload),'compaction');}});
-            }catch{
-              await opts.modelPolicy?.onResponse({stopReason:signal.aborted?'aborted':'error',errorMessage:'摘要模型请求失败'});
-              signal.throwIfAborted();
+            }catch(error){
+              await opts.modelPolicy?.onResponse({stopReason:requestSignal.aborted?'aborted':'error',errorMessage:error instanceof Error?error.message:'摘要模型请求失败'});
+              checkDeadline();
               if(attempt<2&&await opts.modelPolicy?.retry(signal))continue;
-              throw new Error('摘要模型请求失败');
+              throw error;
             }
             // Each attempt, including failed summaries, is audited and counted exactly once.
             await opts.modelPolicy?.onResponse(response);
             const u=response.usage;
             if(u)await opts.onActivity?.({kind:'usage',input:u.input,output:u.output,cacheRead:u.cacheRead,cacheWrite:u.cacheWrite});
-            signal.throwIfAborted();
             if(response.stopReason==='error'){
-              if(response.errorMessage?.startsWith(TOKEN_LIMIT_REACHED) || response.errorMessage?.startsWith(TOKEN_USAGE_UNCERTAIN))
+              if([TOKEN_LIMIT_REACHED,TOKEN_USAGE_UNCERTAIN,USAGE_STORAGE_ERROR].some(code=>response.errorMessage?.startsWith(code)))
                 throw new Error(response.errorMessage);
+            }
+            checkDeadline();
+            if(response.stopReason==='error'){
               if(attempt<2&&await opts.modelPolicy?.retry(signal))continue;
               throw new Error('摘要模型请求失败');
             }
             if(response.content.some(b=>b.type==='toolCall'))
               throw new Error('摘要返回了工具调用，原始会话已保留');
             if(response.stopReason==='length'){
-              if(resilient&&attempt<2&&maxTokens<extendedLimit&&remaining()>0){
-                maxTokens=extendedLimit;
+              if(attempt<2&&outputLimit<extendedLimit&&remaining()>0){
+                outputLimit=extendedLimit;
                 continue;
               }
-              throw new CompactionLengthError();
+              throw new CompactionLengthError(outputLimit);
             }
             if(response.stopReason!=='stop')throw new Error(`摘要未完整生成（${response.stopReason}），原始会话已保留`);
             const summary=response.content.filter(b=>b.type==='text').map(b=>b.text).join('\n').trim();
@@ -172,22 +196,28 @@ export function nativeCompactionExtension(opts:AgentRunnerOptions,health:Compact
           unified=false;
           result=await summarize(false);
         }
-        return {compaction:{...result,details:{...result.details as object,policy:'native',version:opts.platform?.policy.version,unified_summary:unified}}};
+        return {compaction:{...result,details:{...result.details as object,policy:'native',version:opts.platform?.policy.version,unified_summary:unified,
+          model:model.id,provider:model.provider,outputLimit}}};
       }catch(error){
         // A task pause/SDK cancellation may arrive during next-turn compaction.
         // Preserve the original session and report cancellation, not a corrupt
-        // summary. Network timeout and genuine summary failures still fail closed.
+        // summary. Only bounded threshold maintenance may defer a timeout.
         if(opts.signal?.aborted || event.signal.aborted){
           health.cancelled=(health.cancelled??0)+1;
           ctx.abort();
           return {cancel:true};
         }
-        if(canDefer&&error instanceof CompactionLengthError){
+        if(deadline.aborted&&error===deadline.reason)error=new CompactionTimeoutError(`摘要总处理超过 ${COMPACTION_TIMEOUT_MS/1000} 秒，原始会话已保留`);
+        const recoverable=error instanceof CompactionLengthError||error instanceof CompactionTimeoutError?error:undefined;
+        if(error instanceof CompactionTimeoutError)health.timedOut=(health.timedOut??0)+1;
+        if(recoverable){
           try{
-            pi.appendEntry<DeferredCompaction>(DEFERRED_COMPACTION,{model:model.id,provider:model.provider,tokens,retryAt:Date.now()+DEFER_INTERVAL_MS});
-            health.deferred=(health.deferred??0)+1;
-            await opts.onActivity?.({kind:'host_status',phase:'compaction_deferred',text:'会话摘要达到输出上限，原始会话已保留。当前上下文仍有余量，继续使用现有历史，稍后重新压缩。'});
-            return {cancel:true};
+            pi.appendEntry<DeferredCompaction>(DEFERRED_COMPACTION,{model:model.id,provider:model.provider,tokens,retryAt:canDefer?Date.now()+DEFER_INTERVAL_MS:0,outputLimit});
+            if(canDefer){
+              health.deferred=(health.deferred??0)+1;
+              await opts.onActivity?.({kind:'host_status',phase:'compaction_deferred',text:`${recoverable.message}。当前上下文仍有余量，继续使用现有历史，稍后重新压缩。`});
+              return {cancel:true};
+            }
           }catch{/* A failed host checkpoint still goes through the explicit cancellation below. */}
         }
         health.error=error instanceof Error?error:new Error('会话压缩失败');health.failed++;
