@@ -1,6 +1,5 @@
 "use client";
 
-import { WebSearchCard } from "./_components/web-search-card";
 import { ContextBudgetCard } from "./_components/context-budget-card";
 import * as React from "react";
 
@@ -432,8 +431,6 @@ export default function SystemSettingsPage() {
             </div>
           </CardContent>
         </Card>
-
-        <WebSearchCard />
 
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>

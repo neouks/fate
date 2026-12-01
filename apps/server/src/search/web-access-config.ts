@@ -27,7 +27,7 @@ export function preferences(sources: unknown, selected: unknown): Preferences {
 export async function readWebAccessConfig(db: Database): Promise<WebAccessConfig> {
   const saved = await db.platform().getSetting(WEB_ACCESS_SETTING);
   if (saved) return JSON.parse(saved) as WebAccessConfig;
-  return { sources: ['deepseek', 'exa'], default_source: 'deepseek', keys: {}, searxng_url: '', proxy: '' };
+  return { sources: ['exa'], default_source: 'auto', keys: {}, searxng_url: '', proxy: '' };
 }
 export async function readPreferences(db: Database): Promise<Preferences> {
   const { sources, default_source } = await readWebAccessConfig(db); return { sources, default_source };
@@ -84,13 +84,41 @@ export async function resolvedConfig(db: Database, input?: WebAccessConfig) {
   const keys = { ...config.keys, ...(legacy ? { deepseek: legacy.key } : {}) };
   return { ...config, keys, proxy: config.proxy_configured ? config.proxy : config.proxy || legacy?.proxy || '' };
 }
+/** Ready means configured; network reachability is checked by an actual search. */
+export function sourceReady(config: WebAccessConfig, source: Source): boolean {
+  return source === 'exa' || source === 'duckduckgo' || (source === 'searxng' ? !!config.searxng_url : !!config.keys[source]);
+}
+export function searchSelection(config: WebAccessConfig, value: unknown): string {
+  const selected = value === undefined ? config.default_source : value;
+  if (typeof selected !== 'string' || !selected.trim()) throw new Error('搜索来源必须为供应商名称、auto、all 或逗号分隔的供应商名称');
+  if (selected === 'auto' || selected === 'all') {
+    const ready = config.sources.filter(source => sourceReady(config, source));
+    if (!ready.length) throw new Error('没有配置完整的搜索来源，请配置 API Key 或选择免 Key 的 Exa');
+    // Explicit all means all selected, configured providers, including explicit-only providers.
+    return selected === 'all' ? ready.join(',') : 'auto';
+  }
+  const names = [...new Set(selected.split(',').map(name => name.trim()))];
+  for (const name of names) {
+    if (!isSource(name) || !config.sources.includes(name)) throw new Error('请求的搜索来源未启用，请在网络搜索设置中选择该供应商');
+    if (!sourceReady(config, name)) throw new Error(`${PROVIDERS[name].label} ${name === 'searxng' ? '服务地址' : 'API Key'} 未配置，请先配置或改用自动来源`);
+  }
+  return names.join(',');
+}
+export function webAccessError(error: unknown, config?: WebAccessConfig): string {
+  let message = error instanceof Error ? error.message : '网络搜索执行失败';
+  const secrets = [...Object.values(config?.keys ?? {}), config?.proxy];
+  if (config?.proxy) { try { const url = new URL(config.proxy); secrets.push(url.password, decodeURIComponent(url.password)); } catch {} }
+  for (const secret of secrets) if (secret) message = message.split(secret).join('[redacted]');
+  return message.slice(0, 2000);
+}
 export function extensionConfig(config: WebAccessConfig): Record<string, unknown> {
   return {
-    ...(config.default_source === 'auto' ? { searchRouting: { providers: config.sources, fallbackOn: ['unsupported', 'transient', 'quota', 'network', 'invalid-response', 'empty'] } } : { provider: config.default_source }),
+    provider: config.default_source,
+    searchRouting: { providers: config.sources, fallbackOn: ['unsupported', 'transient', 'quota', 'network', 'invalid-response', 'empty', 'domain-miss'] },
     ...Object.fromEntries(SOURCES.filter(source => PROVIDERS[source].key && config.keys[source]).map(source => [PROVIDERS[source].key, config.keys[source]])),
     ...(config.searxng_url ? { searxngBaseUrl: config.searxng_url } : {}),
     ...(config.proxy ? { proxy: config.proxy, lockProxy: true } : {}), webSearch: { allowedProviders: config.sources },
-    workflow: 'none', toolActivation: 'none', toolExposure: 'direct', maxInlineContentChars: 12000,
+    workflow: 'none', toolActivation: 'eager', toolExposure: 'direct', maxInlineContentChars: 12000,
     tools: { sourceCheck: { enabled: false } },
     fetch: { defaultMode: 'readable', allowedModes: ['readable', 'raw'] },
     githubClone: { enabled: false }, githubPrIssue: { enabled: false },
@@ -105,14 +133,14 @@ export async function webSearchAllowed(db: Database, role: string) {
 }
 export async function webSearchSettings(db: Database) {
   const config = await readWebAccessConfig(db), effective = await resolvedConfig(db, config);
-  const readySources = config.sources.filter(source => ['exa', 'duckduckgo'].includes(source) || (source === 'searxng' ? !!config.searxng_url : !!effective.keys[source]));
+  const readySources = config.sources.filter(source => sourceReady(effective, source));
   const ready = config.default_source === 'auto' ? !!readySources.length : readySources.includes(config.default_source);
   const enabled = await db.platform().getBool('web_search_enabled', false);
   const agents = (await db.platform().listAgents()).filter(agent => agent.webSearch);
   const binding = (await db.query('SELECT enabled,agents FROM tools WHERE key=$1', ['web_search'])).rows[0];
   return { implementation: 'pi-web-access', version: '0.48.0', web_search_enabled: enabled,
     sources: config.sources, default_source: config.default_source, web_search_backend: config.default_source,
-    providers: SOURCES.map(id => ({ id, label: PROVIDERS[id].label, needs_key: !!PROVIDERS[id].key && id !== 'exa', supports_key: !!PROVIDERS[id].key })),
+    providers: SOURCES.map(id => ({ id, label: PROVIDERS[id].label, needs_key: !!PROVIDERS[id].key && id !== 'exa', supports_key: !!PROVIDERS[id].key, ready: sourceReady(effective, id) })),
     keys_set: Object.fromEntries(SOURCES.map(source => [source, !!effective.keys[source]])),
     searxng_url: config.searxng_url, domain_filter: config.domain_filter ?? [], proxy_set: !!effective.proxy, ready,
     agent_roles: agents.map(agent => agent.key), effective_agent_roles: enabled && ready ? agents.filter(agent => agent.enabled !== false && binding?.enabled !== false && (!binding || Array.isArray(binding.agents) && binding.agents.includes(agent.key))).map(agent => agent.key) : [],

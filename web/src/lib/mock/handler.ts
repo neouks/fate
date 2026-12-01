@@ -134,7 +134,7 @@ function mockAccess(key: string): AgentToolAccess {
     bindings = new Map((D.agentDetail(key).visibility?.mcp ?? []).map(id => [id, {mode:"all" as const,tools:{}}]));
     mockToolAccessMcp.set(key, bindings);
   }
-  return {agent:{key,name:agent.name,enabled:agent.enabled},capabilities:{web_search:agent.web_search??false,interactive_shell:agent.interactive_shell??false,web_search_enabled:true},tools:mockTools.map(t => {
+  return {agent:{key,name:agent.name,enabled:agent.enabled},capabilities:{web_search:agent.web_search??false,interactive_shell:agent.interactive_shell??false,web_search_enabled:demoSearch.web_search_enabled},tools:mockTools.map(t => {
     const bound=t.agents.includes(key),available=bound&&t.enabled&&agent.enabled;
     return {key:t.key,description:t.description,kind:t.kind??"builtin",source:t.source??"platform",registration_id:`mock:${t.key}`,
       bound,enabled:t.enabled,available,reason:!bound?"未绑定此角色":!t.enabled?"工具已禁用":!agent.enabled?"角色已禁用":undefined};
@@ -2803,10 +2803,11 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   }
   if (path === "/settings/web-search") {
     if (m === "PUT") {
+      if ("agent_roles" in b) throw new Error("请在工具授权中管理 Agent 的网络搜索权限");
+      const before = structuredClone(demoSearch);
       const patch = b as Partial<WebSearchSettings>;
       demoSearch = { ...demoSearch, sources: patch.sources ?? demoSearch.sources,
         default_source: patch.default_source ?? demoSearch.default_source,
-        agent_roles: patch.agent_roles ?? demoSearch.agent_roles,
         web_search_enabled: patch.web_search_enabled ?? demoSearch.web_search_enabled,
         keys_set: { ...demoSearch.keys_set }, searxng_url: String(b.searxng_url ?? demoSearch.searxng_url), domain_filter: patch.domain_filter ?? demoSearch.domain_filter, proxy_set: b.clear_proxy ? false : Boolean(b.proxy || demoSearch.proxy_set) };
       for (const [source, key] of Object.entries(b.api_keys ?? {})) if (key) demoSearch.keys_set[source as keyof typeof demoSearch.keys_set] = true;
@@ -2814,9 +2815,11 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       demoSearch.web_search_backend = demoSearch.default_source;
       const ready = (source: string) => ["exa", "duckduckgo"].includes(source) || (source === "searxng" ? !!demoSearch.searxng_url : !!demoSearch.keys_set[source as keyof typeof demoSearch.keys_set]);
       demoSearch.ready = demoSearch.default_source === "auto" ? demoSearch.sources.some(ready) : ready(demoSearch.default_source);
-      demoSearch.effective_agent_roles = demoSearch.web_search_enabled
-        ? demoSearch.agent_roles.filter(role => ["planner","worker","mainagent"].includes(role) && demoSearch.ready) : [];
+      if (demoSearch.web_search_enabled && !demoSearch.ready) { demoSearch=before; throw new Error("默认来源配置不完整"); }
     }
+    demoSearch.agent_roles = D.agents.filter(agent=>agent.web_search).map(agent=>agent.key);
+    demoSearch.effective_agent_roles = demoSearch.web_search_enabled && demoSearch.ready ? demoSearch.agent_roles.filter(role=>mockTools.some(tool=>tool.key==="web_search" && tool.enabled && tool.agents.includes(role))) : [];
+    demoSearch.providers=demoSearch.providers.map(p=>({...p,ready:["exa","duckduckgo"].includes(p.id)||(p.id==="searxng"?!!demoSearch.searxng_url:!!demoSearch.keys_set[p.id])}));
     return { ...demoSearch };
   }
   if (path === "/settings/web-search/test") return { ok: false, error: "演示模式使用模拟数据，联网测试需要连接后端" };
@@ -3219,7 +3222,7 @@ export const mockFindingDeletionFeedback: {
   deleted_at: string;
 }[] = [];
 
-let demoSearch: WebSearchSettings = { sources:["deepseek"], default_source:"deepseek", web_search_backend:"deepseek",
-  web_search_enabled:false, agent_roles:[], effective_agent_roles:[], ready:false, implementation:"pi-web-access", version:"0.48.0", keys_set:{}, searxng_url:"", domain_filter:[], proxy_set:false,
-  providers: ["deepseek","exa","brave","tavily","bocha","jina","searxng","duckduckgo"].map(id=>({id:id as WebSearchSettings["sources"][number],label:id,needs_key:!["exa","searxng","duckduckgo"].includes(id),supports_key:!["searxng","duckduckgo"].includes(id)})) };
+let demoSearch: WebSearchSettings = { sources:["exa"], default_source:"auto", web_search_backend:"auto",
+  web_search_enabled:false, agent_roles:[], effective_agent_roles:[], ready:true, implementation:"pi-web-access", version:"0.48.0", keys_set:{}, searxng_url:"", domain_filter:[], proxy_set:false,
+  providers: ["deepseek","exa","brave","tavily","bocha","jina","searxng","duckduckgo"].map(id=>({id:id as WebSearchSettings["sources"][number],label:id,needs_key:!["exa","searxng","duckduckgo"].includes(id),supports_key:!["searxng","duckduckgo"].includes(id),ready:["exa","duckduckgo"].includes(id)})) };
 let httpEntrySettings = { enabled: false, username: "entry", password_set: false };

@@ -42,18 +42,17 @@ parentPort.on('message', async message => {
   controller = new AbortController();
   branch = message.entries;
   // Restore native custom entries into this generation's private upstream map.
-  await emit('session_tree');
   try {
+    await emit('session_tree');
     const tool = tools.get(message.name);
     if (!tool) throw new Error('Unknown web tool');
     const args = tool.prepareArguments ? tool.prepareArguments(message.args) : message.args;
     const result = await tool.execute(message.id, args, controller.signal,
       update => parentPort.postMessage({ type: 'update', id: message.id, update }), context);
     parentPort.postMessage({ type: 'result', id: message.id, result });
-  } catch {
-    // Provider diagnostics may contain credentials. The host returns a bounded,
-    // redacted tool error rather than forwarding exception stacks/configuration.
-    parentPort.postMessage({ type: 'result', id: message.id, result: { isError: true, content: [{ type: 'text', text: '网页工具执行失败，请检查供应商凭证、代理和网络配置。' }], details: {} } });
+  } catch (error) {
+    // The parent redacts configured secrets before publishing this diagnostic.
+    parentPort.postMessage({ type: 'result', id: message.id, result: { isError: true, content: [{ type: 'text', text: error instanceof Error ? error.message : '网页工具执行失败' }], details: {} } });
   }
   })();
   await running;

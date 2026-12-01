@@ -22,7 +22,7 @@ export async function migrateWebAccess(db: Database) {
       let previous: {default_source?: string} = {};
       try { previous = legacy ? JSON.parse(legacy) : {}; } catch { /* Require reselection below. */ }
       const changed = !!legacy && previous.default_source !== 'deepseek';
-      const config: WebAccessConfig = { sources: ['deepseek','exa'], default_source: 'deepseek', keys: {}, proxy: '', searxng_url: '' };
+      const config: WebAccessConfig = { sources: previous.default_source === 'deepseek' ? ['deepseek','exa'] : ['exa'], default_source: previous.default_source === 'deepseek' ? 'deepseek' : 'auto', keys: {}, proxy: '', searxng_url: '' };
       await tx.platform().setSetting(WEB_ACCESS_SETTING, JSON.stringify(config));
       if (changed) {
         await tx.platform().setSetting('web_search_enabled', 'false');

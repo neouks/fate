@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import type { ToolDefinition, ExtensionFactory, SessionEntry } from '@earendil-works/pi-coding-agent';
 import type { WebAccessConfig } from './web-access-config.js';
-import { extensionConfig } from './web-access-config.js';
+import { extensionConfig, searchSelection, updateWebAccessConfig, webAccessError } from './web-access-config.js';
 
 type Result = Awaited<ReturnType<ToolDefinition['execute']>>;
 type Pending = { resolve(result: Result): void; reject(error: Error): void; update?: (result: Result) => void };
@@ -65,10 +65,11 @@ export class WebAccessHost {
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('网页扩展启动超时')), 30_000);
       this.failStart = error => { clearTimeout(timer); reject(error); };
-      const failed = () => { clearTimeout(timer); reject(new Error('网页扩展启动失败')); this.pending?.reject(new Error('网页扩展执行中断')); this.pending = undefined; this.fingerprint = ''; };
+      const failed = (error?: Error) => { if (this.worker !== worker) return; clearTimeout(timer); reject(new Error('网页扩展启动失败：' + webAccessError(error ?? new Error('工作线程已退出'), config))); this.pending?.reject(new Error('网页扩展执行中断')); this.pending = undefined; this.fingerprint = ''; };
       worker.on('error', failed);
-      worker.on('exit', () => { if (this.worker === worker) { this.worker = undefined; failed(); } });
+      worker.on('exit', () => { if (this.worker === worker) { failed(); this.worker = undefined; } });
       worker.on('message', (message: {type: string; customType?: string; data?: unknown; result?: Result; update?: Result}) => {
+        if (this.worker !== worker) return;
         try {
           if (message.type === 'ready') { clearTimeout(timer); this.failStart = undefined; resolve(); }
           if (message.type === 'entry') this.publish?.(message.customType!, this.redact(message.data));
@@ -82,16 +83,22 @@ export class WebAccessHost {
   call(config: WebAccessConfig, name: string, args: unknown, entries: readonly SessionEntry[], signal?: AbortSignal, update?: Pending['update']): Promise<Result> {
     const execute = async () => {
       signal?.throwIfAborted();
+      const parameters = name === 'web_search' ? { ...(args as Record<string, unknown>),
+        provider: searchSelection(config, (args as Record<string, unknown>).provider),
+        domainFilter: updateWebAccessConfig(config, {domain_filter: (args as Record<string, unknown>).domainFilter ?? config.domain_filter ?? []}).domain_filter } : args;
       await this.start(config);
       signal?.throwIfAborted();
       return new Promise<Result>((resolve, reject) => {
-        const abort = () => { void this.stop(); };
+        const abort = () => {
+          const pending = this.pending; this.pending = undefined;
+          pending?.reject(new Error(signal?.aborted && signal.reason?.name !== 'TimeoutError' ? '网页工具调用已取消' : '网页工具调用超时，请检查来源与网络连接'));
+          void this.stop();
+        };
         const timeout = setTimeout(abort, 90_000);
         const done = () => { clearTimeout(timeout); signal?.removeEventListener('abort', abort); };
         this.pending = { resolve: result => { done(); resolve(result); }, reject: error => { done(); reject(error); }, update };
         signal?.addEventListener('abort', abort, { once: true });
-        // Keep the upstream schema: explicit domainFilter (including []) wins.
-        const parameters = name === 'web_search' ? { domainFilter: config.domain_filter ?? [], ...(args as Record<string, unknown>) } : args;
+        if (signal?.aborted) { abort(); return; }
         this.worker!.postMessage({ type: 'call', id: randomUUID(), name, args: parameters,
           entries: entries.filter(entry => entry.type === 'custom' && entry.customType === 'web-search-results') });
       });

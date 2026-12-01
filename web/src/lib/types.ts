@@ -1651,7 +1651,7 @@ export interface WebSearchSettings {
   web_search_backend: WebSearchSelection;
   sources: WebSearchSource[];
   default_source: WebSearchSelection;
-  providers: Array<{ id: WebSearchSource; label: string; needs_key: boolean; supports_key: boolean }>;
+  providers: Array<{ id: WebSearchSource; label: string; needs_key: boolean; supports_key: boolean; ready: boolean }>;
   keys_set: Partial<Record<WebSearchSource, boolean>>;
   searxng_url: string;
   domain_filter: string[];
@@ -1661,7 +1661,6 @@ export interface WebSearchSettings {
 }
 export interface WebSearchSettingsPatch {
   web_search_enabled: boolean;
-  agent_roles?: string[];
   sources?: WebSearchSource[];
   default_source?: WebSearchSelection;
   api_keys?: Partial<Record<WebSearchSource, string>>;
@@ -1672,6 +1671,9 @@ export interface WebSearchSettingsPatch {
   clear_proxy?: boolean;
 }
 export interface WebSearchTest {
+  sources?: string[];
+  domain_filter?: string[];
+  warnings?: string[];
   ok: boolean;
   error?: string;
   count?: number;

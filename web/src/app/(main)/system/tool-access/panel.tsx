@@ -161,7 +161,7 @@ export default function ToolAccessPanel({ initialAgentKey }: { initialAgentKey?:
             {group.capability === "web_search" && !data.capabilities.web_search_enabled && (
               <FieldDescription>
                 系统网络搜索已关闭。
-                <Button variant="link" size="sm" onClick={() => openSystemSettings("settings")}>
+                <Button variant="link" size="sm" onClick={() => openSystemSettings("web-search")}>
                   前往开启
                 </Button>
               </FieldDescription>
@@ -174,6 +174,11 @@ export default function ToolAccessPanel({ initialAgentKey }: { initialAgentKey?:
                 onClick={() => void change([{ kind: "capability", key: group.capability!, enabled: true }])}
               >
                 开启此 Agent 的{group.name}能力
+              </Button>
+            )}
+            {group.capability === "web_search" && (
+              <Button variant="outline" size="sm" onClick={() => openSystemSettings("web-search")}>
+                配置搜索来源
               </Button>
             )}
             <FieldDescription>勾选工具时自动开启对应能力。</FieldDescription>

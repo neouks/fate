@@ -902,7 +902,7 @@ export const api = {
   // Run a real "test" search with the given (or saved) config to verify it works.
   webSearchSettings: () => get<WebSearchSettings>("/settings/web-search"),
   saveWebSearchSettings: (patch: WebSearchSettingsPatch) => put<WebSearchSettings>("/settings/web-search", patch),
-  testWebSearch: (patch: Partial<WebSearchSettingsPatch> & { query: string; source?: WebSearchSettings["default_source"] }) => post<WebSearchTest>("/settings/web-search/test", patch),
+  testWebSearch: (patch: Partial<WebSearchSettingsPatch> & { query: string; source?: WebSearchSettings["default_source"] | "all" }) => post<WebSearchTest>("/settings/web-search/test", patch),
   testGlobalProxy: (proxy: string) => post<GlobalProxyProbeResult>(`/settings/global-proxy/test`, { proxy }),
   chatMentions: (kind: string, query: string, signal?: AbortSignal, cursor = "") =>
     http<{ items: ChatMention[]; next_cursor?: string }>(

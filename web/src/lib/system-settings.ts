@@ -2,6 +2,7 @@ export const SYSTEM_SETTING_KEYS = [
   "llm",
   "agents",
   "tool-access",
+  "web-search",
   "mcp",
   "skills",
   "tools",
@@ -37,6 +38,6 @@ export function closeSystemSettings() {
   window.history.replaceState(null, "", systemSettingsURL(window.location.href, null));
 }
 export function legacySettingsSection(path: string): SystemSettingKey | null {
-  const match = path.replace(/\/+$/, "").match(/^\/system\/(llm|agents|tool-access|mcp|skills|tools|logs|settings)(?:\/detail)?$/);
+  const match = path.replace(/\/+$/, "").match(/^\/system\/(llm|agents|tool-access|web-search|mcp|skills|tools|logs|settings)(?:\/detail)?$/);
   return match ? (match[1] as SystemSettingKey) : null;
 }

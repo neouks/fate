@@ -2,7 +2,7 @@
 import { Suspense, useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import { useSearchParams } from "next/navigation";
-import { Brain, Bot, Plug, Sparkles, Wrench, ScrollText, Settings2, Palette, ShieldCheck } from "lucide-react";
+import { Brain, Bot, Plug, Sparkles, Wrench, ScrollText, Settings2, Palette, ShieldCheck, Globe } from "lucide-react";
 import { SettingsDialog, SettingsPanel } from "@/components/settings-dialog";
 import { Button } from "@/components/ui/button";
 import { SettingsPanelActive } from "./panel-scope";
@@ -16,6 +16,7 @@ const panels = {
   llm: dynamic(() => import("@/app/(main)/system/llm/panel"), { loading }),
   agents: dynamic(() => import("@/app/(main)/system/agents/panel"), { loading }),
   "tool-access": dynamic(() => import("@/app/(main)/system/tool-access/panel"), { loading }),
+  "web-search": dynamic(() => import("@/app/(main)/system/web-search/panel"), { loading }),
   mcp: dynamic(() => import("@/app/(main)/system/mcp/panel"), { loading }),
   skills: dynamic(() => import("@/app/(main)/system/skills/panel"), { loading }),
   tools: dynamic(() => import("@/app/(main)/system/tools/panel"), { loading }),
@@ -30,6 +31,7 @@ const sections = [
   { key: "llm", label: "模型配置", icon: Brain },
   { key: "agents", label: "Agent", icon: Bot },
   { key: "tool-access", label: "工具授权", icon: ShieldCheck },
+  { key: "web-search", label: "网络搜索", icon: Globe },
   { key: "mcp", label: "MCP", icon: Plug },
   { key: "skills", label: "Skill", icon: Sparkles },
   { key: "tools", label: "工具目录", icon: Wrench },
