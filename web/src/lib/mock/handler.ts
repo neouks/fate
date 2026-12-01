@@ -42,6 +42,7 @@ import type {
   TaskLLMResolution,
   TaskScopeRow,
   TaskTemplate,
+  AgentPromptTemplate,
   Tool,
 } from "../types";
 import * as D from "./data";
@@ -75,6 +76,8 @@ let mockRetryPolicy: LLMRetryPolicy = {
   intent: { attempts: 0, interval_ms: 0 },
 };
 const mockTaskTemplates = structuredClone(D.taskTemplates);
+const mockPromptTemplates = new Map<string, AgentPromptTemplate[]>();
+let nextPromptTemplateID = 1;
 const mockTaskCategories = structuredClone(D.taskCategories);
 const mockConversations = structuredClone(D.conversations);
 const mockChatMessages = structuredClone(D.conversationMessages);
@@ -2907,6 +2910,41 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/llm/pool" && m === "GET") return D.llmPool;
   if (seg[0] === "llm" && seg[1] === "profiles" && seg.length === 3 && m === "DELETE")
     return { deleted: Number(seg[2]) };
+
+  // Per-Agent prompt presets never mutate the active prompt or version history.
+  if (seg[0] === "agents" && seg[2] === "prompt-templates") {
+    const key = seg[1];
+    if (!D.agents.some(agent => agent.key === key)) throw new Error("Agent 不存在或已删除");
+    const rows = mockPromptTemplates.get(key) ?? [];
+    const id = seg[3] === undefined ? undefined : Number(seg[3]);
+    if (seg[3] !== undefined && (!/^[1-9]\d*$/.test(seg[3]) || !Number.isSafeInteger(id))) throw new Error("无效的模板编号");
+    if (m === "GET" && id === undefined) return { templates: structuredClone(rows) };
+    const previous = rows.find(row => row.id === id);
+    if (id !== undefined && !previous) throw new Error("提示词模板不存在");
+    if (m === "DELETE" && id !== undefined) {
+      mockPromptTemplates.set(key, rows.filter(row => row.id !== id));
+      return { deleted: id };
+    }
+    if ((m === "POST" && id === undefined) || (m === "PATCH" && id !== undefined)) {
+      if (!Object.keys(b).length || Object.keys(b).some(field => !["name", "template"].includes(field))) throw new Error("模板只接受 name 和 template 字段");
+      const input = { name: previous?.name ?? "", template: previous?.template ?? "" };
+      for (const field of ["name", "template"] as const) {
+        if (m === "PATCH" && !Object.hasOwn(b, field)) continue;
+        const raw = b[field];
+        if (typeof raw !== "string" || raw.includes("\0") || !raw.trim()) throw new Error(field === "name" ? "模板名称必须是非空文本" : "提示词必须是非空文本");
+        const text = field === "name" ? normalizedTemplateName(raw) : raw;
+        const limit = field === "name" ? 120 : 128000;
+        if (Array.from(text).length > limit) throw new Error(`最多 ${limit} 个字符`);
+        input[field] = text;
+      }
+      if (rows.some(row => row.id !== id && row.name.toLowerCase() === input.name.toLowerCase())) throw new Error("此 Agent 的模板名称已存在");
+      const now = new Date().toISOString();
+      const row: AgentPromptTemplate = { id: id ?? nextPromptTemplateID++, created_at: previous?.created_at ?? now, updated_at: now, ...input };
+      mockPromptTemplates.set(key, [row, ...rows.filter(entry => entry.id !== row.id)]);
+      return structuredClone(row);
+    }
+    throw new Error("不支持的模板操作");
+  }
 
   // ── agents ──
   if (seg[0] === "agents" && seg[2] === "tool-access") {

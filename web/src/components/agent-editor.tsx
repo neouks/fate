@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { openSystemSettings } from "@/lib/system-settings";
+import { AgentPromptTemplateLibrary } from "@/components/agent-prompt-template-library";
 import { toast } from "sonner";
 import { EyeIcon, GitCompareIcon, InfoIcon, PencilIcon, RotateCcwIcon, SaveIcon, Trash2Icon, XIcon } from "lucide-react";
 
@@ -287,7 +288,14 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
             </div>
           </div>
 
-          <Textarea className="font-mono text-xs" rows={16} value={prompt}
+          <AgentPromptTemplateLibrary agentKey={agentKey} agentName={detail.agent.name} prompt={prompt}
+            onApply={template => {
+              setPrompt(template);
+              setPreview("");
+              toast.success("已填入提示词编辑器，确认后点击「保存为新版本」生效");
+            }} />
+
+          <Textarea aria-label="Agent 提示词" className="font-mono text-xs" rows={16} value={prompt}
             placeholder="留空则使用内置默认提示词" onChange={(e) => setPrompt(e.target.value)} />
 
           <div className="flex flex-wrap gap-2">

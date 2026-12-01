@@ -99,6 +99,7 @@ import type {
   TaskNode,
   TaskScopeRow,
   TaskTemplate,
+  AgentPromptTemplate,
   TokenTotal,
   TokenUsage,
   Tool,
@@ -1034,6 +1035,14 @@ export const api = {
   // ---- agents ----
   agents: () => get<{ agents: Agent[] }>("/agents").then((r) => arr(r.agents)),
   getAgent: (key: string) => get<AgentDetail>(`/agents/${key}`),
+  agentPromptTemplates: (key: string, signal?: AbortSignal) =>
+    get<{ templates: AgentPromptTemplate[] }>(`/agents/${encodeURIComponent(key)}/prompt-templates`, { signal }).then(r => arr(r.templates)),
+  createAgentPromptTemplate: (key: string, input: Pick<AgentPromptTemplate, "name" | "template">) =>
+    post<AgentPromptTemplate>(`/agents/${encodeURIComponent(key)}/prompt-templates`, input),
+  updateAgentPromptTemplate: (key: string, id: number, input: Partial<Pick<AgentPromptTemplate, "name" | "template">>) =>
+    patch<AgentPromptTemplate>(`/agents/${encodeURIComponent(key)}/prompt-templates/${id}`, input),
+  deleteAgentPromptTemplate: (key: string, id: number) =>
+    del<{ deleted: number }>(`/agents/${encodeURIComponent(key)}/prompt-templates/${id}`),
   createAgent: (key: string, name: string, description = "") => post<Agent>("/agents", { key, name, description }),
   updateAgent: (key: string, name: string, description = "") =>
     patch<{ ok: boolean }>(`/agents/${key}`, { name, description }),

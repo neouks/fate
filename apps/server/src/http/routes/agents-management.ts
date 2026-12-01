@@ -1,4 +1,5 @@
 import {GENERIC_WRAPUP} from '../../agent/prompts.js';
+import {registerAgentPromptTemplateRoutes} from './agent-prompt-templates.js';
 import {ACTIVE_ROLES} from '../../agent/tool-registry.js';
 import {roleSupportsMcp} from '../../agent/resource-policy.js';
 import type {FastifyInstance} from 'fastify';
@@ -29,6 +30,7 @@ async function bindings(db:Database,id:number,key:string) {
   return {mcp:roleSupportsMcp(key)?mcp.rows.map(r=>Number(r.resource_id)):[],skill:skill.rows.map(r=>String(r.skill_name))};
 }
 export function registerAgentManagementRoutes(app:FastifyInstance) {
+  registerAgentPromptTemplateRoutes(app);
   app.get('/api/agents',async()=>{
     const agents=await app.db.platform().listAgents();
     const counts=(await app.db.query(`SELECT a.key,

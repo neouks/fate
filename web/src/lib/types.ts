@@ -51,6 +51,14 @@ export interface TaskCategory {
   updated_at: string;
 }
 
+export interface AgentPromptTemplate {
+  id: number;
+  name: string;
+  template: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface TaskTemplate {
   id: number;
   name: string;

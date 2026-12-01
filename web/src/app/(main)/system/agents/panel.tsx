@@ -284,7 +284,7 @@ export default function AgentsPage({initialAgentKey}:{initialAgentKey?:string} =
                 </SheetTitle>
                 <SheetDescription>{editing.description || "提示词、配置、可见资源与工具绑定"}</SheetDescription>
               </SheetHeader>
-              <AgentEditor agentKey={editing.key} onSaved={reload} />
+              <AgentEditor key={editing.key} agentKey={editing.key} onSaved={reload} />
             </>
           )}
         </SheetContent>
