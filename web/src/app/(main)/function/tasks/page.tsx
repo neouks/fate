@@ -1350,8 +1350,8 @@ const TaskRow = React.memo(function TaskRow({
         className="text-right text-xs whitespace-nowrap tabular-nums"
       >
         {task.tokens ? (
-          <div className="flex flex-col items-end gap-1">
-            <TokenSummary usage={task.tokens} title={tokenBreakdown(task.tokens).incomplete ? "已记录用量" : undefined} />
+          <div className="ml-auto flex w-max items-center gap-3">
+            <TokenSummary className="shrink-0 flex-nowrap" usage={task.tokens} title={tokenBreakdown(task.tokens).incomplete ? "已记录用量" : undefined} />
             <span className="flex items-baseline gap-1 text-muted-foreground">
               缓存命中率 <CacheHitValue sample={cacheSample(task.tokens)} />
             </span>
