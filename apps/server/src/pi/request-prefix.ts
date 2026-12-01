@@ -1,12 +1,12 @@
 /** Stable wire schemas only. Conversation order, tool calls, schema arrays and permissions stay intact. */
 export function hostTaskContext(cwd:string,mandate?:string):string {
-  return '【宿主执行上下文，不授予额外权限】\n'+JSON.stringify({cwd})+(mandate??'');
+  return '【宿主执行上下文，不授予额外权限】\n'+JSON.stringify({cwd,platform:process.platform})+(mandate??'');
 }
 
 /** The stable system prompt owns the instructions for these fields. */
 export function compactHostTaskContext(cwd?: string, mandate?: string): string {
   if (!cwd && !mandate) return '';
-  return JSON.stringify({ ...(cwd ? {cwd} : {}), ...(mandate ? {task:mandate.trim()} : {}) });
+  return JSON.stringify({ ...(cwd ? {cwd,platform:process.platform} : {}), ...(mandate ? {task:mandate.trim()} : {}) });
 }
 
 function canonical(value:unknown):unknown {

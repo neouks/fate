@@ -316,7 +316,7 @@ export function todoWriteTool(ctx: ToolRunContext) {
               type: "object",
               properties: {
                 content: { type: "string" },
-                intent_id: { type: "integer", minimum: 1, maximum: 999999999999999, description: "可选，关联本任务意图；界面据其实际状态显示执行进度，保留原始计划状态。" },
+                intent_id: { type: "integer", minimum: 1, maximum: 999999999999999, description: "可选，只能填本任务 kind=intent 的节点 ID，不能填 goal/fact/finding ID。目标复核等未关联意图的待办请省略此字段；界面据意图实际状态显示执行进度。" },
                 review: {...directionReviewSchema,description:"重要线索的方向复核。关闭前读取引用证据与范围；暂缓填写恢复条件。普通待办可省略。"},
                 status: { type: "string", enum: ["pending", "in_progress", "completed"] },
               },
@@ -339,8 +339,12 @@ export function todoWriteTool(ctx: ToolRunContext) {
           await db.query('SELECT pg_advisory_xact_lock($1)',[-c.expID]);
           const linkedIDs=[...new Set(args.todos.flatMap(t=>t.intent_id===undefined?[]:[t.intent_id]))];
           if(linkedIDs.length){
-            const linked=await db.query("SELECT id FROM exploration_nodes WHERE exploration_id=$1 AND kind='intent' AND id=ANY($2::bigint[]) AND exploration_node_readable($1,id)",[c.expID,linkedIDs]);
-            if(linked.rows.length!==linkedIDs.length)throw new Error('Todo 只能关联本任务中可读取的意图');
+            const linked=await db.query("SELECT id,kind FROM exploration_nodes WHERE exploration_id=$1 AND id=ANY($2::bigint[]) AND exploration_node_readable($1,id)",[c.expID,linkedIDs]);
+            const invalid=linkedIDs.flatMap(id=>{
+              const row=linked.rows.find(row=>Number(row.id)===id);
+              return row?.kind==='intent'?[]:[`#${id}（${row?row.kind:'不在本任务可读范围'}）`];
+            });
+            if(invalid.length)throw new Error(`Todo 的 intent_id 仅接受意图节点；无效引用：${invalid.join('、')}。目标/事实待办请省略 intent_id，并在 content 中保留引用；未保存任何修改。`);
           }
           await validateDirectionReviews({...c,db,plannerState:async()=>history},args.todos);
           await db.query("UPDATE explorations SET planner_todos=$2::jsonb WHERE id=$1",[c.expID,JSON.stringify(args.todos)]);

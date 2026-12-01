@@ -37,7 +37,7 @@ export const TOOL_DESCRIPTIONS: Record<string, string> = {
   kill_work: '当前方向明确无意义、重复、越界或被取消时直接终止，保留已写回事实与 findings；以回执确认停止。已完成的正常结束，不以 kill 代替完成，不反复纠偏。',
   ask_user:HUMAN_INPUT_RULES,
   steer_work: '使用结构化 correction 在原目标、原授权内调整方法（adjust_method）、缩减原验收项（stop_criteria）或引用已有事实（reuse_evidence）。criterion_indices 引用原 acceptance 的 0 起始索引。发现参数错误、方法不适配或重复失败时优先纠正原 Worker 的方法；不新增目标、验收项、资产范围或工具授权。重复纠偏不再提交，收尾或完成后禁止纠偏；明确无意义或重复的方向直接 kill_work。',
-  todo_write: '保存跨轮依赖待办；有依赖的步骤仅在前置满足后下发。',
+  todo_write: '保存跨轮依赖待办；有依赖的步骤仅在前置满足后下发。intent_id 可省略，填写时仅接受本任务意图节点，不能填目标或事实 ID；目标复核等待办把引用写在 content 中。',
   set_goals: '仅保存目标栏要求的最终结果，不从描述扩写、不把探索步骤当作目标。新任务 Goals 阶段须逐字提供 source_quote；Main 追加保持原有接口。成功返回即已保存。',
   set_constraints: CONSTRAINT_TOOL_DESCRIPTION,
   register_user_target: '登记用户明确授权的目标边界；不得从发现结果推断授权。',

@@ -372,7 +372,7 @@ export class AgentRunner {
       });
       api.on('before_agent_start',async (event,context)=>{
         if(opts.liveAllowedSkills){const names=await opts.liveAllowedSkills();event.systemPromptOptions.skills=event.systemPromptOptions.skills.filter(s=>names.includes(s.name));}
-        if(opts.contextLayout)event.systemPromptOptions.sections.cwd='实际工作目录见本次宿主执行上下文的 cwd；相对路径由工具在该目录解析。';
+        if(opts.contextLayout)event.systemPromptOptions.sections.cwd='实际工作目录和操作系统见宿主执行上下文的 cwd/platform；相对路径在当前 cwd 下解析，不自动定位任务根目录；读取其他意图的文件先核对实际路径。使用系统命令前核对平台与可用命令；darwin 为 macOS，默认 BSD 工具，不假定存在 GNU shuf 或 GNU grep 扩展。';
         if(opts.persistBoundaryContext)try{
           const draft=boundarySnapshot(context.sessionManager.buildSessionProjection().messages,await opts.boundaryContext?.()??'');
           if(draft)return {message:draft};
