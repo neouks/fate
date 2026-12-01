@@ -56,5 +56,6 @@ export function seriesTrafficPrompt(role:string,tools:readonly string[]):string 
 }
 
 export function seriesRuntimeToolPrompt(role:string,cwd:string,tools:readonly string[]):string {
+ if(role==='reporter')return '';
  return seriesTrafficPrompt(role,tools)+seriesArtifactPrompt(role,cwd)+seriesExecutionPrompt(role,tools);
 }

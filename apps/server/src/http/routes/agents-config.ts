@@ -4,7 +4,7 @@ import {registerAgentToolLoadingRoutes} from './agent-tool-loading.js';
 import {previewRoleTools} from '../../agent/tool-catalog.js';
 import {assertActiveRole} from '../../agent/retired-roles.js';
 import {platformPolicy} from '../../pi/platform-policy.js';
-import {builtinPrompt,renderPrompt,hostProtocol,PROMPT_VERSION,resolveRolePrompt} from '../../agent/prompts.js';
+import {builtinPrompt,renderPrompt,hostProtocol,builtinPromptVersion,resolveRolePrompt} from '../../agent/prompts.js';
 import {textSize} from '../../agent/prompt-diagnostics.js';
 // 批次 C3：agent 运行配置 / 收尾词 / 任务级超时收尾词 / 提示词恢复与预览 / P3 触发器。
 // 对齐前端 web/src/lib/api.ts 的 saveAgentConfig/saveAgentWrapup/resetAgentWrapup/
@@ -28,7 +28,7 @@ function builtinWrapup(key: string): string {
   if (key === "planner") return PLANNER_WRAPUP;
   if (key === "worker") return WORKER_WRAPUP;
   if (key === "mainagent") return MAIN_WRAPUP;
-  return GENERIC_WRAPUP;
+  return key==='reporter'?'':GENERIC_WRAPUP;
 }
 
 /** agent key → 内置默认任务级超时收尾词（空串=不支持；仅 worker/planner）。 */
@@ -262,7 +262,7 @@ export function registerAgentConfigRoutes(app: FastifyInstance): void {
     const resolved = await resolveRolePrompt(db(), key);
     const candidate = builtinPrompt(key);
     return { rendered, stages:key==='goals'?(['combined'] as const).map(phase=>({phase,rendered:renderPrompt(b['template'] as string,goalsStageVariables(values.Goal??'示例目标',values.Description??values.EngagementDescription??'示例描述',phase as 'combined')),host_protocol:hostProtocol(key),context:'同一 Goals 会话：目标与描述作为输入，按上游提示词处理；工具以实际配置为准' })):undefined, platform_policy:await platformPolicy(db(),key), candidate: candidate === null ? null : renderPrompt(candidate, values),
-      configured_source: resolved.source, builtin_version: PROMPT_VERSION, host_protocol: hostProtocol(key),
+      configured_source: resolved.source, builtin_version: builtinPromptVersion(key), host_protocol: hostProtocol(key),
       diagnostics: { role_body: {...textSize(rendered),source:'preview_template'},
         host_protocol: {...textSize(hostProtocol(key)),source:'host'},
         task_context:{status:'not_assembled_in_template_preview'},

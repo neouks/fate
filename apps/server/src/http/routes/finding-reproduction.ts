@@ -57,7 +57,7 @@ export function registerFindingReproductionRoutes(app:FastifyInstance){
    const triggered=(await tx.query(`SELECT r.id,r.conversation_id FROM conversation_runs r JOIN conversations c ON c.id=r.conversation_id WHERE c.agent_key='reporter' AND r.status IN ('queued','running') AND EXISTS(SELECT 1 FROM agent_trigger_events e WHERE e.event_key=ANY(r.event_keys) AND e.kind='finding' AND (e.payload->>'finding_id')::bigint=$1) ORDER BY r.id LIMIT 1`,[f.id])).rows[0];
    if(triggered)return (await tx.query('INSERT INTO finding_report_jobs(finding_id,conversation_id,run_id,evidence_version,report_revision) VALUES($1,$2,$3,$4,$5) ON CONFLICT(finding_id,run_id) DO UPDATE SET finding_id=EXCLUDED.finding_id RETURNING *',[f.id,triggered.conversation_id,triggered.id,f.evidence_version,f.report_revision])).rows[0]!;
    const c=await app.engine.conversations.create('reporter',`整理漏洞 #${f.id}`,null,Number(f.task_id),tx);
-   const run=await app.engine.conversations.enqueue(Number(c.id),`请读取漏洞 #${f.id}，按 Reporter 提示词整理报告，保留复现步骤和原始证据。历史过程只引用逐字证据或真实 traffic_id，保留步骤 ID。${REPORTER_SAVE_GUIDANCE}`,[],randomUUID(),tx);
+   const run=await app.engine.conversations.enqueue(Number(c.id),`请读取漏洞 #${f.id}，用通俗中文整理简短报告，保留复现步骤和原始证据。历史过程只引用逐字证据或真实 traffic_id，保留步骤 ID。${REPORTER_SAVE_GUIDANCE}`,[],randomUUID(),tx);
    return (await tx.query('INSERT INTO finding_report_jobs(finding_id,conversation_id,run_id,evidence_version,report_revision) VALUES($1,$2,$3,$4,$5) RETURNING *',[f.id,c.id,run.run_id,f.evidence_version,f.report_revision])).rows[0]!;
   });if(typeof app.engine.conversations.pump==='function')void app.engine.conversations.pump().catch(()=>{});return reply.code(202).send(job);
  });

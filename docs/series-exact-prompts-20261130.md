@@ -1,5 +1,8 @@
 # SERIES Agent 提示词原文迁移核验
 
+> 2026-12-01：Reporter 已按要求恢复为移植前的 FATE `reporter-natural-http-v2`（`bd679986^`）。下文 Reporter 部分仅保留移植历史；当前正文、宿主协议、结构化保存及收尾逻辑使用 FATE 版本，其他角色仍使用 Series 版本。已有数据库通过一次性迁移恢复 Reporter，并保留历史；新数据库不再对 Reporter 执行 Series 迁移。
+
+
 上游：[`neouks/series@f34b7365da0e`](https://github.com/neouks/series/tree/f34b7365da0e86646674d6891e0f204564fc5123)。固定提交，不随远程分支漂移。
 
 迁移现有 Goals、Planner、Main Agent、Worker、Auto、Pentest、Reporter 共 7 个角色。逐字保留原文（包括空格、标点、Markdown、重复表述），差异只通过 `tool-adaptations.json` 中的精确替换产生；每次替换验证命中次数，原文验证 SHA-256。收尾、超时、统一语言和角色固定追加段同样保存原文。

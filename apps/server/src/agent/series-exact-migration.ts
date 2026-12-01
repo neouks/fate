@@ -4,13 +4,14 @@ import {SERIES_PROMPT_VERSION,SERIES_PROMPT_KEYS,SERIES_ROLE_PROMPTS,SERIES_WRAP
 /** Explicit one-time replacement requested by the operator. History and old
  * closing prompts are retained; later edits/rollbacks survive future startups. */
 export async function migrateExactSeriesPrompts(db:Database){
+ const roles=SERIES_PROMPT_KEYS.filter(key=>key!=='reporter');
  await db.transaction(async tx=>{
   await tx.query('SELECT pg_advisory_xact_lock(4200000018)');
   if(await tx.platform().getSetting(SERIES_PROMPT_VERSION)==='done')return;
   const rows=(await tx.query(`SELECT a.id,a.key,a.current_prompt_id,a.wrapup_prompt,a.task_timeout_wrapup_prompt,p.template_text
    FROM agents a LEFT JOIN agent_prompts p ON p.id=a.current_prompt_id
-   WHERE a.key=ANY($1::text[]) ORDER BY a.key FOR UPDATE OF a`,[[...SERIES_PROMPT_KEYS]])).rows;
-  for(const key of SERIES_PROMPT_KEYS)if(!rows.some(row=>row.key===key))throw new Error(`Series prompt migration: missing agent ${key}`);
+   WHERE a.key=ANY($1::text[]) ORDER BY a.key FOR UPDATE OF a`,[roles])).rows;
+  for(const key of roles)if(!rows.some(row=>row.key===key))throw new Error(`Series prompt migration: missing agent ${key}`);
   await tx.platform().setSetting(SERIES_PROMPT_VERSION+'_previous',JSON.stringify(rows));
   for(const row of rows){
    const role=row.key as typeof SERIES_PROMPT_KEYS[number],template=SERIES_ROLE_PROMPTS[role];
