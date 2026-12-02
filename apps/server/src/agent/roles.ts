@@ -482,7 +482,8 @@ async function runPlannerSession(input:PlannerRoundInput,history?:PlannerHistory
       await input.hooks.assertOwnership?.(db);
       const task=(await db.query('SELECT *,task_display_status(id) AS display_status FROM tasks WHERE id=$1 AND deleted_at IS NULL',[taskID])).rows[0];
       if(!task||Number(task.exploration_id)!==expID)throw new Error('Planner 任务已删除或归属变化');
-      const state=plannerCurrentState(await buildGraphOverview(ctx,{currentOnly:true}),todos.get(expID));
+      const currentOverview=await buildGraphOverview(ctx,{currentOnly:true});
+      const state=plannerCurrentState(currentOverview,currentOverview.todos);
       const waiting=await pendingHumanInputSources(db,taskID);
       if(waiting.length)state.waiting_for_input=waiting;
       const convergence=await plannerConvergenceState(db,taskID,expID,{forPrompt:true});

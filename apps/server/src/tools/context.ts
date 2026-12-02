@@ -18,6 +18,12 @@ export interface TodoItem {
   status: "pending" | "in_progress" | "completed";
 }
 export const todoVersion = (todos: readonly TodoItem[]) => createHash('sha256').update(stableJSON(todos)).digest('hex');
+export async function readTodoSnapshot(db:Database,expID:number) {
+  const row=(await db.query<{planner_todos:TodoItem[]}>('SELECT planner_todos FROM explorations WHERE id=$1',[expID])).rows[0];
+  if(!row)throw new Error('任务探索不存在');
+  const todos=row.planner_todos??[];
+  return {todos,todos_version:todoVersion(todos),todos_total:todos.length};
+}
 export class TodoStore {
   constructor(private db?: Database) {}
   async load(expID: number): Promise<void> {

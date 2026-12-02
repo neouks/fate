@@ -9,7 +9,7 @@ import {graphProjection,nodeProjectionCounts} from '../db/graph-projection.js';
 
 import { domainTool, clampOutput } from "./define.js";
 import type { ToolRunContext } from "./context.js";
-import {todoVersion,type TodoItem} from './context.js';
+import {readTodoSnapshot} from './context.js';
 import {workerCapabilities} from '../agent/worker-capabilities.js';
 
 interface OverviewOptions {
@@ -64,10 +64,13 @@ export async function buildGraphOverview(
     rule:progress.goalOperator==='OR'?'任一目标通过有效证据验收即可结束任务，无需完成其余目标':'全部目标通过有效证据验收才可结束任务'};
   overview.scheduling=await executionSnapshot(c.db,c.taskID);
   if(!opts.summaryOnly){
-    const todos=((await c.db.query('SELECT planner_todos FROM explorations WHERE id=$1',[c.expID])).rows[0]?.planner_todos??[]) as TodoItem[];
-    overview.todos=todos.slice(0,20).map(t=>({...t,content:t.content.slice(0,180)}));
-    overview.todos_version=todoVersion(todos);
-    overview.todos_total=todos.length;
+    const snapshot=await readTodoSnapshot(c.db,c.expID);
+    Object.assign(overview,snapshot);
+    if(!opts.currentOnly){
+      overview.todos=snapshot.todos.slice(0,20).map(t=>({...t,content:t.content.slice(0,180)}));
+      overview.todos_preview=true;
+      overview.todos_read={tool:'graph_overview',arguments:{view:'todos'}};
+    }
     if(c.role==='planner'&&!opts.localOnly&&!opts.currentOnly)overview.worker_capabilities=await workerCapabilities(c);
   }
   return overview;
@@ -229,7 +232,7 @@ async function buildGraphProjection(c:ToolRunContext,opts:OverviewOptions):Promi
   return overview;
 }
 
-interface GraphOverviewArgs {view?:'summary'|'recent';}
+interface GraphOverviewArgs {view?:'summary'|'recent'|'todos';}
 
 export function graphOverviewTool(ctx: ToolRunContext, opts: OverviewOptions = {}) {
   return domainTool<GraphOverviewArgs>(
@@ -239,9 +242,10 @@ export function graphOverviewTool(ctx: ToolRunContext, opts: OverviewOptions = {
         "读取当前探索态势：目标状态、frontier、在跑/近期意图、近期事实、漏洞数、覆盖度（planner 决策的输入）。" +
         "只读、可随时刷新。",
       promptSnippet: "读取探索态势总览",
-      parameters: { type: 'object', properties: {view:{type:'string',enum:['summary','recent'],description:'默认 summary：计数和目标索引；recent：近期节点、覆盖与待办摘要。详情使用 context_search/context_get。'}} },
+      parameters: { type: 'object', properties: {view:{type:'string',enum:['summary','recent','todos'],description:'默认 summary：计数和目标索引；recent：近期节点、覆盖与待办摘要；todos：完整待办原文及 todos_version（含空列表），写入冲突或修改内容前使用。超长结果按工具返回的 output 引用续读。'}} },
       readOnly: true,
       async run(args, c) {
+        if(args.view==='todos')return readTodoSnapshot(c.db,c.expID);
         return buildGraphOverview(c, {...opts,summaryOnly:args.view!=='recent'});
       },
     },
