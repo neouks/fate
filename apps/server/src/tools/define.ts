@@ -9,6 +9,7 @@ import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent
 import type { ToolRunContext } from "./context.js";
 import {saveToolOutput} from '../evidence/tool-outputs.js';
 import {ToolResultError} from './errors.js';
+import {normalizeToolArguments} from './arguments.js';
 
 export const MAX_TOOL_OUTPUT = 20 * 1024;
 
@@ -79,6 +80,7 @@ export interface DomainToolSpec<T> {
 }
 
 export function domainTool<T>(spec: DomainToolSpec<T>, ctx: ToolRunContext) {
+  const parameters = roleToolParameters(spec.name,spec.parameters,ctx.role);
   return defineTool({
     name: spec.name,
     label: spec.name,
@@ -88,8 +90,11 @@ export function domainTool<T>(spec: DomainToolSpec<T>, ctx: ToolRunContext) {
     // Domain writes must preserve model order: evidence -> finding -> summary.
     // A sequential tool serializes its entire native batch, including MCP/bash.
     executionMode: spec.readOnly === true ? 'parallel' : 'sequential',
-    parameters: roleToolParameters(spec.name,spec.parameters,ctx.role) as ToolDefinition["parameters"],
-    ...(spec.prepareArguments ? { prepareArguments: spec.prepareArguments } : {}),
+    parameters: parameters as ToolDefinition["parameters"],
+    prepareArguments(input: unknown) {
+      const normalized = normalizeToolArguments(input, parameters);
+      return spec.prepareArguments ? spec.prepareArguments(normalized) : normalized as T;
+    },
     annotations: {
       readOnlyHint: spec.readOnly === true,
       idempotentHint: spec.idempotent === true,

@@ -50,6 +50,12 @@ export function reportFindingTool(ctx: ToolRunContext) {
         ],
         dependencies:{distinct_from:['distinct_reason'],distinct_reason:['distinct_from']},
       },
+      prepareArguments(input) {
+        const args=input as ReportFindingArgs;
+        if(worker&&args&&args.finding_id===undefined&&args.reproduction!==undefined)
+          throw new Error('Worker 创建漏洞不接收 reproduction。新建请提供 vulnclass、severity、summary、evidence，可附 traffic_refs；不要为此猜测 finding_id/evidence_version。补正已有记录才使用这些字段和 reproduction。');
+        return args;
+      },
       // This operation owns its DB transaction and publishes only after commit.
       transactional: false,
       async run(args, c) {
