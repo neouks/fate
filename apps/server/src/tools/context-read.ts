@@ -182,11 +182,13 @@ function checkReadVersion(item:RecallItem,version:number|undefined,view:string){
   if(item.version===undefined||item.version===version)return;
   if(version===undefined){const {version:ignored,...retry}=item;throw new ReadSelectionRequired('此引用不使用图节点 version；移除此参数后读取。',[retry]);}
   // A new version is a new coordinate space. Never carry its old offset/cursor.
-  throw new ReadVersionChanged(item.version,version,{ref:item.ref,view,version,field:item.field??'',offset:0,...(item.max_chars!==undefined?{max_chars:item.max_chars}:{})});
+  // The old field may not exist in the new document (or may never have existed).
+  // A root read is always valid; let that snapshot provide verified field choices.
+  throw new ReadVersionChanged(item.version,version,{ref:item.ref,view,version,field:'',offset:0,...(item.max_chars!==undefined?{max_chars:item.max_chars}:{})});
 }
 export function contextGetTool(c:ToolRunContext){return domainTool<RecallArgs>({name:'context_get',readOnly:true,
   description:'按引用分页读取。detail=详情，output=输出，parents=上游，members=冷图成员。原样传 next_item 续读；仅在确需更长时指定 max_chars。field 选 JSON Pointer，省略或空串读整个视图，切换字段从 offset=0 开始。证据字段见 read_options。offset 按 Unicode 字符计数；来源任务只读。',
-  parameters:{type:'object',properties:{items:{type:'array',minItems:1,maxItems:5,items:{type:'object',properties:{ref:{type:'string',pattern:'^((node|activity|operation):[1-9][0-9]*|session:[a-zA-Z0-9_-]+|(output|attachment|traffic):.+)$'},view:{type:'string',enum:['summary','detail','output','parents','members']},field:{type:'string',default:'',description:'JSON Pointer，如 /payload/evidence。省略或空串始终读取整个视图；原样使用 next_item。'},offset:{type:'integer',minimum:0},max_chars:{type:'integer',minimum:1,maximum:24000,description:'本条 Unicode 字符上限，限图谱引用。'},version:{type:'integer',minimum:0,description:'可选，锁定图节点版本。首次或重新读取最新版本时省略；按 next_item 续页时原样保留。版本冲突使用 read_options 从 offset=0 重读，不猜版本；session: 不传。'},cursor:{type:'string',description:'关系页游标，沿用 next_item。'}},required:['ref'],allOf:[{not:{required:['ref','max_chars'],properties:{ref:{pattern:'^(output|attachment|traffic):'}}}}]}},max_chars:{type:'integer',minimum:256,maximum:24000,description:'批量总字符上限。'}},required:['items']},
+  parameters:{type:'object',properties:{items:{type:'array',minItems:1,maxItems:5,items:{type:'object',properties:{ref:{type:'string',pattern:'^((node|activity|operation):[1-9][0-9]*|session:[a-zA-Z0-9_-]+|(output|attachment|traffic):.+)$',description:'只使用已返回的非零引用。流量正文须 traffic:UUID:request 或 traffic:UUID:response，不是裸 traffic:UUID。'},view:{type:'string',enum:['summary','detail','output','parents','members']},field:{type:'string',default:'',description:'JSON Pointer。node detail 中使用 /payload/contract、/payload/contract/work 或 /payload/evidence；不是 /contract。省略或空串读取整个视图，字段以 read_options 为准；原样使用 next_item。'},offset:{type:'integer',minimum:0},max_chars:{type:'integer',minimum:1,maximum:24000,description:'本条 Unicode 字符上限，限图谱引用。'},version:{type:'integer',minimum:0,description:'可选，锁定图节点版本。首次或重新读取最新版本时省略；按 next_item 续页时原样保留。版本冲突使用 read_options 从 offset=0 重读，不猜版本；session: 不传。'},cursor:{type:'string',description:'关系页游标，沿用 next_item。'}},required:['ref'],allOf:[{not:{required:['ref','max_chars'],properties:{ref:{pattern:'^(output|attachment|traffic):'}}}}]}},max_chars:{type:'integer',minimum:256,maximum:24000,description:'批量总字符上限。'}},required:['items']},
   prepareArguments(input) {
     const args=input as RecallArgs;
     if(Array.isArray(args?.items))for(const [index,item] of args.items.entries()){
@@ -284,7 +286,16 @@ export function contextGetTool(c:ToolRunContext){return domainTool<RecallArgs>({
         let value:unknown;
         if(!sliced){
           try{value=pointer(data,item.field);}catch(error){
-            if(error instanceof Error&&error.message==='field 不存在')throw new ReadSelectionRequired('field 不存在；请使用 read_options 中实际存在的字段，从 offset=0 读取。',fieldReadOptions(data,{ref:item.ref,view,version}));
+            if(error instanceof Error&&error.message==='field 不存在'){
+              const options=fieldReadOptions(data,{ref:item.ref,view,version});
+              // Overview projections flatten payload fields; do not interpret
+              // their paths as raw-node paths or silently change a read receipt.
+              const nested='/payload'+item.field;
+              if(view==='detail'&&item.field?.startsWith('/')&&!item.field.startsWith('/payload/')){
+                try{pointer(data,nested);options.unshift({ref:item.ref,view,version,field:nested,offset:0});}catch{/* No invented aliases. */}
+              }
+              throw new ReadSelectionRequired('field 不存在；节点 detail 的业务字段位于 /payload 下，摘要结构不能直接作为字段路径。使用 read_options 从 offset=0 读取。',options);
+            }
             throw error;
           }
         }

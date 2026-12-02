@@ -86,7 +86,7 @@ export function plannerDeliveries(entries:readonly SessionEntry[]){
 /** Only current state is replaced at request boundaries; transcript entries remain untouched. */
 export function plannerCurrentState(overview:ObjectValue,todos:unknown):ObjectValue{
   const active=(key:string)=>((overview[key]??[]) as ObjectValue[]).map(n=>({
-    id:n.id,ref:n.ref,version:n.version,state:n.state,priority:n.priority,summary:n.summary,asset_ids:n.asset_ids,parents:n.parents,yields:n.yields,
+    id:n.id,ref:n.ref,version:n.version,state:n.state,priority:n.priority,summary:n.summary,asset_ids:n.asset_ids,parent_ids:n.parent_ids??n.parents,yields:n.yields,
     ...(n.relations_truncated?{relations_truncated:true,read:n.read}:{}),
     ...(n.owner?{owner:n.owner}:{}),...(n.execution_stop?{execution_stop:n.execution_stop}:{}),
   }));

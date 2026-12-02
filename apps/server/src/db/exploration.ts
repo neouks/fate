@@ -6,6 +6,7 @@ import {ensureIntentWorkIndex,workIndexKeys,workAssets,workResourceAsset} from '
 
 import { createHash } from "node:crypto";
 import {normalizeContract,workFingerprint} from '../agent/intent-contract.js';
+import {ToolResultError} from '../tools/errors.js';
 import type { PoolClient } from "pg";
 import type { Database } from "./index.js";
 
@@ -332,7 +333,12 @@ export class ExplorationStore {
           AND exploration_node_readable(n.exploration_id,n.id)`,[this.expID,ref.node_id]);
         const source=basis.rows[0];
         if(source&&!['fact','finding'].includes(source.kind))throw new Error(`依据 #${ref.node_id} 是 ${source.kind}，不能作为派单证据；basis 仅接受 fact/finding，目标用于 prove_goal。初始派单可省略 basis，由宿主连接任务根事实。`);
-        if(!source||Number(source.content_version)!==ref.version||!['confirmed','origin'].includes(source.state))throw new Error(`依据 #${ref.node_id} 已变化或不再授权，请刷新上下文后重新规划`);
+        if(!source)throw new Error(`依据 #${ref.node_id} 不存在或不再授权；通过 context_search 查询当前可读的 fact/finding，不猜测节点或版本。`);
+        if(!['confirmed','origin'].includes(source.state))throw new Error(`依据 #${ref.node_id} 尚未提交，不能作为派单证据。`);
+        if(Number(source.content_version)!==ref.version)throw new ToolResultError(
+          `依据 #${ref.node_id} 内容版本不匹配：提交 ${ref.version}，当前 ${source.content_version}。读取最新内容后重新评估；不要只替换版本号。read_receipt.version 是格式版本，不是节点内容版本。`,
+          {error_code:'INTENT_BASIS_VERSION_MISMATCH',node_id:ref.node_id,requested_version:ref.version,current_version:Number(source.content_version),
+            read_options:[{ref:`node:${ref.node_id}`,view:'detail',field:'',version:Number(source.content_version),offset:0}]});
         // Host-issued snapshot only. Caller-supplied counters cannot waive a stale read.
         if(Number(source.report_revision)>0)ref.report_revision=Number(source.report_revision);
         else delete ref.report_revision;

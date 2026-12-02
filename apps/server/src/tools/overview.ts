@@ -37,7 +37,7 @@ async function intentLinks(c:ToolRunContext,ids:number[]){
       AND exploration_node_readable($1,n.id)`,[c.expID,ids,c.taskID]);
   return new Map(result.rows.map(r=>[Number(r.id),{
     asset_ids:(r.asset_ids as string[]).slice(0,50).map(Number),
-    parents:(r.parents as string[]).slice(0,20).map(Number),yields:(r.yields as string[]).slice(0,20).map(Number),
+    parent_ids:(r.parents as string[]).slice(0,20).map(Number),yields:(r.yields as string[]).slice(0,20).map(Number),
     ...((r.asset_ids as unknown[]).length>50||(r.parents as unknown[]).length>20||(r.yields as unknown[]).length>20
       ?{relations_truncated:true,read:{ref:`node:${r.id}`,view:'detail'}}:{}),
   }]));

@@ -21,13 +21,13 @@ export function fieldReadOptions(data:unknown,base:{ref:string;view:string;versi
    if(++inspected>64||fields.length>=24)return;
    const child=(value as Record<string,unknown>)[key];
    const field=`${prefix}/${escape(key)}`;
-   if(typeof child==='string')fields.push(field);
-   else if(child&&typeof child==='object'&&!Array.isArray(child))visit(child,field,depth+1);
+   fields.push(field);
+   if(child&&typeof child==='object'&&!Array.isArray(child))visit(child,field,depth+1);
   }
  };
  visit(data,'',0);
- const preferred=['/payload/evidence','/finding_detail/evidence','/finding_detail/report','/payload/detail','/content','/detail','/output','/payload/summary','/summary'];
+ const preferred=['/payload/contract','/payload/scope','/payload/evidence','/finding_detail','/finding_detail/evidence','/finding_detail/report','/payload/detail','/content','/detail','/output','/payload/summary','/summary','/payload'];
  const rank=(f:string)=>preferred.includes(f)?preferred.indexOf(f):preferred.length;
  fields.sort((a,b)=>rank(a)-rank(b)||a.localeCompare(b));
- return [...new Set(fields)].slice(0,8).map(field=>({...base,field,offset:0}));
+ return ['',...new Set(fields)].slice(0,10).map(field=>({...base,field,offset:0}));
 }
