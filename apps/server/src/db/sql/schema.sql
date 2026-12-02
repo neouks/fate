@@ -651,22 +651,6 @@ DROP TRIGGER IF EXISTS trg_task_templates_upd ON task_templates;
 CREATE TRIGGER trg_task_templates_upd BEFORE UPDATE ON task_templates
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
--- Named prompt presets belong to one Agent; applying one still uses prompt versioning.
-CREATE TABLE IF NOT EXISTS agent_prompt_templates (
-    id          BIGSERIAL PRIMARY KEY,
-    agent_id    BIGINT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
-    name        TEXT NOT NULL,
-    nkey        TEXT NOT NULL,
-    template    TEXT NOT NULL,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (agent_id, nkey)
-);
-CREATE INDEX IF NOT EXISTS idx_agent_prompt_templates_updated ON agent_prompt_templates(agent_id, updated_at DESC, id DESC);
-DROP TRIGGER IF EXISTS trg_agent_prompt_templates_upd ON agent_prompt_templates;
-CREATE TRIGGER trg_agent_prompt_templates_upd BEFORE UPDATE ON agent_prompt_templates
-    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
-
 -- Direct, read-only task context inheritance. Relations are intentionally not
 -- recursive: a task sees only the source tasks explicitly chosen at creation.
 CREATE TABLE IF NOT EXISTS task_relations (
@@ -913,6 +897,22 @@ DO $$ BEGIN
     ALTER TABLE agents ADD CONSTRAINT fk_agents_curprompt
         FOREIGN KEY (current_prompt_id) REFERENCES agent_prompts(id) ON DELETE SET NULL;
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+-- Named prompt presets belong to one Agent; applying one still uses prompt versioning.
+CREATE TABLE IF NOT EXISTS agent_prompt_templates (
+    id          BIGSERIAL PRIMARY KEY,
+    agent_id    BIGINT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    nkey        TEXT NOT NULL,
+    template    TEXT NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (agent_id, nkey)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_prompt_templates_updated ON agent_prompt_templates(agent_id, updated_at DESC, id DESC);
+DROP TRIGGER IF EXISTS trg_agent_prompt_templates_upd ON agent_prompt_templates;
+CREATE TRIGGER trg_agent_prompt_templates_upd BEFORE UPDATE ON agent_prompt_templates
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 CREATE TABLE IF NOT EXISTS agent_prompt_vars (
     id          BIGSERIAL PRIMARY KEY,
