@@ -66,10 +66,10 @@ export function ContextBudgetCard() {
           const error = draft !== null && contextBudgetFromK(draft[key]) === null;
           return <Field key={key} data-invalid={error} data-disabled={loading || saving || !!loadError}>
             <FieldLabel htmlFor={key}>{labels[key]}</FieldLabel>
-            <Input id={key} inputMode="decimal" value={draft?.[key] ?? ""} placeholder={loading ? "加载中…" : "如 48、64 或 0"}
+            <Input id={key} inputMode="decimal" value={draft?.[key] ?? ""} placeholder={loading ? "加载中…" : "如 96、64 或 0"}
               disabled={loading || saving || !!loadError} aria-invalid={error} aria-describedby={`${key}-help${error ? ` ${key}-error` : ""}`}
               onChange={event => { setDraft(previous => previous && { ...previous, [key]: event.target.value }); setSaved(false); }} />
-            <FieldDescription id={`${key}-help`}>填 0 使用 PI 自动压缩，阈值为 {key.startsWith("planner") ? "48K" : "64K"}。自定义范围 8.192–1000K。</FieldDescription>
+            <FieldDescription id={`${key}-help`}>填 0 使用平台自动策略，基础阈值为 {key.startsWith("planner") ? "96K" : "64K"}，可根据缓存成本延后压缩。填非零值使用固定阈值，不启用缓存延后；自定义范围 8.192–1000K。</FieldDescription>
             {error && <FieldError id={`${key}-error`}>请输入 0 或 8.192–1000，最多三位小数；不能为空。</FieldError>}
           </Field>;
         })}

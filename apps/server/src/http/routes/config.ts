@@ -11,7 +11,7 @@ import {profilePolicy,validateProfilePolicy,validateRetryRule,rejectRetiredRetry
 import {configuredRuntimeResources,resourcePolicy,invalidateRuntimeResources,validateRuntimeResources} from '../../engine/runtime-resources.js';
 import {catalogTools} from '../../agent/tool-catalog.js';
 import {WORKER_TOKEN_LIMIT,workerTokenLimit} from '../../db/worker-token-budget.js';
-import {roleContextPolicy,CONTEXT_DEFAULTS} from '../../agent/context-policy.js';
+import {roleContextPolicy} from '../../agent/context-policy.js';
 import {toolIdentity} from '../../agent/tool-registry.js';
 import {assertActiveRole} from '../../agent/retired-roles.js';
 import {resolveRolePrompt,PROMPT_VERSION,hostProtocol} from '../../agent/prompts.js';
@@ -241,9 +241,9 @@ export function registerConfigRoutes(app: FastifyInstance): void {
     ]);
     return { ...await executionSettings(app.db),workers,web_search_enabled:await platform().getBool('web_search_enabled',false),web_search_backend:(await readPreferences(app.db)).default_source,llm_pool_enabled:await platform().getBool('llm_pool_enabled',false),llm_pool_bind_fallback:await platform().getBool('llm_pool_bind_fallback',false),runtime_resource_policy:await configuredRuntimeResources(app.db),
       llm_record:await platform().getBool('llm_record',false),
-      planner_context_budget_tokens:Number((await platform().getSetting('planner_context_budget_tokens'))??CONTEXT_DEFAULTS.planner),
+      planner_context_budget_tokens:Number((await platform().getSetting('planner_context_budget_tokens'))??0),
       [WORKER_TOKEN_LIMIT]:await workerTokenLimit(app.db),
-      worker_context_budget_tokens:Number((await platform().getSetting('worker_context_budget_tokens'))??CONTEXT_DEFAULTS.worker),
+      worker_context_budget_tokens:Number((await platform().getSetting('worker_context_budget_tokens'))??0),
       pi_context_policy:'native',task_concurrency_enabled:(await platform().getSetting("task_concurrency_enabled"))==="true", task_concurrency_limit:Number(await platform().getSetting("task_concurrency_limit"))||5, effective:{[WORKER_TOKEN_LIMIT]:'next worker model request',traffic_capture:'next proxy request',global_proxy:'next target request',agent_traffic_binding:'next reporter session; revocation immediate',constraints_inject_planner:'next model request',constraints_inject_worker:'next model request',shell_mode:'next session',python_interpreter:'next script call',runtime_resource_policy:'queued and next admission; existing executions are not preempted',workers:"per task; next claim",role_settings:"next session",task_concurrency:"next admission",planner_context_budget_tokens:'next planner session',worker_context_budget_tokens:'next worker session'}, active_task: activeTask ?? "" };
   };
   app.get("/api/settings",readSettings);

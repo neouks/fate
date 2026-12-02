@@ -1,11 +1,11 @@
 export type ContextRole = 'planner' | 'worker';
-export const CONTEXT_DEFAULTS = {planner:48_000,worker:64_000} as const;
+export const CONTEXT_DEFAULTS = {planner:96_000,worker:64_000} as const;
 
 /** Separate working-set targets; never override the provider's real capacity. */
 export function roleContextPolicy(role:ContextRole,contextWindow:number,configured?:string|null) {
   const requested=configured==null||configured===''?0:Number(configured);
   if(!Number.isSafeInteger(requested)||requested<0||requested>1_000_000||requested>0&&requested<8192)
-    throw new Error(`${role}_context_budget_tokens 必须为 8192–1000000 的整数；0 使用 pi 自动压缩`);
+    throw new Error(`${role}_context_budget_tokens 必须为 8192–1000000 的整数；0 使用平台自动压缩策略`);
   const version='role-context-v3';
   if(contextWindow<=0)return {version,mode:'capacity' as const};
   const budget = requested || CONTEXT_DEFAULTS[role];
