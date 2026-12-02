@@ -49,7 +49,9 @@ export const CONTEXT_READ_PAGING_GUIDANCE = '省略 field 或 field="" 始终读
 /** Runtime requirements cannot be replaced by editable business guidance. */
 export function mandatoryToolContract(name: string, description: string): string {
   if(name==='todo_write'){
-    const guidance='只改待办状态时优先传 updates:[{index,status}] 与 version（当前态势的 todos_version 或上次写入回执 version），其余条目保持不变；下标从 0 开始。修改内容或 review 时传完整 todos，不能与 updates/version 混用。每个完整条目必须提供 content 和 status，不猜测缺失状态。';
+    const previous='只改待办状态时优先传 updates:[{index,status}] 与 version（当前态势的 todos_version 或上次写入回执 version），其余条目保持不变；下标从 0 开始。修改内容或 review 时传完整 todos，不能与 updates/version 混用。每个完整条目必须提供 content 和 status，不猜测缺失状态。';
+    description=description.replace(previous,'').trim();
+    const guidance='所有写入必须传 version（当前态势的 todos_version 或上次写入回执 version），包括首次创建和完整替换。只改状态优先传 updates:[{index,status}]，下标从 0 开始，其余条目保持不变；修改内容或 review 时传完整 todos。todos 与 updates 互斥。版本冲突先用 graph_overview(view=todos) 重读完整原文，再合并修改；recent 的待办仅为摘要。每个完整条目必须提供 content 和 status，不猜测缺失状态。';
     return description.includes(guidance)?description:description+' '+guidance;
   }
   if(name==='steer_work'){
