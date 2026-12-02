@@ -1,6 +1,5 @@
-"""One entry point for native/Docker builds, service startup and release ZIPs."""
+"""Interactive native/Docker builds, service startup and release ZIPs."""
 
-import argparse
 import os
 from pathlib import Path
 import secrets
@@ -11,58 +10,66 @@ import sys
 ROOT = Path(__file__).resolve().parent
 
 
-def port(value):
-    number = int(value)
-    if not 1 <= number <= 65535:
-        raise argparse.ArgumentTypeError("port must be between 1 and 65535")
-    return str(number)
+def choose(title, options):
+    print(f"\n{title}")
+    for index, (label, _) in enumerate(options, 1):
+        print(f"  {index}. {label}")
+    print("  0. 退出")
+    while True:
+        value = input("请选择 [默认 1]：").strip() or "1"
+        if value == "0":
+            sys.exit(0)
+        if value.isascii() and value.isdigit() and 1 <= int(value) <= len(options):
+            return options[int(value) - 1][1]
+        print("请输入菜单中的编号。")
+
+
+def ask_port():
+    while True:
+        value = input("页面访问端口 [默认 8787]：").strip() or "8787"
+        if value.isascii() and value.isdigit() and 1 <= int(value) <= 65535:
+            return str(int(value))
+        print("端口须为 1～65535 的整数。")
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("local", "docker"), nargs="?", default="local")
-    parser.add_argument("action", choices=("run", "build", "release"), nargs="?", default="run",
-                        help="run: build and start; build: compile only; release: build-check and package source ZIP")
-    parser.add_argument("--port", type=port, help="HTTP port (default: config or 8787)")
-    parser.add_argument("--bind", help="HTTP listen address (default: config or 127.0.0.1)")
-    parser.add_argument("--proxy-port", type=port, help="local proxy port (default: 8788)")
-    parser.add_argument("--output", type=Path, help="release ZIP path (relative to project root)")
-    args = parser.parse_args()
-    if args.action != "run" and any((args.port, args.bind, args.proxy_port)):
-        parser.error("port/bind options apply only to run")
-    if args.output and args.action != "release":
-        parser.error("--output applies only to release")
+    if len(sys.argv) > 1:
+        raise ValueError("请直接运行 fate.sh 或 fate.bat，通过菜单选择，无需命令行参数。")
+    print("Fate 编译与运行")
+    mode = choose("部署方式", [("本地部署", "local"), ("Docker 部署", "docker")])
+    action = choose("操作", [("编译并运行服务", "run"), ("仅编译", "build"), ("仅打包 release", "release")])
     env = os.environ.copy()
-    for key, value in (("FATE_PORT", args.port), ("FATE_BIND", args.bind), ("FATE_PROXY_PORT", args.proxy_port)):
-        if value is not None:
-            env[key] = value
+    if action == "run":
+        env["FATE_PORT"] = ask_port()
+        env["FATE_BIND"] = choose("访问范围", [("仅本机", "127.0.0.1"), ("允许其他设备访问", "0.0.0.0")])
 
     def run(*command):
         subprocess.run([str(part) for part in command], cwd=ROOT, env=env, check=True)
 
-    if args.action == "release":
-        package = "native" if args.mode == "local" else "full"
-        output = args.output or Path("artifacts") / f"fate-{package}.zip"
+    if action == "release":
+        package = "native" if mode == "local" else "full"
+        output = Path("artifacts") / f"fate-{package}.zip"
+        print(f"将编译验证并生成源码包：{output}", flush=True)
         run(sys.executable, ROOT / "packaging" / package / "build.py", "--source", ROOT,
             "--output", output)
         return
 
-    if args.mode == "local":
+    if mode == "local":
         node = shutil.which("node")
         if not node:
-            parser.error("Node.js 22.19+ with npm is required")
+            raise ValueError("请先安装 Node.js 22.19+（含 npm）。")
         env["FATE_ROOT"] = str(ROOT)
         launcher = ROOT / "packaging/native/launcher.mjs"
-        if args.action == "run":
+        if action == "run":
             os.execve(node, [node, str(launcher), "run"], env)
         run(node, launcher, "build")
         return
 
     if not shutil.which("docker"):
-        parser.error("Docker with Compose v2 is required")
+        raise ValueError("请先安装 Docker 和 Compose v2。")
     compose = ("docker", "compose", "--project-directory", ROOT, "-f", ROOT / "docker-compose.yml")
     run(*compose, "version")
-    if args.action == "build":
+    if action == "build":
         # Compose interpolates the database password even when only building.
         env.setdefault("POSTGRES_PASSWORD", secrets.token_hex(24))
         run(*compose, "build", "series")
@@ -72,17 +79,19 @@ def main():
             with dotenv.open("x", encoding="utf-8") as target:
                 os.chmod(dotenv, 0o600)
                 target.write(f"POSTGRES_PASSWORD={secrets.token_hex(24)}\n")
-            print("Created .env with a random database password.", flush=True)
+            print("已生成 .env 和随机数据库密码。", flush=True)
         run(*compose, "up", "-d", "--build", "--wait")
-        print("Fate HTTP address:", flush=True)
+        print("Fate 页面访问地址：", flush=True)
         run(*compose, "port", "series", "8787")
 
 
 if __name__ == "__main__":
     try:
         main()
+    except EOFError:
+        print("\n已退出。")
     except KeyboardInterrupt:
         sys.exit(130)
-    except (OSError, subprocess.CalledProcessError) as error:
-        print(f"Failed: {error}", file=sys.stderr)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"执行失败：{error}", file=sys.stderr)
         sys.exit(error.returncode if isinstance(error, subprocess.CalledProcessError) else 1)

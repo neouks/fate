@@ -71,7 +71,6 @@ function readConfig() {
   return {
     host,
     httpPort: port(process.env.FATE_PORT || config.server?.port || 8787, 'server.port'),
-    proxyPort: port(process.env.FATE_PROXY_PORT || config.server?.proxy_port || 8788, 'server.proxy_port'),
   };
 }
 
@@ -85,7 +84,7 @@ function start(config = readConfig()) {
   const child = spawn(process.execPath, [
     path.join(root, 'apps/server/dist/index.js'),
     '-addr', `${config.host}:${config.httpPort}`,
-    '-proxy', `127.0.0.1:${config.proxyPort}`,
+    '-proxy', '127.0.0.1:0',
     '-data', data,
   ], {
     cwd: data,
