@@ -2437,18 +2437,6 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       queued: false,
     };
   }
-  if (seg[0] === "exploration" && seg[1] === "findings" && seg[3] === "traffic") {
-    const finding = mockFindings.find((item) => item.id === seg[2]);
-    if (!finding) throw new Error("finding not found");
-    const context = q.get("context_task");
-    const owner = context ? mockTasks.find((item) => item.id === context) : undefined;
-    const inherited = !!context && finding.task_id !== context;
-    if (context && (!owner || (inherited && !owner.source_task_ids?.includes(finding.task_id ?? ""))))
-      throw new Error("finding not found in task");
-    if (m !== "GET" || seg[4]) throw new Error("演示数据未提供可绑定的证据报文");
-    return { finding_id: finding.id, version: finding.evidence_version ?? 0,
-      report_version: finding.report_evidence_version ?? 0, bindings: [] };
-  }
   if (seg[0] === "exploration" && seg[1] === "findings" && ["reproduction", "analyze"].includes(seg[3])) {
     const context = q.get("context_task");
     const finding = context !== null

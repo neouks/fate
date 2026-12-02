@@ -8,8 +8,6 @@ import { ArrowLeftIcon, EllipsisIcon, PencilIcon } from "lucide-react";
 
 import { toast } from "sonner";
 
-import { CopyButton } from "@/components/copy-button";
-import { FindingEvidencePanel } from "@/components/finding-evidence-panel";
 import { FindingDeleteDialog } from "@/components/finding-delete-dialog";
 import { Markdown } from "@/components/markdown";
 import { StatusBadge } from "@/components/status-badge";
@@ -227,47 +225,6 @@ export function FindingDetailContent({
       </SelectContent>
     </Select>
   );
-  const rawEvidence = (
-    <details open={!finding.reproduction}>
-      <summary>原始证据与历史报告</summary>
-      <div>
-        <div className="mb-2 flex items-center justify-between">
-          <h3 className="font-medium">证据 / PoC</h3>
-          {finding.evidence && <CopyButton text={finding.evidence} />}
-        </div>
-        <pre className="max-h-[46vh] overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 text-xs">
-          {finding.evidence || "暂无证据。"}
-        </pre>
-      </div>
-      <div>
-        <div className="mb-2 flex items-center justify-between">
-          <h3 className="font-medium">详细报告</h3>
-          {finding.report && <CopyButton text={finding.report} />}
-        </div>
-        {finding.report_stale && (
-          <Alert>
-            <AlertDescription>流量证据已变更，详细报告待更新。</AlertDescription>
-          </Alert>
-        )}
-        <div className="max-h-[60vh] overflow-auto">
-          {finding.report ? (
-            <Markdown text={finding.report} />
-          ) : (
-            <p className="text-muted-foreground">暂无详细报告。</p>
-          )}
-        </div>
-      </div>
-    </details>
-  );
-  const workspaceEvidence = onBack && (
-    <section className="task-finding-section">
-      <h2>证据</h2>
-      <div className="flex flex-col gap-4">
-        {rawEvidence}
-        {id && <FindingEvidencePanel finding={finding} contextTask={contextTask} readOnly={readOnly} />}
-      </div>
-    </section>
-  );
   const workspace = onBack && (
     <div className="task-finding-detail-grid">
       <article className="task-finding-article">
@@ -314,15 +271,14 @@ export function FindingDetailContent({
             contextTask={contextTask}
             readOnly={readOnly}
             onChanged={onRefresh}
-            workspaceEvidence={workspaceEvidence}
+            workspace
           />
         ) : (
           <>
             <section className="task-finding-section">
               <h2>漏洞描述</h2>
-              <Markdown text={finding.summary || "暂无描述。"} />
+              <Markdown text={finding.report || finding.summary || "暂无描述。"} />
             </section>
-            {workspaceEvidence}
           </>
         )}
       </article>
@@ -451,7 +407,6 @@ export function FindingDetailContent({
                   )}
                 </div>
               </div>
-              {rawEvidence}
             </CardContent>
           </Card>
           {id && (
@@ -462,15 +417,6 @@ export function FindingDetailContent({
               readOnly={readOnly}
               onChanged={onRefresh}
             />
-          )}
-          {id ? (
-            <FindingEvidencePanel finding={finding} contextTask={contextTask} readOnly={readOnly} />
-          ) : (
-            <Alert>
-              <AlertDescription>
-                此为历史探索节点，未关联持久化漏洞记录，仅展示已有证据；不提供流量绑定或复测操作。
-              </AlertDescription>
-            </Alert>
           )}
         </>
       )}

@@ -1074,7 +1074,7 @@ export interface TrafficHost {
 // ---- App settings (runtime toggles) ----
 export interface Settings {
   traffic_capture: boolean;
-  agent_traffic_binding: boolean; // Agent 自动绑定流量证据，默认关闭；不影响人工绑定
+  agent_traffic_binding: boolean; // Agent 自动绑定流量证据，默认关闭
   llm_record: boolean; // LLM 正文录制（默认关闭），每次请求开始时读取
   // Web search. brave_key_set / tavily_key_set reflect whether a key is stored
   // (the values are never returned). On PUT, send the corresponding field to set/clear.
@@ -1530,57 +1530,6 @@ export interface LLMRecordDetail extends LLMRecordItem {
 export interface LLMTask {
   task_id: string;
   count: number;
-}
-
-export type TrafficEvidenceRole = "baseline" | "proof" | "verification" | "supporting";
-export interface TrafficEvidenceRef {
-  traffic_id: string;
-  role?: TrafficEvidenceRole;
-  note?: string;
-}
-export interface TrafficEvidenceSnapshot {
-  id: string;
-  source_traffic_id: string;
-  captured_at: number;
-  url: string;
-  method: string;
-  status: number;
-  content_type: string;
-  req_head?: string;
-  resp_head?: string;
-  req_hash: string;
-  resp_hash: string;
-  req_len: number;
-  resp_len: number;
-}
-export interface FindingTrafficBinding {
-  id: string;
-  finding_id: string;
-  snapshot_id: string;
-  role: TrafficEvidenceRole;
-  note: string;
-  position: number;
-  created_at: string;
-  snapshot: TrafficEvidenceSnapshot;
-}
-export interface FindingTraffic {
-  finding_id: string;
-  version: number;
-  report_version: number;
-  bindings: FindingTrafficBinding[];
-}
-export interface EvidenceBodyPreview {
-  content: string;
-  offset: number;
-  total: number;
-  next_offset: number;
-  truncated: boolean;
-  binary: boolean;
-}
-export interface FindingTrafficDetail {
-  binding: FindingTrafficBinding;
-  request: EvidenceBodyPreview;
-  response: EvidenceBodyPreview;
 }
 
 /** GET /api/update/check —— 当前版本与 GitHub 最新正式版的比较结果。 */

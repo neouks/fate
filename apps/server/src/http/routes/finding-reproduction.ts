@@ -1,7 +1,7 @@
 import {randomUUID,createHash} from 'node:crypto';
 import type {FastifyInstance} from 'fastify';
 import {cleanupOrphanBlobs,putBlob,readBlob} from '../../evidence/blobs.js';
-import {normalizeReproduction,prepareReproduction,attachStepTraffic,assembleReport,stepSource,expandTrafficPackets} from '../../evidence/reproduction.js';
+import {normalizeReproduction,prepareReproduction,attachStepTraffic,assembleReport,expandTrafficPackets} from '../../evidence/reproduction.js';
 import {reportSections,REPORTER_SAVE_GUIDANCE,type ReportSections} from '../../evidence/report-sections.js';
 const error=(m:string,statusCode=400)=>Object.assign(new Error(m),{statusCode});
 export function registerFindingReproductionRoutes(app:FastifyInstance){
@@ -17,13 +17,6 @@ export function registerFindingReproductionRoutes(app:FastifyInstance){
   const images=(await db.query('SELECT id,step_id,mime,caption,position FROM finding_step_images WHERE finding_id=$1 ORDER BY position,id',[f.id])).rows;
   const job=(await db.query(`SELECT j.id,j.conversation_id,j.created_at,CASE WHEN r.status='completed' AND f.report_revision<=j.report_revision THEN 'failed' ELSE r.status END AS status,r.error FROM finding_report_jobs j LEFT JOIN conversation_runs r ON r.id=j.run_id JOIN findings f ON f.id=j.finding_id WHERE j.finding_id=$1 ORDER BY j.id DESC LIMIT 1`,[f.id])).rows[0];
   return {reproduction:f.reproduction,report_sections:f.report_sections,report_revision:Number(f.report_revision),evidence_version:Number(f.evidence_version),images,job,markdown:assembleReport(f,images as never)};
- });
- app.get(base+'/steps/:step/source',async req=>{
-  const p=req.params as {id:string;step:string},q=req.query as {context_task?:string;offset?:string};const f=await owner(p.id,q.context_task);
-  const step=normalizeReproduction(f.reproduction)?.steps.find(s=>s.id===p.step);if(!step)throw error('步骤不存在',404);
-  const raw=Array.from(await stepSource(db,{taskID:Number(f.task_id),evidence:String(f.evidence)},step)),offset=Number(q.offset??0);
-  if(!Number.isSafeInteger(offset)||offset<0)throw error('无效续读位置');
-  return {content:raw.slice(offset,offset+8000).join(''),total:raw.length,next_offset:Math.min(offset+8000,raw.length)};
  });
  app.patch(base+'/reproduction',async req=>{
   const p=req.params as {id:string},b=req.body as {report_revision:number;evidence_version:number;reproduction:unknown;report_sections?:unknown};await owner(p.id,(req.query as {context_task?:string}).context_task,true);

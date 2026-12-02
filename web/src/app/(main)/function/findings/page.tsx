@@ -878,7 +878,7 @@ export default function FindingsPage() {
                   onDeepen={openDeepen}
                 />
               ) : (
-                <p className="py-12 text-center text-muted-foreground">请选择漏洞查看详情、流量证据与复测记录。</p>
+                <p className="py-12 text-center text-muted-foreground">请选择漏洞查看详情与报告。</p>
               )}{" "}
             </>
           }

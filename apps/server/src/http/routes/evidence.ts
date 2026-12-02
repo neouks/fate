@@ -1,9 +1,7 @@
 import {authorizeEvidence,authorizedEvidenceIDs} from '../../evidence/authorization.js';
 import type {FastifyInstance} from 'fastify';
-import {bindEvidence,evidenceBody,findingEvidence} from '../../evidence/store.js';
+import {evidenceBody} from '../../evidence/store.js';
 import {readBlob,blobContains} from '../../evidence/blobs.js';
-import {resolveGraphNode} from '../../db/graph_view.js';
-import type {Node} from '../../db/exploration.js';
 import {loadToolOutput,outputPage} from '../../evidence/tool-outputs.js';
 export function registerEvidenceRoutes(app:FastifyInstance){
  const db=app.db;
@@ -13,30 +11,6 @@ export function registerEvidenceRoutes(app:FastifyInstance){
   if(q.download==='1')return reply.type('application/json; charset=utf-8').header('content-disposition','attachment; filename="tool-output.json"').send(body);
   return outputPage(id,body,Number(q.offset)||0);
  });
- const finding=async(id:number,context?:number,write=false)=>{
-  const f=(await db.query('SELECT * FROM findings WHERE id=$1',[id])).rows[0];
-  if(!f)throw Object.assign(new Error('finding not found'),{statusCode:404});
-  const ownerTask=Number(f.task_id),projectionTask=Number.isSafeInteger(context)&&Number(context)>0?Number(context):ownerTask;
-  if(projectionTask!==ownerTask){
-   const source=await db.query('SELECT 1 FROM task_relations WHERE task_id=$1 AND source_task_id=$2',[projectionTask,ownerTask]);
-   if(write||!source.rowCount)throw Object.assign(new Error('来源任务证据只读或不可访问'),{statusCode:403});
-  }
-  try{
-   if(f.node_id!==null){
-    const task=(await db.query<{exploration_id:string}>('SELECT exploration_id FROM tasks WHERE id=$1 AND deleted_at IS NULL',[projectionTask])).rows[0];
-    if(!task)throw new Error('task not found');
-    await resolveGraphNode(db,projectionTask,Number(task.exploration_id),Number(f.node_id));
-   }else{
-   }
-  }catch{throw Object.assign(new Error('漏洞不属于有效任务'),{statusCode:403});}
-  return f;
- };
- const snapshot=async(id:number,bid:string)=>{const r=await db.query('SELECT snapshot_id FROM finding_traffic_bindings WHERE finding_id=$1 AND id=$2',[id,bid]);if(!r.rowCount)throw Object.assign(new Error('binding not found'),{statusCode:404});return String(r.rows[0]!.snapshot_id);};
- const authorizeBinding=async(f:Record<string,unknown>,snapshotID:string)=>{
-  const traffic=(await db.query<{task_id:string;url:string;intent_id:string|null}>('SELECT task_id,url,intent_id FROM traffic_evidence_snapshots WHERE id=$1',[snapshotID])).rows[0];
-  if(!traffic||Number(traffic.task_id)!==Number(f.task_id))throw Object.assign(new Error('证据不属于漏洞任务'),{statusCode:403});
-  await authorizeEvidence(db,traffic,Number(f.task_id));
- };
  app.get('/api/traffic',async req=>{
   const q=req.query as Record<string,string>;const page=Math.max(0,Number(q.page)||0),size=Math.min(500,Math.max(1,Number(q.size)||100));
   const args:unknown[]=[];const where:string[]=[];
@@ -93,42 +67,4 @@ export function registerEvidenceRoutes(app:FastifyInstance){
  app.delete('/api/traffic',async req=>({deleted:(await db.query('DELETE FROM traffic_exchanges WHERE host=$1',[(req.query as {host:string}).host])).rowCount}));
  app.delete('/api/traffic/hosts',async req=>({deleted:(await db.query('DELETE FROM traffic_exchanges WHERE host=ANY($1::text[])',[(req.body as {hosts:string[]}).hosts])).rowCount}));
  app.delete('/api/traffic/all',async()=>({deleted:(await db.query('DELETE FROM traffic_exchanges')).rowCount,reclaimed:0}));
- const base='/api/exploration/findings/:id/traffic';
- app.get(base,async req=>{const id=Number((req.params as {id:string}).id),f=await finding(id,Number((req.query as {context_task?:string}).context_task));const result=await findingEvidence(db,id);const allowed=[];for(const binding of result.bindings){try{await authorizeBinding(f,String(binding.snapshot_id));allowed.push(binding);}catch{/* revoked target evidence is omitted from this projection */}}return {...result,bindings:allowed};});
- app.post(base,async req=>{
-  const id=Number((req.params as {id:string}).id),f=await finding(id,Number((req.query as {context_task?:string}).context_task),true);
-  const refs=(req.body as {traffic_refs?:Array<{traffic_id:string;role?:string;note?:string}>}).traffic_refs;
-  if(!Array.isArray(refs)||refs.length>100)throw Object.assign(new Error('traffic_refs 必须为不超过 100 项的数组'),{statusCode:400});
-  for(const ref of refs)await authorizeBinding(f,ref.traffic_id);
-  return db.transaction(tx=>bindEvidence(tx,id,refs,Number(f.task_id)));
- });
- for(const method of ['PATCH','DELETE','PUT'] as const)app.route({method,url:base+(method==='PUT'?'/order':'/:bid'),handler:async req=>{
-  const p=req.params as {id:string;bid?:string},id=Number(p.id),body=req.body as {version:number;role?:string;note?:string;binding_ids?:string[]};
-  await finding(id,Number((req.query as {context_task?:string}).context_task),true);
-  return db.transaction(async tx=>{
-   const f=(await tx.query('SELECT evidence_version FROM findings WHERE id=$1 FOR UPDATE',[id])).rows[0];
-   if(Number(f?.evidence_version)!==Number(body.version))throw Object.assign(new Error('证据版本已变化，请刷新'),{statusCode:409});
-   if(method==='PUT'){
-    const ids=(await tx.query('SELECT id::text FROM finding_traffic_bindings WHERE finding_id=$1',[id])).rows.map(r=>String(r.id));
-    if(!body.binding_ids||ids.length!==body.binding_ids.length||new Set(body.binding_ids).size!==ids.length||body.binding_ids.some(v=>!ids.includes(v)))throw Object.assign(new Error('必须提交完整绑定顺序'),{statusCode:400});
-    for(const [position,bid] of body.binding_ids.entries())await tx.query('UPDATE finding_traffic_bindings SET position=$3 WHERE id=$1 AND finding_id=$2',[bid,id,position]);
-   }else{
-    await snapshot(id,p.bid!);
-    if(method==='DELETE')await tx.query('DELETE FROM finding_traffic_bindings WHERE id=$1 AND finding_id=$2',[p.bid,id]);
-    else{if(!['baseline','proof','verification','supporting'].includes(body.role??''))throw Object.assign(new Error('无效证据角色'),{statusCode:400});await tx.query('UPDATE finding_traffic_bindings SET role=$3,note=$4 WHERE id=$1 AND finding_id=$2',[p.bid,id,body.role,body.note??'']);}
-   }
-   await tx.query('UPDATE findings SET evidence_version=evidence_version+1 WHERE id=$1',[id]);return findingEvidence(tx,id);
-  });
- }});
- app.get(base+'/:bid',async req=>{
-  const p=req.params as {id:string;bid:string},f=await finding(Number(p.id),Number((req.query as {context_task?:string}).context_task));
-  const sid=await snapshot(Number(p.id),p.bid);await authorizeBinding(f,sid);const all=await findingEvidence(db,Number(p.id));
-  return {binding:all.bindings.find(b=>String(b.id)===p.bid),request:await evidenceBody(db,sid,'request'),response:await evidenceBody(db,sid,'response')};
- });
- app.get(base+'/:bid/body',async(req,reply)=>{
-  const p=req.params as {id:string;bid:string},q=req.query as Record<string,string>,f=await finding(Number(p.id),Number(q.context_task));
-  const sid=await snapshot(Number(p.id),p.bid);await authorizeBinding(f,sid);
-  if(q.download==='1'){const r=await db.query(`SELECT s.${q.side==='request'?'req_hash':'resp_hash'} AS hash FROM traffic_evidence_snapshots s WHERE s.id=$1`,[sid]);if(!r.rowCount)throw Object.assign(new Error('evidence body not found'),{statusCode:404});return reply.type('application/octet-stream').send(await readBlob(db,String(r.rows[0]!.hash)));}
-  return evidenceBody(db,sid,q.side??'response',Number(q.offset)||0);
- });
 }

@@ -84,16 +84,16 @@ export async function expandTrafficPackets(db:Database,repro:Reproduction|null,t
   await authorizeEvidence(db,snap as never,taskID);
   if(Number(snap.req_len)+Number(snap.resp_len)+Buffer.byteLength(String(snap.req_head)+String(snap.resp_head))>INLINE_PACKET_BYTES){
    step.request=packet(snap.req_head,Buffer.alloc(0));step.response=packet(snap.resp_head,Buffer.alloc(0));
-   step.truncated=true;step.packet_note='报文超过内联展示上限，请通过流量证据读取或下载全部 Header 与 Body；此处不是完整报文。';continue;
+   step.truncated=true;step.packet_note='报文超过内联展示上限，仅展示 Header，Body 未内联。';continue;
   }
   const req=await readBlob(db,String(snap.req_hash)),resp=await readBlob(db,String(snap.resp_hash));
   try{for(const bytes of [req,resp]){new TextDecoder('utf-8',{fatal:true}).decode(bytes);if(bytes.includes(0))throw new Error('binary');}}
-  catch{step.request=packet(snap.req_head,Buffer.alloc(0));step.response=packet(snap.resp_head,Buffer.alloc(0));step.truncated=true;step.packet_note='Body 含二进制内容，请通过流量证据下载原始数据；不以文本改写。';continue;}
+  catch{step.request=packet(snap.req_head,Buffer.alloc(0));step.response=packet(snap.resp_head,Buffer.alloc(0));step.truncated=true;step.packet_note='Body 含二进制内容，仅展示 Header，不以文本改写原始数据。';continue;}
   const request=packet(snap.req_head,req),response=packet(snap.resp_head,resp);
   if((step.request&&!request.includes(step.request))||(step.response&&!response.includes(step.response)))throw invalid('步骤摘录不是关联流量的原始内容');
   if(Buffer.byteLength(JSON.stringify({...step,request,response}))>INLINE_PACKET_BYTES){
    step.request=packet(snap.req_head,Buffer.alloc(0));step.response=packet(snap.resp_head,Buffer.alloc(0));
-   step.truncated=true;step.packet_note='报文超过内联展示上限，Header 完整保留，Body 请从关联流量证据下载。';continue;
+   step.truncated=true;step.packet_note='报文超过内联展示上限，仅展示 Header，Body 未内联。';continue;
   }
   // Expanded packets are now backed by the traffic snapshot, not a shorter source excerpt.
   step.request=request;step.response=response;step.verified=true;delete step.source;delete step.source_ref;
@@ -140,17 +140,15 @@ export function assembleReport(f:Record<string,unknown>,images:Array<{id:string;
  for(const [i,s]of r.steps.entries()){
   out.push(`${i+1}. ${s.action||'验证'}`,'',...[s.expected,s.proves].filter(Boolean),'');
   if(!s.verified)out.push('> Worker 提交的过程；尚未关联可核对的原始证据。','');
-  if(!s.packet_note?.startsWith('原始证据未包含完整 HTTP 请求与响应')&&(s.packet_note||s.truncated))out.push('> '+(s.packet_note||'以下为证据片段，完整内容请读取证据来源。'),'');
-  if(s.request)out.push('请求 / 命令：',fence(s.request),'');else out.push('缺少原始请求 / 命令。','');
-  if(s.response)out.push('响应 / 输出：',fence(s.response),'');else out.push('缺少原始响应 / 输出。','');
-  if(s.traffic_id)out.push(`[流量证据 ${s.traffic_id}](/function/findings/detail?id=${encodeURIComponent(String(f.id))})`,'');
+  if(s.request)out.push(s.truncated?'请求 / 命令（节选）：':'请求 / 命令：',fence(s.request),'');else out.push('缺少原始请求 / 命令。','');
+  if(s.response)out.push(s.truncated?'响应 / 输出（节选）：':'响应 / 输出：',fence(s.response),'');else out.push('缺少原始响应 / 输出。','');
   for(const img of images.filter(im=>im.step_id===s.id))out.push(`![${img.caption.replace(/[\[\]\n]/g,' ')}](${imageURL(img.id)})`,'');
  }
  if(!sections?.discovery&&r.provenance)out.push('## 发现来源',r.provenance,'');
- }else out.push('## 复现步骤','尚未整理复现过程，以下原始证据完整保留。','');
+ }else out.push('## 复现步骤','尚未整理复现过程。','');
  const extra=images.filter(im=>!im.step_id||!r?.steps.some(s=>s.id===im.step_id));if(extra.length)out.push('## 补充证据',...extra.flatMap(img=>[`![${img.caption.replace(/[\[\]\n]/g,' ')}](${imageURL(img.id)})`,'']));
  if(sections?.impact.length)out.push('## 具体影响',...sections.impact.map(s=>`- ${s}`),'');
  if(sections?.remediation.length)out.push('## 修复建议',...sections.remediation.map(s=>`- ${s}`),'');
- if(!sections&&f.report)out.push('## 历史报告',String(f.report),'');
- out.push('## 原始证据 / PoC',fence(String(f.evidence??'')),'');return out.join('\n');
+ if(!sections&&f.report)out.push('## 详细报告',String(f.report),'');
+ return out.join('\n');
 }

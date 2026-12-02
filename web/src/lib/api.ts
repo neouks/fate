@@ -22,7 +22,6 @@ import {
   toolCallURL,
 } from "@/lib/tool-calls";
 import type {
-  ActiveFindingRetest,
   Activity,
   Agent,
   AgentDetail,
@@ -45,7 +44,6 @@ import type {
   DeleteTaskOptions,
   DeleteTaskResult,
   Edge,
-  EvidenceBodyPreview,
   ExplorationNodePage,
   ExplorationNodeQuery,
   Finding,
@@ -53,12 +51,9 @@ import type {
   FindingDeepenResponse,
   FindingGroupsPage,
   FindingQuery,
-  FindingRetest,
   FindingStats,
   FindingStatus,
   FindingsPage,
-  FindingTraffic,
-  FindingTrafficDetail,
   GlobalProxyProbeResult,
   IntentAsset,
   LLMPoolStatus,
@@ -106,8 +101,6 @@ import type {
   Tool,
   ToolStat,
   TrafficDetail,
-  TrafficEvidenceRef,
-  TrafficEvidenceRole,
   TrafficHost,
   TrafficResp,
   UpdateCheck,
@@ -615,81 +608,6 @@ export const api = {
     get<Finding>(
       `/exploration/findings/${id}?id_kind=record${contextTaskId ? `&context_task=${encodeURIComponent(contextTaskId)}` : ""}`,
     ),
-  findingTraffic: (id: string, contextTask?: string) =>
-    get<FindingTraffic>(
-      `/exploration/findings/${id}/traffic${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
-    ),
-  bindFindingTraffic: (id: string, traffic_refs: TrafficEvidenceRef[], contextTask?: string) =>
-    post<FindingTraffic>(
-      `/exploration/findings/${id}/traffic${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
-      { traffic_refs },
-    ),
-  editFindingTraffic: (
-    id: string,
-    bindingId: string,
-    version: number,
-    fields: { role: TrafficEvidenceRole; note: string },
-    contextTask?: string,
-  ) =>
-    patch<FindingTraffic>(
-      `/exploration/findings/${id}/traffic/${bindingId}${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
-      { version, ...fields },
-    ),
-  removeFindingTraffic: (id: string, bindingId: string, version: number, contextTask?: string) =>
-    del<FindingTraffic>(
-      `/exploration/findings/${id}/traffic/${bindingId}${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
-      { version },
-    ),
-  orderFindingTraffic: (id: string, binding_ids: string[], version: number, contextTask?: string) =>
-    http<FindingTraffic>(
-      `/exploration/findings/${id}/traffic/order${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
-      { method: "PUT", body: JSON.stringify({ binding_ids, version }) },
-    ),
-  findingTrafficDetail: (id: string, bindingId: string, contextTask?: string) =>
-    get<FindingTrafficDetail>(
-      `/exploration/findings/${id}/traffic/${bindingId}${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
-    ),
-  findingTrafficBody: (
-    id: string,
-    bindingId: string,
-    side: "request" | "response",
-    offset: number,
-    contextTask?: string,
-  ) =>
-    get<EvidenceBodyPreview>(
-      `/exploration/findings/${id}/traffic/${bindingId}/body?side=${side}&offset=${offset}${contextTask ? `&context_task=${encodeURIComponent(contextTask)}` : ""}`,
-    ),
-  downloadFindingTrafficBody: async (
-    id: string,
-    bindingId: string,
-    side: "request" | "response",
-    contextTask?: string,
-  ) => {
-    let blob: Blob;
-    if (MOCK) {
-      const preview = await get<EvidenceBodyPreview>(
-        `/exploration/findings/${id}/traffic/${bindingId}/body?side=${side}&offset=0${contextTask ? `&context_task=${encodeURIComponent(contextTask)}` : ""}`,
-      );
-      blob = new Blob([preview.content], { type: "application/octet-stream" });
-    } else {
-      const token = getToken();
-      const response = await entryAwareFetch(
-        `/api/exploration/findings/${id}/traffic/${bindingId}/body?side=${side}&download=1${contextTask ? `&context_task=${encodeURIComponent(contextTask)}` : ""}`,
-        { headers: token ? { "X-Series-Token": token } : {} },
-      );
-      if (!response.ok) {
-        const error = await response.json().catch(() => ({ error: "下载失败" }));
-        throw new Error(error.error ?? "下载失败");
-      }
-      blob = await response.blob();
-    }
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `evidence-${bindingId}-${side}.bin`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  },
   // 漏洞链路:该漏洞节点回溯到任务初始节点的子图(节点 + 关系)。
   findingLineage: (id: string) => get<{ nodes: TaskNode[]; edges: Edge[] }>(`/exploration/findings/${id}/lineage?id_kind=record`),
   setFindingStatus: (id: string, status: FindingStatus, contextTask?: string) =>
@@ -705,16 +623,6 @@ export const api = {
   // 删除漏洞:移除 findings 记录 + 来源探索节点(从发现列表/任务发现 Tab/探索图一并消失)。
   deleteFinding: (id: string, reason?: string, contextTask?: string) =>
     del<{ deleted: boolean; id: number }>(`/exploration/findings/${id}?id_kind=record${contextTask ? `&context_task=${encodeURIComponent(contextTask)}` : ""}`, reason === undefined ? undefined : { reason }),
-  findingRetests: (id: string) =>
-    get<{ retests: FindingRetest[] }>(`/exploration/findings/${encodeURIComponent(id)}/retests`).then((r) =>
-      arr(r.retests),
-    ),
-  activeFindingRetests: () =>
-    get<{ retests: ActiveFindingRetest[] }>("/exploration/findings/retests/active").then((r) => arr(r.retests)),
-  startFindingRetest: (id: string, notes: string) =>
-    post<{ retest: FindingRetest; created: boolean }>(`/exploration/findings/${encodeURIComponent(id)}/retests`, {
-      notes,
-    }),
   deepenFinding: (id: string, description: string) =>
     post<FindingDeepenResponse>(`/exploration/findings/${id}/deepen?id_kind=record`, { description }),
   intents: (task?: string) =>
