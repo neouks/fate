@@ -129,7 +129,7 @@ export function workerIntentToolRestriction(allowedTools: readonly string[] | un
 const WORKER_SETTLEMENT_TOOLS = [
   'record_fact','report_finding','insert_assets','asset_search','asset_get',
   'context_search','context_get','node_detail','list_facts','list_findings','list_assets',
-  'read','read_tool_output','read_attachment','traffic_body','expand_index','expand_digest','shell_read','shell_close','shell_list',
+  'read','read_tool_output','read_attachment','traffic_search','traffic_body','expand_index','expand_digest','shell_read','shell_close','shell_list',
 ];
 
 export interface WorkerRunInput {
