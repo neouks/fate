@@ -1,6 +1,7 @@
 "use client";
 
 import { GoalCompletionControl } from "@/components/goal-completion-control";
+import { InputGroup, InputGroupAddon, InputGroupTextarea } from "@/components/ui/input-group";
 import type { GoalOperator } from "@/lib/types";
 import * as React from "react";
 import { useRouter } from "next/navigation";
@@ -582,17 +583,21 @@ export function TaskLauncher() {
                   </Field>
                   <Field>
                     <FieldLabel htmlFor="goal">目标（必填）</FieldLabel>
-                    <Textarea
-                      id="goal"
-                      className="min-h-24 resize-y"
-                      required
-                      value={goal}
-                      disabled={creating}
-                      onChange={(e) => setGoal(e.target.value)}
-                      placeholder="描述期望达成的目标，例如：确认是否存在可复现的高风险权限问题，并保存证据与修复建议。"
-                    />
+                    <InputGroup>
+                      <InputGroupTextarea
+                        id="goal"
+                        className="min-h-20"
+                        required
+                        value={goal}
+                        disabled={creating}
+                        onChange={(e) => setGoal(e.target.value)}
+                        placeholder="描述期望达成的目标，例如：确认是否存在可复现的高风险权限问题，并保存证据与修复建议。"
+                      />
+                      <InputGroupAddon align="block-end" className="justify-end">
+                        <GoalCompletionControl value={goalOperator} onChange={setGoalOperator} disabled={creating} />
+                      </InputGroupAddon>
+                    </InputGroup>
                   </Field>
-                  <GoalCompletionControl value={goalOperator} onChange={setGoalOperator} disabled={creating} />
                   <Field>
                     <FieldLabel htmlFor="name">名称（可选）</FieldLabel>
                     <Input

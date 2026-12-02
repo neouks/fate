@@ -1,6 +1,7 @@
 "use client";
 
 import { GoalCompletionControl } from "@/components/goal-completion-control";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import type { GoalOperator } from "@/lib/types";
 
 import { cacheSample, formatTokenCount, tokenBreakdown } from "@/lib/token-usage";
@@ -494,25 +495,26 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           </CardTitle>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
-          <GoalCompletionControl value={goalOperator} onChange={setDraftGoalOperator} disabled={goalBusy || !goalsLoaded} />
-          {draftGoalOperator !== null && draftGoalOperator !== savedGoalOperator && (
-            <div className="flex flex-wrap items-center gap-2">
-              <Button size="sm" variant="outline" disabled={goalBusy} onClick={() => void saveGoalPolicy()}>保存完成条件</Button>
-              <span className="text-xs text-muted-foreground">尚未保存；添加目标时也会一并保存。不会自动恢复已停止的任务。</span>
-            </div>
-          )}
           {/* 新增表单 */}
           <div className="flex flex-wrap items-center gap-2">
-            <Input
-              className="h-7 min-w-56 flex-1 text-sm"
-              placeholder="新增目标，如『拿到管理员账号的越权访问』"
-              value={goalText}
-              onChange={(e) => setGoalText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void addGoal();
-              }}
-              disabled={goalBusy}
-            />
+            <InputGroup className="min-w-56 flex-1">
+              <InputGroupInput
+                aria-label="新增目标"
+                placeholder="新增目标，如『拿到管理员账号的越权访问』"
+                value={goalText}
+                onChange={(e) => setGoalText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void addGoal();
+                }}
+                disabled={goalBusy}
+              />
+              <InputGroupAddon align="inline-end">
+                <GoalCompletionControl value={goalOperator} onChange={setDraftGoalOperator} disabled={goalBusy || !goalsLoaded} />
+              </InputGroupAddon>
+            </InputGroup>
+            {draftGoalOperator !== null && draftGoalOperator !== savedGoalOperator && (
+              <Button size="sm" variant="outline" disabled={goalBusy} onClick={() => void saveGoalPolicy()}>保存完成条件</Button>
+            )}
             <Input
               className="h-7 w-32 text-sm"
               placeholder="漏洞类(可选)"
