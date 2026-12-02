@@ -38,7 +38,9 @@ function build() {
   installServer();
   run(npx, ['--yes', 'pnpm@12.14.0', '--dir', 'apps/server', 'build'], root);
   run(npm, ['ci', '--no-audit', '--no-fund'], path.join(root, 'web'), { HUSKY: '0' });
-  run(npm, ['run', 'build:static'], path.join(root, 'web'), {
+  // Set export mode through the environment: POSIX VAR=value syntax fails in cmd.exe.
+  run(npm, ['run', 'build'], path.join(root, 'web'), {
+    NEXT_EXPORT: '1',
     NEXT_TELEMETRY_DISABLED: '1',
     NEXT_PUBLIC_MOCK: '0',
   });
