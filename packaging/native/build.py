@@ -20,7 +20,7 @@ WEB_FILES = (
 )
 PACKAGE_FILES = (
     "launcher.mjs", "config.example.json", "start.sh", "start.command",
-    "start.cmd", "build-package.sh", "build-package.cmd", "build.py", "README.md",
+    "start.cmd", "start.py", "database.py", "build-package.sh", "build-package.cmd", "build.py", "README.md",
 )
 DIRECTORIES = (
     "patches", "apps/server/src", "web/src", "web/public", "web/media", "skills",

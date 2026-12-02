@@ -1,11 +1,14 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-where node >nul 2>nul
+chcp 65001 >nul
+set PYTHONUTF8=1
+where py >nul 2>nul
 if errorlevel 1 (
-  echo Node.js 22.19 or newer is required.
-  pause
-  exit /b 1
+  python start.py
+) else (
+  py -3 start.py
 )
-node launcher.mjs start
-if errorlevel 1 pause
+set fate_exit=%errorlevel%
+pause
+exit /b %fate_exit%

@@ -8,6 +8,9 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "packaging/native"))
+sys.dont_write_bytecode = True
+from database import configure_database
 
 
 def choose(title, options):
@@ -61,6 +64,7 @@ def main():
         env["FATE_ROOT"] = str(ROOT)
         launcher = ROOT / "packaging/native/launcher.mjs"
         if action == "run":
+            env = configure_database(ROOT, env)
             os.execve(node, [node, str(launcher), "run"], env)
         run(node, launcher, "build")
         return
@@ -80,7 +84,9 @@ def main():
                 os.chmod(dotenv, 0o600)
                 target.write(f"POSTGRES_PASSWORD={secrets.token_hex(24)}\n")
             print("已生成 .env 和随机数据库密码。", flush=True)
-        run(*compose, "up", "-d", "--build", "--wait")
+        run(*compose, "pull", "postgres")
+        run(*compose, "build", "--pull", "series")
+        run(*compose, "up", "-d", "--wait")
         print("Fate 页面访问地址：", flush=True)
         run(*compose, "port", "series", "8787")
 
