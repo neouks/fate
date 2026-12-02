@@ -9,6 +9,7 @@ import {mergePlannerChanges} from './planner-context-policy.js';
 import {compactPlannerInput} from './planner-input.js';
 import {assertPlannerHostState,plannerHostValues} from '../db/planner-host-state.js';
 import type {PlannerHistorySnapshot} from '../db/planner-history.js';
+import {todoVersion,type TodoItem} from '../tools/context.js';
 
 export const PLANNER_READING_RULES = `本任务使用持续规划会话。历史对话和压缩摘要用于追溯判断，不代表当前图状态或执行授权。
 先用本轮变化和当前态势确定需要核验的节点；摘要足够判断时不要遍历全部详情。独立的相关引用可在一次 context_get 中批量读取所需字段；保留原文引用与未读位置，避免为刷新上下文重复读取未变化的大段输出。
@@ -94,6 +95,7 @@ export function plannerCurrentState(overview:ObjectValue,todos:unknown):ObjectVa
     frontier_open:overview.frontier_open,done_intents_total:overview.done_intents_total,
     facts_total:overview.facts_total,findings_total:overview.findings_total,asset_counts:overview.asset_counts,
     coverage:overview.coverage,scheduling:overview.scheduling,active_hints:overview.active_hints,todos,
+    todos_version:Array.isArray(todos)?todoVersion(todos as TodoItem[]):undefined,
     related_tasks:((overview.related_tasks??[]) as ObjectValue[]).map(s=>({source_task_id:s.source_task_id,read_only:true})),
     bounded:true,read:'摘要未展示不代表不存在；完整状态通过 graph_overview/context_search/context_get 查询'};
 }

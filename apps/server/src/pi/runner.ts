@@ -484,7 +484,12 @@ export class AgentRunner {
       api.on('message_end', event => {
         const message=event.message;
         if(message.role!=='toolResult'||!message.isError)return;
-        const original=toolResultText(message),text=closingToolError(message.toolName,original,closing,opts.settlementTools);
+        const original=toolResultText(message);
+        let text=closingToolError(message.toolName,original,closing,opts.settlementTools);
+        if(original?.includes('was not executed: the response hit the output token limit'))
+          text=JSON.stringify({error_code:'TOOL_OUTPUT_TRUNCATED',executed:false,error:original,
+            recovery:'本次模型输出被截断，同一响应中的工具均未执行，并非工具本身执行失败。下一次只发一个必要工具，使用简短完整参数，不重发整组长调用；todo_write 只改状态时用 updates/version。思考与工具参数可能共用输出上限，缩短本轮内容，不猜补被截断的数据。',
+            ...(closing.active?{closing_rule:CLOSING_RULE}:{})});
         if(text!==original && text)return {message:{...message,content:[{type:'text' as const,text}]}};
       });
       api.on('before_provider_request', async (event,context) => {

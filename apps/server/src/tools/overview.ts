@@ -9,6 +9,7 @@ import {graphProjection,nodeProjectionCounts} from '../db/graph-projection.js';
 
 import { domainTool, clampOutput } from "./define.js";
 import type { ToolRunContext } from "./context.js";
+import {todoVersion,type TodoItem} from './context.js';
 import {workerCapabilities} from '../agent/worker-capabilities.js';
 
 interface OverviewOptions {
@@ -63,7 +64,10 @@ export async function buildGraphOverview(
     rule:progress.goalOperator==='OR'?'任一目标通过有效证据验收即可结束任务，无需完成其余目标':'全部目标通过有效证据验收才可结束任务'};
   overview.scheduling=await executionSnapshot(c.db,c.taskID);
   if(!opts.summaryOnly){
-    overview.todos=c.todos?c.todos.get(c.expID).slice(0,20).map(t=>({...t,content:t.content.slice(0,180)})):undefined;
+    const todos=((await c.db.query('SELECT planner_todos FROM explorations WHERE id=$1',[c.expID])).rows[0]?.planner_todos??[]) as TodoItem[];
+    overview.todos=todos.slice(0,20).map(t=>({...t,content:t.content.slice(0,180)}));
+    overview.todos_version=todoVersion(todos);
+    overview.todos_total=todos.length;
     if(c.role==='planner'&&!opts.localOnly&&!opts.currentOnly)overview.worker_capabilities=await workerCapabilities(c);
   }
   return overview;

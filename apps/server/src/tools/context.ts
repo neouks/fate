@@ -1,4 +1,6 @@
 import type {DirectionReview} from '../agent/direction-review.js';
+import {createHash} from 'node:crypto';
+import {stableJSON} from '../db/operation-journal.js';
 // 工具运行上下文：领域工具与 store/引擎回调的唯一连接面。
 // 每次 run（planner 轮 / worker 意图 / mainagent 回合 / goals 分解）构造一份，
 // 工具工厂闭包持有它——工具不感知 HTTP、不感知 pi，只依赖此接口（低耦合关键）。
@@ -15,6 +17,7 @@ export interface TodoItem {
   content: string;
   status: "pending" | "in_progress" | "completed";
 }
+export const todoVersion = (todos: readonly TodoItem[]) => createHash('sha256').update(stableJSON(todos)).digest('hex');
 export class TodoStore {
   constructor(private db?: Database) {}
   async load(expID: number): Promise<void> {

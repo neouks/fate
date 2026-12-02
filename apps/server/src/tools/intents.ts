@@ -8,6 +8,8 @@ import {CONVERGENCE_ADD_INTENT_HINT} from '../agent/planner-convergence.js';
 
 import { domainTool } from "./define.js";
 import type { ToolRunContext, TodoItem } from "./context.js";
+import {todoVersion} from './context.js';
+import {ToolResultError} from './errors.js';
 import { KindIntent, RelDerivedFrom, nodeCancelledByUser } from "../db/exploration.js";
 import { normalizeContract, type IntentContract } from '../agent/intent-contract.js';
 import {workerCapabilities, validateWorkerToolNames} from '../agent/worker-capabilities.js';
@@ -294,7 +296,7 @@ export function steerWorkTool(ctx: ToolRunContext) {
   );
 }
 
-interface TodoWriteArgs { todos: TodoItem[]; }
+interface TodoWriteArgs { todos?: TodoItem[]; updates?: {index:number;status:TodoItem['status']}[]; version?:string; }
 
 export function todoWriteTool(ctx: ToolRunContext) {
   return domainTool<TodoWriteArgs>(
@@ -303,11 +305,13 @@ export function todoWriteTool(ctx: ToolRunContext) {
       description:
         "维护本任务的待办与重要线索复核（跨规划轮保留）；review 记录证据范围、继续/暂缓/关闭及恢复条件。规则：串行利用链逐条记录；每轮只对【前置已完成、" +
         "依赖的 fact 已存在】的下一步派意图；已由 fact 满足的步骤标记 completed；不要重复派 pending/" +
-        "in_progress 的步骤。",
+        "in_progress 的步骤。只改状态时优先用 updates 和当前 todos_version，避免重写长列表导致输出截断；修改内容或 review 才提交完整 todos。两种方式互斥。",
       promptSnippet: "更新攻击链待办（跨轮共享）",
       parameters: {
-        type: "object",
+        type: "object", additionalProperties:false,
         properties: {
+          version:{type:'string',pattern:'^[0-9a-f]{64}$',description:'仅 updates 使用：宿主当前态势或 graph_overview 返回的 todos_version，或上次 todo_write 返回的 version；禁止猜测。'},
+          updates:{type:'array',minItems:1,maxItems:50,description:'仅更新指定下标的状态，其余条目、内容、引用和 review 原样保留；下标从 0 开始，基于 version 对应的原始列表。',items:{type:'object',additionalProperties:false,properties:{index:{type:'integer',minimum:0,maximum:49},status:{type:'string',enum:['pending','in_progress','completed']}},required:['index','status']}},
           todos: {
             type: "array",
             maxItems: 50,
@@ -324,11 +328,12 @@ export function todoWriteTool(ctx: ToolRunContext) {
             },
           },
         },
-        required: ["todos"],
+        oneOf:[{required:['todos'],not:{anyOf:[{required:['updates']},{required:['version']}]}},{required:['updates','version'],not:{required:['todos']}}],
       },
       transactional:false,
       async run(args, c) {
-        const reviews=args.todos.filter(t=>t.review).map(t=>({content:t.content,review:t.review}));
+        let todos=args.todos??[];
+        const reviews=todos.filter(t=>t.review).map(t=>({content:t.content,review:t.review}));
         // plannerState synchronizes the native JSONL through another connection.
         // Do it before taking any domain/ownership locks: its FK checks must not
         // wait for the very transaction that is awaiting this snapshot.
@@ -337,7 +342,20 @@ export function todoWriteTool(ctx: ToolRunContext) {
           await c.hooks.assertOwnership?.(db);
           // Same order as graph writers and appendActivity, including reviews.
           await db.query('SELECT pg_advisory_xact_lock($1)',[-c.expID]);
-          const linkedIDs=[...new Set(args.todos.flatMap(t=>t.intent_id===undefined?[]:[t.intent_id]))];
+          if(args.updates){
+            const row=(await db.query<{planner_todos:TodoItem[]}>('SELECT planner_todos FROM explorations WHERE id=$1 FOR NO KEY UPDATE',[c.expID])).rows[0];
+            if(!row)throw new Error('任务探索不存在');
+            todos=row.planner_todos??[];
+            if(args.version!==todoVersion(todos))throw new ToolResultError('待办列表已变化，本次未保存。重新读取当前待办及 todos_version 后再决定需要更新的下标。',
+              {error_code:'TODO_VERSION_MISMATCH',read:{tool:'graph_overview',arguments:{view:'recent'}}});
+            const indices=new Set<number>();
+            for(const update of args.updates){
+              if(!Number.isSafeInteger(update.index)||update.index<0||update.index>=todos.length||indices.has(update.index))throw new Error('updates.index 越界或重复；本次未保存，请按当前完整列表下标更新。');
+              indices.add(update.index);
+            }
+            todos=todos.map((todo,index)=>{const update=args.updates!.find(item=>item.index===index);return update?{...todo,status:update.status}:todo;});
+          }
+          const linkedIDs=[...new Set(todos.flatMap(t=>t.intent_id===undefined?[]:[t.intent_id]))];
           if(linkedIDs.length){
             const linked=await db.query("SELECT id,kind FROM exploration_nodes WHERE exploration_id=$1 AND id=ANY($2::bigint[]) AND exploration_node_readable($1,id)",[c.expID,linkedIDs]);
             const invalid=linkedIDs.flatMap(id=>{
@@ -346,13 +364,13 @@ export function todoWriteTool(ctx: ToolRunContext) {
             });
             if(invalid.length)throw new Error(`Todo 的 intent_id 仅接受意图节点；无效引用：${invalid.join('、')}。目标/事实待办请省略 intent_id，并在 content 中保留引用；未保存任何修改。`);
           }
-          await validateDirectionReviews({...c,db,plannerState:async()=>history},args.todos);
-          await db.query("UPDATE explorations SET planner_todos=$2::jsonb WHERE id=$1",[c.expID,JSON.stringify(args.todos)]);
+          await validateDirectionReviews({...c,db,plannerState:async()=>history},todos);
+          await db.query("UPDATE explorations SET planner_todos=$2::jsonb WHERE id=$1",[c.expID,JSON.stringify(todos)]);
           if(reviews.length)await db.exploration(c.expID).appendActivity({worker:c.role,kind:'status',summary:'已记录方向复核 '+reviews.length+' 项',detail:JSON.stringify(reviews),metadata:{event_type:'direction_review',semantic_verification:false}});
         });
-        c.todos?.cache(c.expID,args.todos);
+        c.todos?.cache(c.expID,todos);
         streamChanges.emit('change','task',c.expID);
-        return { saved: args.todos.length,reviewed:reviews.length,meaning:'已校验引用与关闭所需读取记录；不代表宿主验证了结论语义' };
+        return { saved: todos.length,version:todoVersion(todos),reviewed:reviews.length,meaning:'已校验引用与关闭所需读取记录；不代表宿主验证了结论语义' };
       },
     },
     ctx,
