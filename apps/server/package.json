@@ -15,9 +15,9 @@
     "postinstall": "node scripts/prepare-pty.mjs"
   },
   "dependencies": {
-    "@earendil-works/pi-ai": "1.5.2",
-    "@earendil-works/pi-coding-agent": "1.5.2",
-    "@earendil-works/pi-mcp": "1.5.2",
+    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-coding-agent": "1.7.0",
+    "@earendil-works/pi-mcp": "1.7.0",
     "@fastify/multipart": "9.3.0",
     "@fastify/static": "^10.1.6",
     "@fastify/websocket": "^11.3.7",

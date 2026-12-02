@@ -1,7 +1,8 @@
 diff --git a/README.md b/README.md
+index db40c5e..a129fc9 100644
 --- a/README.md
 +++ b/README.md
-@@ -93,3 +93,8 @@
+@@ -93,3 +93,8 @@ Read [CONTRIBUTING.md](https://github.com/earendil-works/pi/blob/main/CONTRIBUTI
  ## License
  
  MIT
@@ -11,9 +12,10 @@ diff --git a/README.md b/README.md
 +
 +When a host explicitly selects `session.agent.runHistoryMode = "last-turn"`, the core retains the final turn in `agent_end.messages`. Extensions receive `agent_end.runHistory` including the exact omitted message count. Original per-message events and SessionManager persistence are unchanged; consumers requiring the full transcript must read the session, not mistake the event tail for a complete run. The SDK default remains `"all"`.
 diff --git a/dist/core/agent-session.d.ts b/dist/core/agent-session.d.ts
+index f61225f..944ab5a 100644
 --- a/dist/core/agent-session.d.ts
 +++ b/dist/core/agent-session.d.ts
-@@ -51,6 +51,7 @@
+@@ -51,6 +51,7 @@ export type AgentSessionEvent = WithParentToolCallId<Exclude<AgentEvent, {
  }>> | {
      type: "agent_end";
      messages: AgentMessage[];
@@ -21,16 +23,11 @@ diff --git a/dist/core/agent-session.d.ts b/dist/core/agent-session.d.ts
      willRetry: boolean;
  } | {
      type: "agent_settled";
-@@ -956,4 +957,3 @@
-     get extensionRunner(): ExtensionRunner;
- }
- export {};
--//# sourceMappingURL=agent-session.d.ts.map
-\ No newline at end of file
 diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
+index fc41fb4..92f890e 100644
 --- a/dist/core/agent-session.js
 +++ b/dist/core/agent-session.js
-@@ -960,7 +960,8 @@
+@@ -964,7 +964,8 @@ export class AgentSession {
              await this._extensionRunner.emit({ type: "agent_start" });
          }
          else if (event.type === "agent_end") {
@@ -40,16 +37,11 @@ diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
          }
          else if (event.type === "turn_start") {
              const extensionEvent = {
-@@ -3740,4 +3741,3 @@
-         return this._extensionRunner;
-     }
- }
--//# sourceMappingURL=agent-session.js.map
-\ No newline at end of file
 diff --git a/dist/core/extensions/types.d.ts b/dist/core/extensions/types.d.ts
+index 7ef5e92..289173f 100644
 --- a/dist/core/extensions/types.d.ts
 +++ b/dist/core/extensions/types.d.ts
-@@ -767,7 +767,9 @@
+@@ -775,7 +775,9 @@ export interface AgentStartEvent {
  /** Fired when an agent loop ends */
  export interface AgentEndEvent {
      type: "agent_end";
@@ -59,9 +51,3 @@ diff --git a/dist/core/extensions/types.d.ts b/dist/core/extensions/types.d.ts
  }
  export type AgentActivityOutcome = "completed" | "aborted" | "error";
  export interface CustomEntryDraft {
-@@ -1799,4 +1801,3 @@
-     error: string;
-     stack?: string;
- }
--//# sourceMappingURL=types.d.ts.map
-\ No newline at end of file

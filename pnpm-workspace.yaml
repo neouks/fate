@@ -14,5 +14,5 @@ allowBuilds:
   ssh2: false
 
 patchedDependencies:
-  '@earendil-works/pi-agent-core@1.5.2': patches/@earendil-works__pi-agent-core@1.5.2.patch
-  '@earendil-works/pi-coding-agent@1.5.2': patches/@earendil-works__pi-coding-agent@1.5.2.patch
+  '@earendil-works/pi-agent-core@1.7.0': patches/@earendil-works__pi-agent-core@1.7.0.patch
+  '@earendil-works/pi-coding-agent@1.7.0': patches/@earendil-works__pi-coding-agent@1.7.0.patch

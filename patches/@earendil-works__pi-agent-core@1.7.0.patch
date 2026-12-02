@@ -1,7 +1,8 @@
 diff --git a/README.md b/README.md
+index a6fa825..9256ae5 100644
 --- a/README.md
 +++ b/README.md
-@@ -569,3 +569,8 @@
+@@ -569,3 +569,8 @@ These low-level streams are observational. They preserve event order, but they d
  ## License
  
  MIT
@@ -11,9 +12,10 @@ diff --git a/README.md b/README.md
 +
 +`Agent.runHistoryMode` / `AgentOptions.runHistoryMode` / `AgentLoopConfig.runHistoryMode` defaults to `"all"`. The explicit `"last-turn"` mode retains only the current completed turn in the aggregate `agent_end.messages` (and low-level loop return value). `agent_end.runHistory` then states the mode and exact omitted message count. It does not change model context, queues, tool execution, per-message/per-turn events, requests, or persistence. A host choosing this mode must persist originals via the existing per-message lifecycle and use those originals for full-run audit; never interpret the event tail as the whole history. Hook consumers of `AgentTurnContext.newMessages` see the same bounded aggregate. The mode is fixed at loop start and does not impose a model/run budget.
 diff --git a/dist/agent-loop.js b/dist/agent-loop.js
+index cf5c420..c2bbf9a 100644
 --- a/dist/agent-loop.js
 +++ b/dist/agent-loop.js
-@@ -82,6 +82,10 @@
+@@ -82,6 +82,10 @@ function createAgentStream() {
   * Main loop logic shared by agentLoop and agentLoopContinue.
   */
  async function runLoop(initialContext, newMessages, initialConfig, signal, emit, streamFunction) {
@@ -24,7 +26,7 @@ diff --git a/dist/agent-loop.js b/dist/agent-loop.js
      let currentContext = initialContext;
      let config = initialConfig;
      let lastCompletedTurn;
-@@ -117,6 +121,14 @@
+@@ -117,6 +121,14 @@ async function runLoop(initialContext, newMessages, initialConfig, signal, emit,
                  }
                  await emit({ type: "turn_start" });
              }
@@ -39,7 +41,7 @@ diff --git a/dist/agent-loop.js b/dist/agent-loop.js
              // Process prepared and queued messages before the next assistant response.
              for (const message of declareToolChanges(currentContext, [...preparedMessages, ...pendingMessages])) {
                  await emit({ type: "message_start", message });
-@@ -154,7 +166,7 @@
+@@ -154,7 +166,7 @@ async function runLoop(initialContext, newMessages, initialConfig, signal, emit,
                  };
                  await config.finishTurn?.(lastCompletedTurn, signal);
                  await emit({ type: "turn_end", message, toolResults: [] });
@@ -48,7 +50,7 @@ diff --git a/dist/agent-loop.js b/dist/agent-loop.js
                  return;
              }
              // Check for tool calls
-@@ -184,7 +196,7 @@
+@@ -184,7 +196,7 @@ async function runLoop(initialContext, newMessages, initialConfig, signal, emit,
              const decision = await config.finishTurn?.(lastCompletedTurn, signal);
              await emit({ type: "turn_end", message, toolResults });
              if (decision?.action === "end") {
@@ -57,7 +59,7 @@ diff --git a/dist/agent-loop.js b/dist/agent-loop.js
                  return;
              }
              explicitContinuation = decision?.action === "continue";
-@@ -209,7 +221,7 @@
+@@ -209,7 +221,7 @@ async function runLoop(initialContext, newMessages, initialConfig, signal, emit,
          // No more messages, exit
          break;
      }
@@ -66,16 +68,11 @@ diff --git a/dist/agent-loop.js b/dist/agent-loop.js
  }
  /**
   * Declare tool loadout changes to the model.
-@@ -678,4 +690,3 @@
-     await emit({ type: "message_start", message: toolResultMessage });
-     await emit({ type: "message_end", message: toolResultMessage });
- }
--//# sourceMappingURL=agent-loop.js.map
-\ No newline at end of file
 diff --git a/dist/agent.d.ts b/dist/agent.d.ts
+index 0147d05..0c10356 100644
 --- a/dist/agent.d.ts
 +++ b/dist/agent.d.ts
-@@ -15,6 +15,8 @@
+@@ -15,6 +15,8 @@ export interface AgentOptions {
      onProviderStreamEvent?: SimpleStreamOptions["onProviderStreamEvent"];
      beforeToolCall?: (context: BeforeToolCallContext, signal?: AbortSignal) => Promise<BeforeToolCallResult | undefined>;
      afterToolCall?: (context: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;
@@ -84,7 +81,7 @@ diff --git a/dist/agent.d.ts b/dist/agent.d.ts
      finishTurn?: FinishTurn;
      prepareRequest?: PrepareRequest;
      prepareNextTurn?: (signal?: AbortSignal) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
-@@ -52,6 +54,8 @@
+@@ -52,6 +54,8 @@ export declare class Agent {
      onProviderStreamEvent?: SimpleStreamOptions["onProviderStreamEvent"];
      beforeToolCall?: (context: BeforeToolCallContext, signal?: AbortSignal) => Promise<BeforeToolCallResult | undefined>;
      afterToolCall?: (context: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;
@@ -93,16 +90,11 @@ diff --git a/dist/agent.d.ts b/dist/agent.d.ts
      finishTurn?: FinishTurn;
      prepareRequest?: PrepareRequest;
      prepareNextTurn?: (signal?: AbortSignal) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
-@@ -141,4 +145,3 @@
-      */
-     private processEvents;
- }
--//# sourceMappingURL=agent.d.ts.map
-\ No newline at end of file
 diff --git a/dist/agent.js b/dist/agent.js
+index e34d91a..a3d3420 100644
 --- a/dist/agent.js
 +++ b/dist/agent.js
-@@ -105,6 +105,7 @@
+@@ -105,6 +105,7 @@ export class Agent {
      beforeToolCall;
      afterToolCall;
      finishTurn;
@@ -110,7 +102,7 @@ diff --git a/dist/agent.js b/dist/agent.js
      prepareRequest;
      prepareNextTurn;
      prepareNextTurnWithContext;
-@@ -135,6 +136,7 @@
+@@ -135,6 +136,7 @@ export class Agent {
          this.beforeToolCall = runtimeOptions.beforeToolCall;
          this.afterToolCall = runtimeOptions.afterToolCall;
          this.finishTurn = runtimeOptions.finishTurn;
@@ -118,7 +110,7 @@ diff --git a/dist/agent.js b/dist/agent.js
          this.prepareRequest = runtimeOptions.prepareRequest;
          this.prepareNextTurn = runtimeOptions.prepareNextTurn;
          this.prepareNextTurnWithContext = runtimeOptions.prepareNextTurnWithContext;
-@@ -320,6 +322,7 @@
+@@ -320,6 +322,7 @@ export class Agent {
              beforeToolCall: this.beforeToolCall,
              afterToolCall: this.afterToolCall,
              finishTurn: this.finishTurn,
@@ -126,16 +118,11 @@ diff --git a/dist/agent.js b/dist/agent.js
              prepareRequest: this.prepareRequest,
              prepareNextTurn: this.prepareNextTurnWithContext || this.prepareNextTurn
                  ? async (context) => {
-@@ -438,4 +441,3 @@
-         }
-     }
- }
--//# sourceMappingURL=agent.js.map
-\ No newline at end of file
 diff --git a/dist/types.d.ts b/dist/types.d.ts
+index 7555969..29fbea6 100644
 --- a/dist/types.d.ts
 +++ b/dist/types.d.ts
-@@ -113,7 +113,7 @@
+@@ -113,7 +113,7 @@ export interface AgentTurnContext {
      toolResults: ToolResultMessage[];
      /** Current agent context after the turn's assistant message and tool results have been appended. */
      context: AgentContext;
@@ -144,7 +131,7 @@ diff --git a/dist/types.d.ts b/dist/types.d.ts
      newMessages: AgentMessage[];
  }
  /** Decision returned by {@link FinishTurn}. Returning undefined preserves normal scheduling. */
-@@ -156,6 +156,8 @@
+@@ -156,6 +156,8 @@ export type PrepareRequest = (request: PrepareRequestContext, signal?: AbortSign
  export interface PrepareNextTurnContext extends AgentTurnContext {
  }
  export interface AgentLoopConfig extends SimpleStreamOptions {
@@ -153,7 +140,7 @@ diff --git a/dist/types.d.ts b/dist/types.d.ts
      model: Model<any>;
      /**
       * Converts AgentMessage[] to LLM-compatible Message[] before each LLM call.
-@@ -462,7 +464,9 @@
+@@ -462,7 +464,9 @@ export type AgentEvent = {
      type: "agent_start";
  } | {
      type: "agent_end";
@@ -163,9 +150,3 @@ diff --git a/dist/types.d.ts b/dist/types.d.ts
  } | {
      type: "turn_start";
  } | {
-@@ -500,4 +504,3 @@
-     durationMs?: number;
- };
- export {};
--//# sourceMappingURL=types.d.ts.map
-\ No newline at end of file
