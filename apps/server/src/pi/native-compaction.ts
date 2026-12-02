@@ -13,6 +13,7 @@ const DEFERRED_COMPACTION='fate_compaction_deferred_v1';
 const DEFER_INTERVAL_MS=120_000;
 const REQUEST_TIMEOUT_MS=120_000;
 const COMPACTION_TIMEOUT_MS=360_000;
+const CACHE_RECOVERY_TURNS=2;
 type DeferredCompaction={model:string;provider:string;tokens:number;retryAt:number;outputLimit?:number};
 
 class CompactionLengthError extends Error {
@@ -27,17 +28,25 @@ export function reuseWarmContext(opts:AgentRunnerOptions, entries:readonly Sessi
   if(!route||policy?.mode!=='working_set'||policy.budgetSource!=='automatic')return false;
   // Only a bounded extension of the working set. Explicit budgets, manual
   // checkpoints and overflow recovery remain under the SDK's original policy.
-  if(tokens<=0||tokens>=Math.min(policy.thresholdTokens*3,Math.floor(window/2)))return false;
+  if(!Number.isFinite(tokens)||!Number.isFinite(window)||tokens<=0||remaining<=0||Number.isNaN(remaining)||
+      tokens>=Math.min(policy.thresholdTokens*3,Math.floor(window/2)))return false;
+  let completed=0;
   for(let i=entries.length-1;i>=0;i--){
     const entry=entries[i]!;
-    if(entry.type==='compaction')return false;
+    // A checkpoint creates a cold prefix. Give its first two successful calls
+    // time to populate the cache before considering another threshold compaction.
+    // Count persisted messages so restarting the runner cannot renew this grace.
+    if(entry.type==='compaction')return completed>0&&completed<=CACHE_RECOVERY_TURNS;
+    if(entry.type==='context_edit'||entry.type==='branch_summary'||entry.type==='model_change')return false;
     if(entry.type!=='message'||entry.message.role!=='assistant')continue;
     const message=entry.message;
     if(message.model!==route.id||message.provider!==route.provider||!['stop','toolUse'].includes(message.stopReason))return false;
     const {input,cacheRead,cacheWrite}=message.usage;
     const total=input+cacheRead+cacheWrite;
     const ratio=cacheRead/total;
-    if(!Number.isFinite(total)||total<=0||!Number.isFinite(ratio)||ratio<0.9||ratio>1)return false;
+    if(![input,cacheRead,cacheWrite].every(value=>Number.isFinite(value)&&value>=0)||total<=0||!Number.isFinite(ratio))return false;
+    if(++completed>CACHE_RECOVERY_TURNS)return false;
+    if(completed>1)continue;
     // Compare a short continuation with a cold pass over the removed history.
     // The hit ratio also charges the portion likely to miss. Summary output
     // and re-caching are additional costs on the compaction side.
@@ -48,7 +57,9 @@ export function reuseWarmContext(opts:AgentRunnerOptions, entries:readonly Sessi
     const horizon=Math.min(4,remaining);
     const cached=removed*horizon*ratio;
     const uncached=removed*horizon*(1-ratio);
-    return removed>0&&horizon>0&&flashPeakCost(cached,uncached,0)<flashPeakCost(0,removed,0);
+    // Use the actual price comparison; a separate 90% gate discarded economical
+    // 80–89% continuations after tool results and repeatedly rebuilt warm history.
+    if(removed>0&&horizon>0&&flashPeakCost(cached,uncached,0)<flashPeakCost(0,removed,0))return true;
   }
   return false;
 }
