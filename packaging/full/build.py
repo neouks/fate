@@ -22,7 +22,7 @@ WEB_FILES = (
 )
 PACKAGE_FILES = (
     ".dockerignore", ".env.example", "Dockerfile", "compose.yaml",
-    "start.sh", "start.command", "start.cmd", "build-package.sh",
+    "start.sh", "start.command", "start.cmd", "configure-port.ps1", "build-package.sh",
     "build-package.cmd", "build.py", "README.md",
 )
 DIRECTORIES = (
@@ -95,7 +95,7 @@ def main() -> None:
             config = json.load(archive.extractfile(manifest[0]["Config"]))
             if f"{config['os']}/{config['architecture']}" != args.platform:
                 raise RuntimeError("Built image platform does not match the selected target")
-        for name in ("start.sh", "start.command", "start.cmd", ".env.example", "README.md"):
+        for name in ("start.sh", "start.command", "start.cmd", "configure-port.ps1", ".env.example", "README.md"):
             shutil.copy2(HERE / name, staged / name)
         shutil.copytree(context / "skills", staged / "skills")
         shutil.copy2(context / "LICENSE", staged / "LICENSE")

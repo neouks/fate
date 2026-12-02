@@ -25,19 +25,21 @@ AI 自主渗透测试系统 —— TypeScript / Node 22 + [pi SDK](https://githu
 Windows 双击 `fate.bat`，或在终端运行它。按菜单依次选择：
 
 1. **部署方式**：本地部署 / Docker 部署。
-2. **操作**：编译并运行服务 / 仅编译 / 仅打包 release。
-3. 选择运行时，输入页面访问端口（默认 `8787`），选择仅本机或允许其他设备访问。
-4. 本地运行按提示填写数据库地址、端口、库名、账号和密码；打包则选择目标系统与架构。
+2. **操作**：仅编译 / 仅打包 release。
+3. 打包时选择目标系统与架构。
 
 回车采用默认选项，菜单输入 `0` 退出。只编译或打包时不询问端口，也不启动服务。
 内部出口代理由程序管理，无需配置代理端口；Docker 只映射页面访问端口。
 
-需要 Python 3；本地部署还需 Node.js 22.19+（含 npm）及 PostgreSQL 16+，Docker 部署需 Docker 和 Compose v2。
-本地运行时由脚本收集数据库配置并保存到 `config.json`，密码输入不回显；下次可复用或修改。
-数据库环境需手动准备，也可使用 `SERIES_PG_DSN`。脚本自动下载 npm/pnpm 依赖、编译并运行，按 Ctrl+C 停止。
+源码构建需要 Python 3；本地编译还需 Node.js 22.19+（含 npm），Docker 编译需 Docker 和 Compose v2。
+编译脚本自动下载所需依赖，完成后退出，不启动或部署服务。
 
-Docker 首次运行自动生成含随机数据库密码的 `.env`，自动拉取 PostgreSQL 和构建基础镜像，配置数据库并启动服务；已有配置保留。
-`docker compose logs -f series` 查看日志，`docker compose down` 停止服务。
+本地可执行包首次启动填写数据库配置和页面访问端口，密码正常显示，保存到 `config.json`。
+之后运行 `./fate --configure`（Windows 为 `fate.exe --configure`）修改端口，重新启动生效。
+PostgreSQL 16+ 需手动准备，也可使用 `SERIES_PG_DSN`；`FATE_PORT` 环境变量可覆盖配置中的端口。
+
+Docker 运行包的启动脚本询问并保存页面端口到 `.env`，自动导入应用镜像并拉取 PostgreSQL；已有数据库配置保留。
+再次运行启动脚本即可修改端口。`docker compose logs -f fate` 查看日志，`docker compose down` 停止服务。
 升级时保留 `.env`、`data/` 和 PostgreSQL 数据卷。
 
 release 输出到 `artifacts/`，文件名带目标架构：
@@ -51,9 +53,9 @@ release 输出到 `artifacts/`，文件名带目标架构：
 后端默认读取 `apps/server/package.json` 的版本；发布日期与 Git 提交号单独保存在发布记录中，不拼接到页面版本号。
 
 ```bash
-# 1) 数据库 + 完整服务（docker compose）
-./fate.sh                  # 菜单选择 Docker → 编译并运行服务
-# → http://localhost:8787（首次 /api/auth/init 或页面 /setup 设置口令）
+# 1) 打包 Docker 运行包
+./fate.sh                  # 菜单选择 Docker → 仅打包 release
+# 解压生成的 ZIP 后运行其中的 start.sh，按提示填写部署端口。
 
 # 2) 本地开发
 pnpm install

@@ -5,8 +5,8 @@
 
 - Windows：运行 `fate.exe`。
 - macOS / Linux：在终端运行 `./fate`。
-- 首次启动按提示填写 PostgreSQL 地址、端口、库名、账号和密码（不回显）；配置保存在 `config.json`。
-- 修改配置：`fate.exe --configure` 或 `./fate --configure`。
+- 首次启动按提示填写 PostgreSQL 地址、端口、库名、账号、密码和页面访问端口；密码正常显示，配置保存在 `config.json`。
+- 修改数据库或部署端口：`fate.exe --configure` 或 `./fate --configure`，保存后重新启动生效。
 - 检查运行时：`fate.exe --check-runtime` 或 `./fate --check-runtime`。
 
 PostgreSQL 16+ 仍需自行准备。配置完成后启动服务，默认访问 `http://127.0.0.1:8787/`。

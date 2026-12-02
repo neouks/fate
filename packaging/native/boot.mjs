@@ -3,7 +3,6 @@ import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {createRequire} from 'node:module';
 import {createInterface} from 'node:readline/promises';
-import {Writable} from 'node:stream';
 
 const resources = path.dirname(fileURLToPath(import.meta.url));
 const root = path.dirname(resources);
@@ -19,29 +18,32 @@ function readConfig() {
 
 async function configure(config) {
   if (!process.stdin.isTTY) throw new Error('请在终端运行 fate --configure 配置数据库，或设置 SERIES_PG_DSN。');
-  let muted = false;
-  const output = new Writable({write(chunk, encoding, done) { if (!muted) process.stdout.write(chunk, encoding); done(); }});
-  const rl = createInterface({input: process.stdin, output, terminal: true});
+  const rl = createInterface({input: process.stdin, output: process.stdout, terminal: true});
   const abort = new AbortController();
   rl.on('SIGINT', () => abort.abort());
   rl.on('close', () => abort.abort());
   const ask = async (label, previous = '') => (await rl.question(`${label}${previous !== '' ? ` [${previous}]` : ''}：`, {signal: abort.signal})).trim() || previous;
+  const askPort = async (label, previous) => {
+    while (true) {
+      const value = await ask(label, String(previous));
+      if (/^[0-9]+$/.test(value) && Number(value) >= 1 && Number(value) <= 65535) return Number(value);
+      console.log('端口须为 1～65535 的整数。');
+    }
+  };
   try {
     const old = config.database || {};
     if (typeof old !== 'object' || Array.isArray(old)) throw new Error('database 必须为 JSON 对象。');
     console.log('请先准备 PostgreSQL 16+ 数据库及账户。');
     const host = await ask('数据库地址', old.host || '127.0.0.1');
-    let port;
-    do { port = Number(await ask('数据库端口', String(old.port || 5432))); }
-    while (!Number.isInteger(port) || port < 1 || port > 65535);
+    const port = await askPort('数据库端口', old.port || 5432);
     const dbname = await ask('数据库名称', old.dbname || 'fate');
     const user = await ask('数据库账号', old.user || 'fate');
     const previous = old.password === 'replace-with-your-password' ? '' : old.password || '';
-    process.stdout.write(`数据库密码${previous ? ' [回车保留]' : ''}：`);
-    muted = true;
-    const password = (await rl.question('', {signal: abort.signal})) || previous;
-    muted = false;
-    process.stdout.write('\n');
+    const password = (await rl.question(`数据库密码${previous ? ` [${previous}]` : ''}：`, {signal: abort.signal})) || previous;
+    const server = config.server || {};
+    if (typeof server !== 'object' || Array.isArray(server)) throw new Error('server 必须为 JSON 对象。');
+    const httpPort = await askPort('页面访问端口', server.port || 8787);
+    config.server = {...server, port: httpPort};
     config.database = {...old, host, port, dbname, user, password, sslmode: old.sslmode || 'disable'};
     delete config.database.dsn;
     fs.mkdirSync(path.dirname(configPath), {recursive: true});
@@ -50,9 +52,9 @@ async function configure(config) {
       fs.writeFileSync(temporary, JSON.stringify(config, null, 2) + '\n', {mode: 0o600, flag: 'wx'});
       fs.renameSync(temporary, configPath);
     } finally { fs.rmSync(temporary, {force: true}); }
-    console.log('数据库配置已保存。');
+    console.log('数据库和页面端口配置已保存。');
     return config;
-  } finally { muted = false; rl.close(); }
+  } finally { rl.close(); }
 }
 
 try {
@@ -61,7 +63,7 @@ try {
   if (process.argv.length > 3 || ![undefined, '--configure', '--check-runtime', '--help'].includes(command))
     throw new Error('用法：fate [--configure | --check-runtime | --help]');
   if (command === '--help') {
-    console.log('fate 启动服务；fate --configure 配置数据库；fate --check-runtime 检查内置运行时。');
+    console.log('fate 启动服务；fate --configure 修改数据库和页面端口；fate --check-runtime 检查内置运行时。');
   } else if (command === '--check-runtime') {
     require('node-pty');
     require('pg');

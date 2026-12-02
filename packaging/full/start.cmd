@@ -16,10 +16,13 @@ if not exist .env (
   if errorlevel 1 exit /b 1
   echo Created .env with a random database password.
 )
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0configure-port.ps1"
+if errorlevel 1 exit /b 1
 if exist fate-image.tar (
   docker load -i fate-image.tar
 ) else (
-  docker compose build --pull fate
+  echo Missing fate-image.tar. Build a Docker release first.
+  exit /b 1
 )
 if errorlevel 1 exit /b 1
 docker compose pull postgres

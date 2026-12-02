@@ -1,6 +1,5 @@
 """Database prompts shared by the repository and native release launchers."""
 
-import getpass
 import json
 import os
 from pathlib import Path
@@ -40,7 +39,7 @@ def configure_database(root, env):
     old_password = saved.get("password", "")
     if old_password == "replace-with-your-password":
         old_password = ""
-    password = getpass.getpass("数据库密码" + (" [回车保留]" if old_password else "") + "：")
+    password = input("数据库密码" + (f" [{old_password}]" if old_password else "") + "：")
     config["database"] = {**saved, "host": host, "port": int(value), "dbname": name,
                           "user": user, "password": password or old_password,
                           "sslmode": saved.get("sslmode", "disable")}

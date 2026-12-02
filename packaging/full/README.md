@@ -6,10 +6,12 @@
 运行 `start.cmd`（Windows）、`start.command`（macOS）或 `./start.sh`（Linux）：
 
 1. 自动生成 `.env` 和随机数据库密码。
-2. 自动导入包内应用镜像，无需在部署机器编译。
-3. 自动拉取对应架构的 PostgreSQL 镜像，创建数据库环境。
-4. 启动服务并等待健康检查，输出页面访问地址，默认 `http://127.0.0.1:8787/`。
+2. 输入页面访问端口，默认使用上次配置或 `8787`，保存到 `.env`。
+3. 自动导入包内应用镜像，无需在部署机器编译；缺少镜像包时直接报错，不自动编译。
+4. 自动拉取对应架构的 PostgreSQL 镜像，创建数据库环境。
+5. 启动服务并等待健康检查，输出页面访问地址。
 
+再次运行启动脚本可修改部署端口。设置 `FATE_PORT` 环境变量可跳过端口交互；非交互运行沿用配置值。
 首次运行需联网拉取 PostgreSQL 镜像。可在 `.env` 配置 `FATE_BIND` / `FATE_PORT`；数据库密码应使用 URL 安全字符。
 升级时保留 `.env`、`data/` 和数据库卷 `fate_postgres-data`。
 `docker compose logs -f fate` 查看日志，`docker compose down` 停止服务。
