@@ -28,6 +28,12 @@ export function normalizeHeartbeat(sec: number): number {
   return sec < MIN_PLAN_HEARTBEAT_SECONDS ? MIN_PLAN_HEARTBEAT_SECONDS : sec;
 }
 
+export type GoalOperator = 'AND' | 'OR';
+export function parseGoalOperator(value: unknown): GoalOperator {
+  if (value !== 'AND' && value !== 'OR') throw Object.assign(new Error('目标完成逻辑只能为 AND 或 OR'), {statusCode:400});
+  return value;
+}
+
 // ─── 错误 ────────────────────────────────────────────────────────────────────
 
 /** 准入 CAS 失败：任务生命周期在提交前被并发改变（HTTP 409 语义）。 */
@@ -50,6 +56,7 @@ export interface Task {
   pinned_at?: string | null;
   description: string;
   goal: string;
+  goal_operator: GoalOperator;
   exploration_id: number;
   status: string;
   paused: boolean;
@@ -74,6 +81,7 @@ export interface Task {
 export interface TaskCreateOptions {
   /** Host creation entrypoints enroll new tasks; low-level graph imports remain inert. */
   initializeGoals?: boolean;
+  goalOperator?: GoalOperator;
   assetIDs?: number[];
   companyIDs?: number[];
   seedFirstIntent?: boolean;
@@ -102,7 +110,7 @@ export interface TaskAdmissionCommit {
 
 const TASK_COLS = `id, COALESCE(name,'') AS name, category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),'') AS category_name,
-description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,'') AS queue_mode, llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,'') AS parent_ref, pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0) AS timeout_seconds, COALESCE(plan_heartbeat_seconds,300) AS plan_heartbeat_seconds, COALESCE(coverage_enabled,true) AS coverage_enabled, first_run_at, deadline_at, execution_mode`;
+description, goal, goal_operator, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,'') AS queue_mode, llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,'') AS parent_ref, pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0) AS timeout_seconds, COALESCE(plan_heartbeat_seconds,300) AS plan_heartbeat_seconds, COALESCE(coverage_enabled,true) AS coverage_enabled, first_run_at, deadline_at, execution_mode`;
 
 function iso(v: unknown): string | null {
   if (v === null || v === undefined) return null;
@@ -117,6 +125,7 @@ function mapTask(row: Record<string, unknown>, sourceTaskIDs: number[] = []): Ta
     category_name: String(row["category_name"] ?? ""),
     description: String(row["description"] ?? ""),
     goal: String(row["goal"] ?? ""),
+    goal_operator: parseGoalOperator(row["goal_operator"] ?? "AND"),
     exploration_id: Number(row["exploration_id"]),
     status: String(row["status"]),
     paused: row["paused"] === true,
@@ -234,8 +243,8 @@ export class TaskStore {
       const active = llmProfileIDs.length > 0 ? llmProfileIDs[0]! : null;
       const ins = await tx.query<{ id: string; status: string; paused: boolean; created_at: Date }>(
         `INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id,
-                          timeout_seconds, plan_heartbeat_seconds, coverage_enabled)
-        VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9)
+                          timeout_seconds, plan_heartbeat_seconds, coverage_enabled, goal_operator)
+        VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10)
         RETURNING id, status, paused, created_at`,
         [
           opts.name ?? "",
@@ -247,6 +256,7 @@ export class TaskStore {
           timeoutSeconds,
           planHeartbeatSeconds,
           coverageEnabled,
+          parseGoalOperator(opts.goalOperator ?? "AND"),
         ],
       );
       const row = ins.rows[0]!;
@@ -303,6 +313,7 @@ export class TaskStore {
         category_name: categoryName,
         description,
         goal,
+        goal_operator: opts.goalOperator ?? "AND",
         exploration_id: expID,
         status: row.status,
         paused: row.paused === true,
@@ -413,22 +424,31 @@ export class TaskStore {
    * 已被其他终态钉住时返回 won=false（非错误），调用方应放弃改写。
    * 非终态迁移/重跑仍走 setTaskStatus。
    */
-  async setTaskStatusGuarded(id: number, status: string, allowGoalless = false): Promise<boolean> {
+  async setTaskStatusGuarded(id: number, status: string): Promise<boolean> {
     const res = await this.db.query(
       `UPDATE tasks
          SET status = $1,
              completed_at = CASE WHEN $1 IN ('done','failed','timeout') THEN COALESCE(completed_at, now()) ELSE NULL END,
-             status_reason=CASE WHEN $1='needs_attention' THEN '目标尚未全部核验，等待处理' ELSE '' END
+             status_reason=CASE WHEN $1='needs_attention' THEN '目标完成条件尚未满足，等待处理' ELSE '' END
        WHERE id = $2 AND deleted_at IS NULL AND status NOT IN ('done','failed','timeout')
-         AND ($1<>'done' OR EXISTS (
-           SELECT 1 FROM task_goal_progress(tasks.exploration_id) WHERE ready AND total=met AND (total>0 OR $3)
-         ))`,
-      [status, id, allowGoalless],
+         AND ($1<>'done' OR task_goals_satisfied(tasks.exploration_id))`,
+      [status, id],
     );
     return (res.rowCount ?? 0) > 0;
   }
 
-  /** Explicit stop is allowed with pending goals, but only a full proof is success. */
+  /** Change completion policy without queuing or resuming the task. */
+  async setGoalOperator(id: number, operator: GoalOperator): Promise<void> {
+    parseGoalOperator(operator);
+    await this.db.transaction(async db => {
+      const task=(await db.query('SELECT exploration_id FROM tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL FOR NO KEY UPDATE',[id])).rows[0];
+      if(!task) throw Object.assign(new Error('任务不存在'),{statusCode:404});
+      await db.query('SELECT pg_advisory_xact_lock($1)',[-Number(task.exploration_id)]);
+      await db.query('UPDATE tasks SET goal_operator=$2 WHERE id=$1',[id,operator]);
+    });
+  }
+
+  /** Explicit stop is allowed; success still requires the configured goal rule. */
   async finishManually(id: number): Promise<string | undefined> {
     return this.db.transaction(async db => {
       const task = (await db.query<{status:string;exploration_id:string}>(
@@ -439,7 +459,7 @@ export class TaskStore {
       const expID = Number(task.exploration_id);
       await db.query('SELECT pg_advisory_xact_lock($1)', [-expID]);
       const counts = await db.exploration(expID).executionCounts();
-      const status = counts.goalsReady && counts.goals > 0 && counts.met === counts.goals ? 'done' : 'needs_attention';
+      const status = counts.goalsSatisfied ? 'done' : 'needs_attention';
       await db.tasks().setTaskStatusGuarded(id, status);
       await db.query('UPDATE tasks SET paused=false,queued=false WHERE id=$1',[id]);
       return status;

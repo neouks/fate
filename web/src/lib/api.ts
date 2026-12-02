@@ -1,3 +1,4 @@
+import type { GoalOperator } from "./types";
 import type {HumanInputRequest} from './human-input';
 import type { WebSearchSettings, WebSearchTest, WebSearchSettingsPatch } from "./types";
 import { entryAwareFetch } from "@/lib/http-auth";
@@ -234,6 +235,7 @@ export const api = {
     categoryId?: number;
     description: string;
     goal: string;
+    goalOperator?: GoalOperator;
     llmProfileIds?: number[];
     sourceTaskIds?: string[];
     companyIds?: number[];
@@ -248,6 +250,7 @@ export const api = {
       category_id: input.categoryId ?? null,
       description: input.description,
       goal: input.goal,
+      goal_operator: input.goalOperator ?? "AND",
       llm_profile_ids: input.llmProfileIds ?? [],
       source_task_ids: input.sourceTaskIds ?? [],
       company_ids: input.companyIds ?? [],
@@ -377,10 +380,12 @@ export const api = {
   // ---- 目标管理（总览）----
   // 本任务全部目标（text/vulnclass/state）。
   taskGoals: (id: string) =>
-    get<{ goals: TaskGoal[] | null }>(`/tasks/${id}/goals`).then((response) => ({ goals: arr(response.goals) })),
+    get<{ goals: TaskGoal[] | null; goal_operator: GoalOperator }>(`/tasks/${id}/goals`).then((response) => ({ goals: arr(response.goals), goal_operator: response.goal_operator ?? "AND" })),
   // 人工新增目标：旧完成状态失效，不自动恢复执行。
-  addGoal: (id: string, text: string, vulnclass?: string) =>
-    post<TaskGoal>(`/tasks/${id}/goals`, { text, vulnclass: vulnclass ?? "" }),
+  addGoal: (id: string, text: string, vulnclass?: string, goalOperator?: GoalOperator) =>
+    post<TaskGoal>(`/tasks/${id}/goals`, { text, vulnclass: vulnclass ?? "", goal_operator: goalOperator }),
+  updateGoalPolicy: (id: string, goalOperator: GoalOperator) =>
+    patch<{goal_operator:GoalOperator}>(`/tasks/${id}/goal-policy`, {goal_operator:goalOperator}),
   // 人工修改目标文本（及 vulnclass）：旧证明失效，不自动恢复执行。
   updateGoal: (id: string, goalId: string, text: string, vulnclass?: string) =>
     patch<TaskGoal>(`/tasks/${id}/goals/${goalId}`, { text, vulnclass: vulnclass ?? "" }),

@@ -42,6 +42,8 @@ import type {
   TaskLLMResolution,
   TaskScopeRow,
   TaskTemplate,
+  TaskGoal,
+  GoalOperator,
   AgentPromptTemplate,
   Tool,
 } from "../types";
@@ -54,6 +56,13 @@ const mockTraffic = createMockTraffic(D.traffic.exchanges ?? []);
 
 const delay = (ms = 120) => new Promise((r) => setTimeout(r, ms));
 const mockTasks = structuredClone(D.tasks);
+const mockGoals = new Map<string, TaskGoal[]>();
+let nextGoalId = 1;
+function mockGoalOperator(value: unknown): GoalOperator {
+  if (value !== "AND" && value !== "OR") throw new Error("目标完成逻辑只能为 AND 或 OR");
+  return value;
+}
+
 const mockFindings = structuredClone(D.findings);
 const mockLegacyFindings: Finding[] = [
   {
@@ -1329,6 +1338,39 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     return publicMockTaskArchive(mockArchiveTask(seg[1]));
   }
 
+  if (seg[0] === "tasks" && ["goals", "goal-policy"].includes(seg[2] ?? "")) {
+    const task = mockTasks.find(item => item.id === seg[1]);
+    if (!task) throw new Error("任务不存在");
+    const goals = mockGoals.get(task.id) ?? [];
+    const invalidate = () => {
+      if (["done", "failed", "timeout"].includes(task.status)) {
+        task.status = "needs_attention"; task.queued = false;
+        task.completed_at = undefined; task.completed_unix = undefined;
+      }
+    };
+    if (seg[2] === "goal-policy" && m === "PATCH") {
+      const operator = mockGoalOperator(b.goal_operator);
+      const met = goals.filter(g => g.state === "met").length;
+      if (task.status === "done" && !(goals.length && (operator === "OR" ? met > 0 : met === goals.length))) invalidate();
+      task.goal_operator = operator;
+      return {goal_operator:operator};
+    }
+    if (seg[2] === "goals") {
+      if (m === "GET") return {goals, goal_operator:task.goal_operator ?? "AND"};
+      if (m === "POST") {
+        const text = typeof b.text === "string" ? b.text.trim() : "";
+        if (!text) throw new Error("目标不能为空");
+        if (b.goal_operator !== undefined) task.goal_operator = mockGoalOperator(b.goal_operator);
+        const goal: TaskGoal = {id:`goal-${nextGoalId++}`, text, vulnclass:String(b.vulnclass ?? ""), state:"open", origin:"user", ts:new Date().toISOString()};
+        goals.push(goal); mockGoals.set(task.id, goals); task.goals_total = goals.length; invalidate(); return goal;
+      }
+      const index = goals.findIndex(g => g.id === seg[3]);
+      if (index < 0) throw new Error("目标不存在");
+      if (m === "PATCH") { Object.assign(goals[index]!, {text:String(b.text ?? ""),vulnclass:String(b.vulnclass ?? ""),state:"open"}); invalidate(); return goals[index]; }
+      if (m === "DELETE") { goals.splice(index,1); task.goals_total=goals.length; invalidate(); return {ok:true}; }
+    }
+  }
+
   // ── tasks ──
   if (path === "/tasks" && m === "GET") {
     sortMockTasks();
@@ -1362,6 +1404,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       category_name: category?.name,
       description: String(b.description ?? "新任务"),
       goal: String(b.goal ?? ""),
+      goal_operator: mockGoalOperator(b.goal_operator ?? "AND"),
       status: "created",
       created_at: now.toISOString(),
       created_unix: Math.floor(now.getTime() / 1000),

@@ -1,8 +1,11 @@
+export type GoalOperator = "AND" | "OR";
+
 
 export type TaskStatus = "created" | "queued" | "running" | "pausing" | "paused" | "needs_attention" | "done" | "failed" | "timeout";
 export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
 
 export interface Task {
+  goal_operator?: GoalOperator;
   execution_mode?: "managed" | "manual";
   id: string;
   name?: string; // 可选任务名称;空/缺省=未命名,展示时回退到描述

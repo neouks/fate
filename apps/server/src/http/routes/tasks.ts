@@ -13,7 +13,7 @@ import {prepareAttachments,validateAttachmentRefs} from "../../evidence/attachme
 
 import type { FastifyInstance } from "fastify";
 import type { Task } from "../../db/tasks.js";
-import { isTerminalTaskStatus,TASK_DISPLAY_STATUS } from "../../db/tasks.js";
+import { isTerminalTaskStatus,TASK_DISPLAY_STATUS,parseGoalOperator } from "../../db/tasks.js";
 import { IntentStateConflictError } from "../../db/exploration.js";
 
 /** 列表/详情 DTO：在 store Task 之上补前端仪表盘需要的聚合位（goals/counts 在详情填充）。 */
@@ -118,6 +118,7 @@ export function registerTaskRoutes(app: FastifyInstance): void {
       : [];
     const task = await tasks().createTaskWithOptions(description, goal, {
       initializeGoals:true,
+      goalOperator: b.goal_operator === undefined ? "AND" : parseGoalOperator(b.goal_operator),
       name: typeof b["name"] === "string" ? b["name"].trim() : "",
       categoryID: b["category_id"] === null || b["category_id"] === undefined ? null : Number(b["category_id"]) || null,
       sourceTaskIDs,

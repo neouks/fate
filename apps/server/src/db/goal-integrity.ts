@@ -40,7 +40,7 @@ export async function proposeGoalAcceptance(db:Database,taskID:number,goalID:num
   await graph.setNodeState(goalID,'met');
   const counts=await tx.exploration(Number(task.exploration_id)).executionCounts();
   return {goal_id:goalID,acceptance_id:String(proof!.id),met:true,verification:method==='coverage'?'host_verified':'evidence_verified',
-    all_goals_met:counts.goalsReady&&counts.goals>0&&counts.met===counts.goals,goals:counts.goals,met_count:counts.met,remaining:counts.goals-counts.met};
+    goal_operator:counts.goalOperator,completion_satisfied:counts.goalsSatisfied,all_goals_met:counts.goalsReady&&counts.goals>0&&counts.met===counts.goals,goals:counts.goals,met_count:counts.met,remaining:counts.goals-counts.met};
  });
 }
 export async function goalAcceptanceDetails(db:Database,taskID:number,goalID:number){

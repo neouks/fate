@@ -3,6 +3,7 @@ import {COVERAGE_GOAL_PATTERN} from './goal-criteria.js';
 
 /** The exact coverage projection used by assetCoverage. No model-provided counts. */
 export const goalIntegritySQL = `
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS goal_operator TEXT NOT NULL DEFAULT 'AND' CHECK(goal_operator IN ('AND','OR'));
 ALTER TABLE tasks DROP CONSTRAINT IF EXISTS tasks_status_check;
 ALTER TABLE tasks ADD CONSTRAINT tasks_status_check CHECK(status IN ('created','running','paused','done','failed','timeout','needs_attention'));
 CREATE TABLE IF NOT EXISTS goal_acceptance (
@@ -101,17 +102,45 @@ RETURNS TABLE(total BIGINT,met BIGINT,ready BOOLEAN) LANGUAGE sql STABLE AS $$
  SELECT counts.total,counts.met,counts.total>0 AND NOT EXISTS(
   SELECT 1 FROM tasks t JOIN goals_bootstrap b ON b.task_id=t.id WHERE t.exploration_id=p_exp AND b.phase<>'completed') FROM counts;
 $$;
+-- One completion predicate shared by the scheduler, API and database guard.
+CREATE OR REPLACE FUNCTION goal_rule_satisfied(p_total BIGINT,p_met BIGINT,p_ready BOOLEAN,p_operator TEXT)
+RETURNS BOOLEAN LANGUAGE sql IMMUTABLE AS $$
+ SELECT COALESCE(p_ready AND p_total>0 AND CASE p_operator WHEN 'OR' THEN p_met>0 WHEN 'AND' THEN p_met=p_total ELSE false END,false);
+$$;
+CREATE OR REPLACE FUNCTION task_goals_satisfied(p_exp BIGINT) RETURNS BOOLEAN LANGUAGE sql STABLE AS $$
+ SELECT COALESCE((SELECT goal_rule_satisfied(p.total,p.met,p.ready,t.goal_operator)
+ FROM tasks t CROSS JOIN LATERAL task_goal_progress(t.exploration_id) p
+ WHERE t.exploration_id=p_exp AND t.deleted_at IS NULL),false);
+$$;
 CREATE OR REPLACE FUNCTION goal_display_state(p_goal BIGINT) RETURNS TEXT LANGUAGE sql STABLE AS $$
  SELECT CASE WHEN goal_acceptance_valid(p.id) THEN 'met'
  ELSE 'open' END FROM (SELECT 1) placeholder LEFT JOIN LATERAL
  (SELECT * FROM goal_acceptance WHERE goal_id=p_goal ORDER BY id DESC LIMIT 1) p ON true;
 $$;
+CREATE OR REPLACE FUNCTION change_task_goal_operator() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NEW.goal_operator IS NOT DISTINCT FROM OLD.goal_operator THEN RETURN NEW; END IF;
+ IF NEW.status='done' AND NOT EXISTS(SELECT 1 FROM task_goal_progress(NEW.exploration_id)
+   WHERE goal_rule_satisfied(total,met,ready,NEW.goal_operator)) THEN
+  NEW.status:='needs_attention'; NEW.completed_at:=NULL; NEW.queued:=false;
+  NEW.status_reason:='目标完成条件已变更，等待重新核验';
+  INSERT INTO task_state_corrections(task_id,old_status,new_status,reason)
+    VALUES(OLD.id,OLD.status,NEW.status,NEW.status_reason);
+ END IF;
+ UPDATE explorations SET published_revision=published_revision+1 WHERE id=NEW.exploration_id;
+ INSERT INTO blackboard_wakeups(exploration_id,event_key,kind)
+   VALUES(NEW.exploration_id,'goal-policy:'||txid_current()::text,'control_changed') ON CONFLICT DO NOTHING;
+ RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS task_goal_operator_change ON tasks;
+CREATE TRIGGER task_goal_operator_change BEFORE UPDATE OF goal_operator ON tasks
+ FOR EACH ROW EXECUTE FUNCTION change_task_goal_operator();
 -- Final authority, including direct legacy setters. Never accept a bare met flag.
 CREATE OR REPLACE FUNCTION guard_task_success() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF NEW.status='done' AND NOT EXISTS(
-  SELECT 1 FROM task_goal_progress(NEW.exploration_id) WHERE ready AND total>0 AND total=met)
- THEN RAISE EXCEPTION '全部有效目标尚未核验，不能将任务标记为已完成' USING ERRCODE='23514'; END IF;
+  SELECT 1 FROM task_goal_progress(NEW.exploration_id) WHERE goal_rule_satisfied(total,met,ready,NEW.goal_operator))
+ THEN RAISE EXCEPTION '目标完成条件尚未满足，不能将任务标记为已完成' USING ERRCODE='23514'; END IF;
  RETURN NEW;
 END $$;
 DROP TRIGGER IF EXISTS task_success_guard ON tasks;
@@ -136,7 +165,7 @@ CREATE OR REPLACE FUNCTION task_display_status(p_task BIGINT) RETURNS TEXT LANGU
  SELECT CASE
  WHEN EXISTS(SELECT 1 FROM runtime_task_commands c WHERE c.task_id=t.id AND c.command='pause' AND c.status='pending') THEN 'pausing'
  WHEN t.paused THEN 'paused'
- WHEN t.status='done' AND NOT EXISTS(SELECT 1 FROM task_goal_progress(t.exploration_id) WHERE ready AND total>0 AND total=met) THEN 'needs_attention'
+ WHEN t.status='done' AND NOT task_goals_satisfied(t.exploration_id) THEN 'needs_attention'
  WHEN t.status IN ('done','failed','timeout','needs_attention') THEN t.status
  WHEN t.queued THEN 'queued'
  WHEN t.status='running' AND NOT EXISTS(SELECT 1 FROM engine_task_leases l WHERE l.task_id=t.id AND l.expires_at>now()) THEN 'needs_attention'

@@ -1,3 +1,4 @@
+import {parseGoalOperator} from "../../db/tasks.js";
 import {systemAuditWhere} from '../../engine/system-audit.js';
 import {readCoverageGraphPage} from '../../db/coverage-graph.js';
 import {activityControlFields} from '../../engine/activity-presentation.js';
@@ -588,7 +589,10 @@ export function registerCompatRoutes(app: FastifyInstance): void {
       `SELECT id, payload, goal_display_state(id) state, COALESCE(origin,'') origin, created_at FROM exploration_nodes WHERE exploration_id=$1 AND kind='goal' ORDER BY id`,
       [expID],
     );
+    const task = (await db().query('SELECT goal_operator FROM tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL',[Number(p.id)])).rows[0];
+    if (!task) throw Object.assign(new Error("任务不存在"), {statusCode:404});
     return {
+      goal_operator: task.goal_operator,
       goals: rows.rows.map((r) => {
         const payload = r["payload"] as Record<string, unknown>;
         return {
@@ -607,11 +611,25 @@ export function registerCompatRoutes(app: FastifyInstance): void {
     const p = req.params as Record<string, string>;
     const b = (req.body ?? {}) as Record<string, unknown>;
     const expID = await expOf(Number(p["id"]));
-    const id = await db().exploration(expID).addGoal(
-      { text: String(b["text"] ?? ""), ...(b["vulnclass"] ? { vulnclass: String(b["vulnclass"]) } : {}) },
-      "user",
-    );
-    return { id: String(id), text: String(b["text"] ?? ""), state: "open", ts: new Date().toISOString() };
+    const text = typeof b.text === "string" ? b.text.trim() : "";
+    if (!text) throw Object.assign(new Error("目标不能为空"), {statusCode:400});
+    const operator = b.goal_operator === undefined ? undefined : parseGoalOperator(b.goal_operator);
+    const id = await db().transaction(async tx => {
+      // Match addGoal's task-row lock before changing the rule and taking graph locks.
+      const locked = await tx.query('SELECT id FROM tasks WHERE id=$1 AND exploration_id=$2 AND deleted_at IS NULL AND archived_at IS NULL FOR NO KEY UPDATE',[Number(p.id),expID]);
+      if (!locked.rowCount) throw Object.assign(new Error('任务不存在'),{statusCode:404});
+      if (operator) await tx.tasks().setGoalOperator(Number(p.id), operator);
+      return tx.exploration(expID).addGoal(
+        { text, ...(b["vulnclass"] ? { vulnclass: String(b["vulnclass"]) } : {}) }, "user");
+    });
+    return { id: String(id), text, state: "open", ts: new Date().toISOString() };
+  });
+
+  app.patch("/api/tasks/:id/goal-policy", async (req) => {
+    const id = Number((req.params as {id:string}).id);
+    const operator = parseGoalOperator((req.body as Record<string,unknown> | null)?.goal_operator);
+    await db().tasks().setGoalOperator(id, operator);
+    return {goal_operator:operator};
   });
 
   app.patch("/api/tasks/:id/goals/:gid", async (req) => {

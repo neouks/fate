@@ -56,6 +56,11 @@ export async function buildGraphOverview(
 ): Promise<Record<string, unknown>> {
   const overview=await graphProjection(c.db,c.taskID,c.expID,JSON.stringify([opts.forWorker===true,opts.localOnly===true,opts.summaryOnly===true,opts.currentOnly===true]),
     db=>buildGraphProjection({...c,db},opts));
+  // Policy is live host state, outside the cached graph projection.
+  const progress=await c.db.exploration(c.expID).executionCounts();
+  overview.goal_completion={operator:progress.goalOperator,satisfied:progress.goalsSatisfied,
+    total:progress.goals,met:progress.met,ready:progress.goalsReady,
+    rule:progress.goalOperator==='OR'?'任一目标通过有效证据验收即可结束任务，无需完成其余目标':'全部目标通过有效证据验收才可结束任务'};
   overview.scheduling=await executionSnapshot(c.db,c.taskID);
   if(!opts.summaryOnly){
     overview.todos=c.todos?c.todos.get(c.expID).slice(0,20).map(t=>({...t,content:t.content.slice(0,180)})):undefined;

@@ -124,7 +124,7 @@ export async function plannerReceipt(ctx:ToolRunContext,entries:readonly Session
   const unfinished=Number(goalRows[0]?.unfinished??0),task=await ctx.db.tasks().getTask(ctx.taskID);
   const waitingReason=task?.paused?'任务已人工暂停，等待用户恢复':task?.status!=='running'?'任务当前不在运行状态':
     task.execution_mode==='manual'?'手工模式，等待用户操作':task.deadline_at&&Date.now()>=new Date(task.deadline_at).getTime()?'任务已超时，不再派单':
-    !goalsTotal?'缺少可验收目标，等待补充目标':!unfinished?'全部目标已有效达成，等待宿主收官':
+    !goalsTotal?'缺少可验收目标，等待补充目标':await ctx.db.exploration(ctx.expID).executionCounts().then(c=>c.goalsSatisfied)?'目标完成条件已满足，等待宿主收官':
     await ctx.db.exploration(ctx.expID).hasActiveIntent()?'等待已有意图推进或返回证据':
     status!=='completed'?'规划未正常完成，按现有失败退避等待重试':
     '目标未完成且无活跃意图，等待空闲重评；具体缺少条件及恢复条件见待办和模型原始总结';

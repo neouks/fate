@@ -244,7 +244,7 @@ export function proveGoalTool(ctx: ToolRunContext) {
       transactional: false,
       async run(args, c) {
         const result=await proposeGoalAcceptance(c.db,c.taskID,args.goal_id,args.evidence_node_id,args.note,c.toolCallID,c.hooks.assertOwnership);
-        if(result.all_goals_met)c.hooks.notifyGoalMet?.(c.expID,args.goal_id);
+        if(result.completion_satisfied)c.hooks.notifyGoalMet?.(c.expID,args.goal_id);
         return result;
       },
     },

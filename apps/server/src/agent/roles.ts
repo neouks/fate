@@ -630,10 +630,10 @@ async function runMainSession(input:MainChatInput,active:NativeRunSession):Promi
     boundaryContext:async()=>{
       // A restored Main transcript can contain an old overview. Supply current
       // lifecycle state through PI's existing context hook, without another turn.
-      const task=(await db.query('SELECT goal,task_display_status(id) AS status,task_display_reason(id) AS reason FROM tasks WHERE id=$1 AND deleted_at IS NULL',[taskID])).rows[0];
+      const task=(await db.query('SELECT goal,goal_operator,task_goals_satisfied(exploration_id) completion_satisfied,task_display_status(id) AS status,task_display_reason(id) AS reason FROM tasks WHERE id=$1 AND deleted_at IS NULL',[taskID])).rows[0];
       const goals=await db.query("SELECT id,goal_display_state(id) state FROM exploration_nodes WHERE exploration_id=$1 AND kind='goal' ORDER BY id LIMIT 10",[expID]);
       return constraintBlock(await loadConstraints(db,expID))+
-        '\n【当前任务实时状态】\n'+JSON.stringify({task_goal:task?.goal??goal,task_status:task?.status,status_reason:task?.reason,paused:task?.status==='paused',goals:goals.rows});
+        '\n【当前任务实时状态】\n'+JSON.stringify({task_goal:task?.goal??goal,goal_completion:{operator:task?.goal_operator??"AND",satisfied:task?.completion_satisfied===true},task_status:task?.status,status_reason:task?.reason,paused:task?.status==='paused',goals:goals.rows});
     },
     settlementTools:[...GUARD_SKIP_TOOLS,"read","read_tool_output","read_attachment","traffic_body","shell_read","shell_list","shell_close"],
     cwd: workDir,

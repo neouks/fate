@@ -267,7 +267,7 @@ export class ExplorationStore {
 
   async addGoal(payload: Record<string, unknown>, origin: string): Promise<number> {
     return this.db.transaction(async db => {
-      await db.query('SELECT id FROM tasks WHERE exploration_id=$1 ORDER BY id FOR UPDATE', [this.expID]);
+      await db.query('SELECT id FROM tasks WHERE exploration_id=$1 ORDER BY id FOR NO KEY UPDATE', [this.expID]);
       return db.exploration(this.expID).addNode(KindGoal, payload, 0, "open", origin, []);
     });
   }
@@ -504,7 +504,7 @@ export class ExplorationStore {
     const payload: Record<string, unknown> = { text };
     if (vulnclass !== "") payload["vulnclass"] = vulnclass;
     const n = await this.db.transaction(async db => {
-      await db.query('SELECT id FROM tasks WHERE exploration_id=$1 ORDER BY id FOR UPDATE', [this.expID]);
+      await db.query('SELECT id FROM tasks WHERE exploration_id=$1 ORDER BY id FOR NO KEY UPDATE', [this.expID]);
       return db.exploration(this.expID).queueExec(
       `WITH edited AS (
         UPDATE exploration_nodes n SET payload=(n.payload-'text'-'vulnclass')||$1::jsonb,
@@ -525,7 +525,7 @@ export class ExplorationStore {
 
   async deleteGoal(id: number): Promise<void> {
     const n = await this.db.transaction(async db => {
-      await db.query('SELECT id FROM tasks WHERE exploration_id=$1 ORDER BY id FOR UPDATE', [this.expID]);
+      await db.query('SELECT id FROM tasks WHERE exploration_id=$1 ORDER BY id FOR NO KEY UPDATE', [this.expID]);
       return db.exploration(this.expID).queueExec(`DELETE FROM exploration_nodes WHERE id=$1 AND exploration_id=$2 AND kind='goal'`, id, this.expID);
     });
     if (n === 0) throw new Error("目标不存在");
@@ -654,15 +654,16 @@ export class ExplorationStore {
     return res.rows[0]?.ok === true;
   }
 
-  async executionCounts(): Promise<{ running: number; goals: number; met: number; goalsReady: boolean }> {
-    const res = await this.db.query<{ running: string; goals: string; met: string; ready: boolean }>(
+  async executionCounts(): Promise<{ running: number; goals: number; met: number; goalsReady: boolean; goalsSatisfied: boolean; goalOperator: "AND" | "OR" }> {
+    const res = await this.db.query<{ running: string; goals: string; met: string; ready: boolean; satisfied: boolean; goal_operator: "AND" | "OR" }>(
       `SELECT (SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind='intent' AND state='running') running,
-              total AS goals,met,ready FROM task_goal_progress($1)`,
+              total AS goals,met,ready,goal_rule_satisfied(total,met,ready,t.goal_operator) satisfied,t.goal_operator
+              FROM task_goal_progress($1) LEFT JOIN tasks t ON t.exploration_id=$1 AND t.deleted_at IS NULL`,
       [this.expID],
     );
     const row = res.rows[0];
     return { running: Number(row?.running ?? 0), goals: Number(row?.goals ?? 0), met: Number(row?.met ?? 0),
-      goalsReady:row?.ready===true };
+      goalsReady:row?.ready===true, goalsSatisfied:row?.satisfied===true, goalOperator:row?.goal_operator??"AND" };
   }
 
   // ─── Worker 队列（worker_queue.go）────────────────────────────────────────
@@ -740,7 +741,7 @@ export class ExplorationStore {
     const { tx, release } = await this.beginQueue();
     try {
       const meta=(await tx.query<{manual:boolean;mode:string;met:boolean}>(`SELECT e.worker_queue_manual manual,
-        EXISTS(SELECT 1 FROM task_goal_progress(e.id) WHERE ready AND total>0 AND total=met) met,
+        task_goals_satisfied(e.id) met,
         COALESCE((SELECT execution_mode FROM tasks WHERE exploration_id=e.id AND deleted_at IS NULL),'managed') mode
         FROM explorations e WHERE e.id=$1`,[this.expID])).rows[0];
       if(!meta){await tx.commit();return null;}
@@ -780,7 +781,7 @@ export class ExplorationStore {
         if(q.executionMode!==EXECUTION_MANUAL&&n.origin==='planner'&&n.payload.resume_requested!==true&&n.payload.dispatch_source!=='mainagent'){
           // Serialize the final goal proof with the actual claim, not only the
           // earlier reservation. No new automatic work after goal completion.
-          const met=await tx.query("SELECT 1 FROM task_goal_progress($1) WHERE ready AND total>0 AND total=met",[this.expID]);
+          const met=await tx.query("SELECT 1 WHERE task_goals_satisfied($1)",[this.expID]);
           if(met.rowCount)continue;
         }
         const res = await tx.query(

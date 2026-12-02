@@ -531,10 +531,10 @@ export class Engine {
 
       // Proofs are durable. A crash after prove_goal must not require another
       // model response (or an available model profile) just to commit task done.
-      if (counts.goalsReady && counts.goals > 0 && counts.met === counts.goals) {
+      if (counts.goalsSatisfied) {
         // Preserve B's direct-dispatch semantics: work explicitly queued after
         // proof (or still being recovered) drains before the task closes.
-        if (await this.finishTask(rt, "done", "全部目标已证明达成")) break;
+        if (await this.finishTask(rt, "done", "目标完成条件已满足（有效证据验收通过）")) break;
         continue;
       }
 
@@ -643,10 +643,10 @@ export class Engine {
       this.wakeWorkers(rt);
 
       if (rt.stopped || rt.paused || rt.settling) continue;
-      // 收官检查：全部目标 met → done 并取消在跑。
+      // 收官检查：按任务 AND/OR 规则验收，已有工作完成写回后结束。
       const after = await s.executionCounts();
-      if (after.goalsReady && after.goals > 0 && after.met === after.goals) {
-        if (await this.finishTask(rt, "done", "全部目标已证明达成")) break;
+      if (after.goalsSatisfied) {
+        if (await this.finishTask(rt, "done", "目标完成条件已满足（有效证据验收通过）")) break;
       }
     }
   }
@@ -1279,7 +1279,7 @@ export class Engine {
     return true;
   }
 
-  private async finishTask(rt: TaskRuntime, status: "done" | "timeout", note: string, allowGoalless = false): Promise<boolean> {
+  private async finishTask(rt: TaskRuntime, status: "done" | "timeout", note: string): Promise<boolean> {
     // Commit under the execution lease before publishing success or stopping
     // the runtime. A failed write remains retryable; pause/delete and a newer
     // owner cannot be overwritten by a stale Planner finishing its last turn.
@@ -1292,13 +1292,12 @@ export class Engine {
         await db.query('SELECT pg_advisory_xact_lock($1)', [-rt.expID]);
         const graph = db.exploration(rt.expID);
         const counts = await graph.executionCounts();
-        if (!counts.goalsReady || counts.met !== counts.goals) return null;
-        if (allowGoalless ? counts.goals !== 0 || await graph.hasActiveIntent() : counts.goals === 0) return null;
+        if (!counts.goalsSatisfied) return null;
         if(rt.work.size || (await db.query("SELECT 1 FROM engine_worker_slots WHERE task_id=$1 AND phase='running'",[rt.taskID])).rowCount)return null;
         if((await db.query("SELECT 1 FROM exploration_nodes WHERE exploration_id=$1 AND kind='intent' AND state='open' AND payload->>'dispatch_requested'='true' AND origin<>'planner'",[rt.expID])).rowCount)return null;
         await db.query("UPDATE exploration_nodes SET state='stopped',completed_at=now(),payload=payload||'{\"close_reason\":\"goal_satisfied\"}'::jsonb WHERE exploration_id=$1 AND kind='intent' AND state='open'",[rt.expID]);
       }
-      const won = await db.tasks().setTaskStatusGuarded(rt.taskID, status, allowGoalless);
+      const won = await db.tasks().setTaskStatusGuarded(rt.taskID, status);
       return won ? {won} : null;
     });
     if (!committed) return false;
@@ -1384,9 +1383,9 @@ export class Engine {
     if (rt.stopped || rt.paused) return;
     }catch(error){if(plannerController.signal.aborted)return;throw error;}finally{resourceLease?.release();await this.releasePlanner(rt);}
     const counts = await s.executionCounts();
-    const status = counts.goalsReady && counts.goals > 0 && counts.met === counts.goals ? "done" : "timeout";
+    const status = counts.goalsSatisfied ? "done" : "timeout";
     try {
-      await this.finishTask(rt, status, status === "done" ? "任务超时前全部目标已证明" : "任务超时结束");
+      await this.finishTask(rt, status, status === "done" ? "任务超时前目标完成条件已满足" : "任务超时结束");
     } finally {
       // The supervisor can retry a failed terminal transaction; do not leave
       // deadlineLoop permanently gated behind a failed settlement attempt.

@@ -1,5 +1,8 @@
 "use client";
 
+import { GoalCompletionControl } from "@/components/goal-completion-control";
+import type { GoalOperator } from "@/lib/types";
+
 import { cacheSample, formatTokenCount, tokenBreakdown } from "@/lib/token-usage";
 import { CacheHitValue, TokenSummary } from "@/components/token-summary";
 
@@ -132,6 +135,11 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const [tokensLoaded, setTokensLoaded] = React.useState(false);
   // 目标管理：目标列表 + 新增表单 + 行内编辑状态。
   const [goals, setGoals] = React.useState<TaskGoal[]>([]);
+  const [savedGoalOperator, setSavedGoalOperator] = React.useState<GoalOperator>("AND");
+  const [draftGoalOperator, setDraftGoalOperator] = React.useState<GoalOperator | null>(null);
+  const goalLoadVersion = React.useRef(0);
+  const [goalsLoaded, setGoalsLoaded] = React.useState(false);
+  const goalOperator = draftGoalOperator ?? savedGoalOperator;
   const [goalText, setGoalText] = React.useState("");
   const [goalVuln, setGoalVuln] = React.useState("");
   const [goalBusy, setGoalBusy] = React.useState(false);
@@ -170,10 +178,20 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     }
   }, [taskId]);
 
+  React.useEffect(() => {
+    goalLoadVersion.current++;
+    setGoalsLoaded(false);
+    setDraftGoalOperator(null);
+  }, [taskId]);
+
   const loadGoals = React.useCallback(async () => {
+    const version = ++goalLoadVersion.current;
     try {
       const resp = await api.taskGoals(taskId);
+      if (version !== goalLoadVersion.current) return;
       setGoals(resp.goals);
+      setSavedGoalOperator(resp.goal_operator);
+      setGoalsLoaded(true);
     } catch {
       // 忽略：瞬时错误，下次轮询重试
     }
@@ -181,11 +199,13 @@ export function OverviewTab({ taskId }: { taskId: string }) {
 
   const addGoal = async () => {
     const text = goalText.trim();
-    if (!text) return;
+    if (!text || !goalsLoaded || goalBusy) return;
     setGoalBusy(true);
     setGoalErr("");
     try {
-      await api.addGoal(taskId, text, goalVuln.trim() || undefined);
+      await api.addGoal(taskId, text, goalVuln.trim() || undefined, goalOperator);
+      setSavedGoalOperator(goalOperator);
+      setDraftGoalOperator(null);
       setGoalText("");
       setGoalVuln("");
       await loadGoals();
@@ -194,6 +214,20 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     } finally {
       setGoalBusy(false);
     }
+  };
+
+  const saveGoalPolicy = async () => {
+    if (goalBusy || !goalsLoaded) return;
+    setGoalBusy(true);
+    setGoalErr("");
+    try {
+      const result = await api.updateGoalPolicy(taskId, goalOperator);
+      setSavedGoalOperator(result.goal_operator);
+      setDraftGoalOperator(null);
+      await loadGoals();
+    } catch (error) {
+      setGoalErr(error instanceof Error ? error.message : "保存完成条件失败");
+    } finally { setGoalBusy(false); }
   };
 
   const startEditGoal = (g: TaskGoal) => {
@@ -460,6 +494,13 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           </CardTitle>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
+          <GoalCompletionControl value={goalOperator} onChange={setDraftGoalOperator} disabled={goalBusy || !goalsLoaded} />
+          {draftGoalOperator !== null && draftGoalOperator !== savedGoalOperator && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" variant="outline" disabled={goalBusy} onClick={() => void saveGoalPolicy()}>保存完成条件</Button>
+              <span className="text-xs text-muted-foreground">尚未保存；添加目标时也会一并保存。不会自动恢复已停止的任务。</span>
+            </div>
+          )}
           {/* 新增表单 */}
           <div className="flex flex-wrap items-center gap-2">
             <Input
@@ -482,7 +523,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               }}
               disabled={goalBusy}
             />
-            <Button size="sm" variant="outline" disabled={goalBusy || !goalText.trim()} onClick={() => void addGoal()}>
+            <Button size="sm" variant="outline" disabled={goalBusy || !goalsLoaded || !goalText.trim()} onClick={() => void addGoal()}>
               <PlusIcon className="size-3.5" /> 添加
             </Button>
             {goalErr && <span className="text-xs text-red-500">{goalErr}</span>}

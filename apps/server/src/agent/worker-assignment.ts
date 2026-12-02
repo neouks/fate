@@ -21,11 +21,11 @@ export function workerMandate(id:number,payload:Record<string,unknown>,contract:
 /** A missing receipt is observable host state, not a semantic judgment on prose.
  * Used once by the existing bounded PI wrapup; never creates work itself. */
 export async function plannerDispatchReminder(db:Database,taskID:number,expID:number):Promise<string|undefined>{
-  const row=(await db.query(`SELECT t.status,t.paused,t.queued,t.execution_mode,
+  const row=(await db.query(`SELECT t.status,t.paused,t.queued,t.execution_mode,task_goals_satisfied(t.exploration_id) goals_satisfied,
     (t.deadline_at IS NOT NULL AND t.deadline_at<=clock_timestamp()) timed_out,
     EXISTS(SELECT 1 FROM exploration_nodes WHERE exploration_id=$2 AND kind='intent' AND state IN ('open','running')) has_active_intent,
     EXISTS(SELECT 1 FROM exploration_nodes WHERE exploration_id=$2 AND kind='goal' AND goal_display_state(id)<>'met') has_open_goal
     FROM tasks t WHERE t.id=$1 AND t.exploration_id=$2 AND t.deleted_at IS NULL`,[taskID,expID])).rows[0];
-  if(!row||row.status!=='running'||row.paused||row.queued||row.timed_out||row.execution_mode!=='managed'||row.has_active_intent||!row.has_open_goal)return;
-  return '宿主回执核对：目标尚未全部有效达成，当前没有 open/running 意图，文字中的派单描述不会启动 Worker。'+PLANNER_CONTINUATION_GUIDANCE+'这是本轮唯一一次核对提醒，沿用剩余预算。';
+  if(!row||row.status!=='running'||row.paused||row.queued||row.timed_out||row.execution_mode!=='managed'||row.has_active_intent||!row.has_open_goal||row.goals_satisfied)return;
+  return '宿主回执核对：目标完成条件尚未满足，当前没有 open/running 意图，文字中的派单描述不会启动 Worker。'+PLANNER_CONTINUATION_GUIDANCE+'这是本轮唯一一次核对提醒，沿用剩余预算。';
 }
