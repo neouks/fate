@@ -1,0 +1,9 @@
+@echo off
+setlocal
+where py >nul 2>nul
+if errorlevel 1 (
+  python "%~dp0fate.py" %*
+) else (
+  py -3 "%~dp0fate.py" %*
+)
+exit /b %errorlevel%

@@ -16,13 +16,42 @@ AI 自主渗透测试系统 —— TypeScript / Node 22 + [pi SDK](https://githu
 
 ## 快速开始
 
+根目录提供统一入口：macOS / Linux 用 `./fate.sh`，Windows 用 `fate.bat`，参数相同。
+需要 Python 3；本地部署还需 Node.js 22.19+（含 npm）及 PostgreSQL 16+，Docker 部署需 Docker 和 Compose v2。
+
+```sh
+./fate.sh local run                         # 编译前后端并前台运行，默认 127.0.0.1:8787
+./fate.sh local run --port 8887 --proxy-port 8888
+./fate.sh docker run --port 8887 --proxy-port 8888  # 编译并后台启动服务及数据库
+./fate.sh docker run --bind 0.0.0.0 --port 8887     # 允许其他设备访问
+./fate.sh local build                       # 只编译
+./fate.sh docker build                      # 只构建镜像
+./fate.sh local release                     # 只打包 artifacts/fate-native.zip
+./fate.sh docker release                    # 只打包 artifacts/fate-full.zip
+./fate.sh local release --output artifacts/custom.zip
+```
+
+Windows 示例：`fate.bat docker run --port 8887 --proxy-port 8888`。
+不传参数等同于 `local run`；`--help` 查看用法。每次 `run` 都重新编译，`release` 不启动服务。
+
+本地首次运行会生成 `config.json` 并退出，填写数据库配置后重跑；也可通过 `SERIES_PG_DSN`
+指定数据库。HTTP 地址和端口优先使用命令行参数，其次是 `FATE_BIND` / `FATE_PORT` 环境变量，
+最后使用配置文件。本地运行按 Ctrl+C 停止。
+
+Docker 首次运行自动生成含随机数据库密码的 `.env`，已有文件保持不变；端口可通过参数或
+`.env` 中的 `FATE_PORT` / `FATE_PROXY_PORT` 设置。`docker compose logs -f series` 查看日志，
+`docker compose down` 停止服务。升级时保留 `.env`、`data/` 和 PostgreSQL 数据卷。
+
+两种 release 均复用现有打包器，先完成编译验证，再生成跨平台**源码 ZIP**（不是免编译二进制
+或离线镜像）。解压后使用包内 `start.sh` / `start.cmd` 启动，首次需要联网安装依赖并编译。
+打包不包含本机配置、数据库或运行数据。`--output` 的相对路径以项目根目录为准。
+
 正式版本使用 `主版本.次版本.修订号`（当前为 `0.7.1`），Git 标签使用 `v0.7.1` 格式。
 后端默认读取 `apps/server/package.json` 的版本；发布日期与 Git 提交号单独保存在发布记录中，不拼接到页面版本号。
 
 ```bash
-# 1) 数据库 + 后端（docker compose）
-cp .env.example .env        # 填 POSTGRES_PASSWORD
-docker compose up -d --build
+# 1) 数据库 + 完整服务（docker compose）
+./fate.sh docker run
 # → http://localhost:8787（首次 /api/auth/init 或页面 /setup 设置口令）
 
 # 2) 本地开发

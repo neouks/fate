@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(process.env.FATE_ROOT || path.dirname(fileURLToPath(import.meta.url)));
 const configPath = path.resolve(root, process.env.SERIES_CONFIG || 'config.json');
 const minimumNode = [22, 19, 0];
 
@@ -54,7 +54,7 @@ function port(value, name) {
 function readConfig() {
   if (!existsSync(configPath)) {
     if (configPath === path.join(root, 'config.json')) {
-      copyFileSync(path.join(root, 'config.example.json'), configPath);
+      copyFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'config.example.json'), configPath);
       console.error(`Created ${configPath}. Set its PostgreSQL credentials, then run the launcher again.`);
     }
     if (!process.env.SERIES_PG_DSN) process.exit(2);
@@ -75,8 +75,7 @@ function readConfig() {
   };
 }
 
-function start() {
-  const config = readConfig();
+function start(config = readConfig()) {
   if (!existsSync(path.join(root, 'apps/server/dist/index.js')) ||
       !existsSync(path.join(root, 'web/out/index.html'))) {
     build();
@@ -101,14 +100,16 @@ function start() {
   console.log(`Fate starting at http://${config.host}:${config.httpPort}/`);
   child.on('error', (error) => { console.error(error); process.exitCode = 1; });
   child.on('exit', (code, signal) => { process.exitCode = code ?? (signal ? 1 : 0); });
+  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill(signal));
 }
 
 try {
   if (!nodeSupported()) throw new Error('Node.js 22.19.0 or newer is required');
   const command = process.argv[2] || 'start';
   if (command === 'build') build();
+  else if (command === 'run') { const config = readConfig(); build(); start(config); }
   else if (command === 'start') start();
-  else throw new Error('Usage: node launcher.mjs [start|build]');
+  else throw new Error('Usage: node launcher.mjs [start|build|run]');
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);
   process.exitCode = 1;

@@ -78,7 +78,9 @@ def main() -> None:
         if not args.skip_build:
             if not shutil.which("node") or not shutil.which("npm") or not shutil.which("npx"):
                 parser.error("Node.js 22.19+ with npm and npx is required for the compile check")
-            subprocess.run(["node", "launcher.mjs", "build"], cwd=staged, check=True)
+            env = os.environ.copy()
+            env.pop("FATE_ROOT", None)
+            subprocess.run(["node", "launcher.mjs", "build"], cwd=staged, env=env, check=True)
         with tempfile.TemporaryDirectory(prefix=".fate-native-zip-", dir=output.parent) as zip_dir:
             candidate = Path(zip_dir) / output.name
             with ZipFile(candidate, "w", compression=ZIP_DEFLATED) as archive:

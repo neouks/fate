@@ -1,0 +1,12 @@
+.git
+.env*
+config.json
+data
+artifacts
+.playwright-mcp
+**/node_modules
+**/.next
+**/out
+**/dist
+**/__pycache__
+**/*.tsbuildinfo

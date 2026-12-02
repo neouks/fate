@@ -1,4 +1,8 @@
 .DS_Store
+/.env
+/config.json
+/data/
+/artifacts/
 
 # Local dependencies, runtime state and generated output.
 **/node_modules/
