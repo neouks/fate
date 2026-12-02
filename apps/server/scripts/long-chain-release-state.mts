@@ -19,7 +19,7 @@ const originals=[
  'evidence_blobs','traffic_exchanges','chat_artifacts','tool_output_artifacts',
  'worker_observations','worker_observation_revisions','worker_checkpoints','worker_settlements',
  'worker_interventions','worker_feedback','worker_feedback_delivery','worker_feedback_run',
- 'planner_decisions','finding_report_versions','finding_step_images','agent_prompts',
+ 'planner_decisions','finding_step_images','agent_prompts',
 ] as const;
 const quote=(name:string)=>'"'+name.replaceAll('"','""')+'"';
 type TableState={columns:string[];rows:number;sha256:string;max_id?:string};

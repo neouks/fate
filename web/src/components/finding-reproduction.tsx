@@ -63,7 +63,6 @@ export function FindingReproductionPanel({finding,contextTask,readOnly,onChanged
  <Images images={data?.images.filter(im=>!im.step_id||!repro?.steps.some(s=>s.id===im.step_id))??[]} base={base} q={q} disabled={busy||readOnly} mutate={fn=>act(fn)}/>
  {!workspaceEvidence&&sections?.impact.length ? <><h3>具体影响</h3>{sectionList(sections.impact)}</> : null}
  {!workspaceEvidence&&sections?.remediation.length ? <><h3>修复建议</h3>{sectionList(sections.remediation)}</> : null}
- {data?.versions.length? <details><summary>历史报告版本</summary>{data.versions.map(v=><Button key={v.revision} variant="link" onClick={()=>void act(async()=>{const value=await http<{report:string}>(base+`/report-versions/${v.revision}`+q);await navigator.clipboard.writeText(value.report);toast.success("历史版本已复制");})}>版本 {v.revision} · 证据 {v.evidence_version} · 复制原文</Button>)}</details>:null}
  </>;
  if (workspaceEvidence) return <>
    <section className="task-finding-section"><h2>漏洞描述</h2><Markdown text={descriptionText}/></section>

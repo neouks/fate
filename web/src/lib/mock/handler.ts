@@ -2461,7 +2461,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     return {
       reproduction: finding.reproduction ?? null, report_sections: finding.report_sections ?? null,
       report_revision: finding.report_revision ?? 0, evidence_version: finding.evidence_version ?? 0,
-      images: [], versions: [], markdown: finding.report ?? "",
+      images: [], markdown: finding.report ?? "",
     };
   }
   // 单条 finding:GET 详情 / PATCH 改状态/严重度/名称/类别(demo 直接改内存对象)。

@@ -1,12 +1,6 @@
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS reproduction JSONB;
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS report_sections JSONB;
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS report_revision BIGINT NOT NULL DEFAULT 0;
-CREATE TABLE IF NOT EXISTS finding_report_versions (
- id BIGSERIAL PRIMARY KEY, finding_id BIGINT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
- revision BIGINT NOT NULL, evidence_version BIGINT NOT NULL, report TEXT NOT NULL DEFAULT '',
- sections JSONB, reproduction JSONB, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
- UNIQUE(finding_id,revision)
-);
 CREATE TABLE IF NOT EXISTS finding_step_images (
  id UUID PRIMARY KEY, finding_id BIGINT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
  step_id TEXT, blob_hash TEXT NOT NULL REFERENCES evidence_blobs(hash), mime TEXT NOT NULL,

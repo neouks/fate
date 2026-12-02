@@ -1,7 +1,7 @@
 import {randomUUID,createHash} from 'node:crypto';
 import type {FastifyInstance} from 'fastify';
 import {cleanupOrphanBlobs,putBlob,readBlob} from '../../evidence/blobs.js';
-import {archiveReport,normalizeReproduction,prepareReproduction,attachStepTraffic,assembleReport,stepSource,expandTrafficPackets} from '../../evidence/reproduction.js';
+import {normalizeReproduction,prepareReproduction,attachStepTraffic,assembleReport,stepSource,expandTrafficPackets} from '../../evidence/reproduction.js';
 import {reportSections,REPORTER_SAVE_GUIDANCE,type ReportSections} from '../../evidence/report-sections.js';
 const error=(m:string,statusCode=400)=>Object.assign(new Error(m),{statusCode});
 export function registerFindingReproductionRoutes(app:FastifyInstance){
@@ -16,8 +16,7 @@ export function registerFindingReproductionRoutes(app:FastifyInstance){
   const f=await owner((req.params as {id:string}).id,(req.query as {context_task?:string}).context_task);
   const images=(await db.query('SELECT id,step_id,mime,caption,position FROM finding_step_images WHERE finding_id=$1 ORDER BY position,id',[f.id])).rows;
   const job=(await db.query(`SELECT j.id,j.conversation_id,j.created_at,CASE WHEN r.status='completed' AND f.report_revision<=j.report_revision THEN 'failed' ELSE r.status END AS status,r.error FROM finding_report_jobs j LEFT JOIN conversation_runs r ON r.id=j.run_id JOIN findings f ON f.id=j.finding_id WHERE j.finding_id=$1 ORDER BY j.id DESC LIMIT 1`,[f.id])).rows[0];
-  const versions=(await db.query('SELECT revision,evidence_version,created_at FROM finding_report_versions WHERE finding_id=$1 ORDER BY revision DESC LIMIT 50',[f.id])).rows;
-  return {reproduction:f.reproduction,report_sections:f.report_sections,report_revision:Number(f.report_revision),evidence_version:Number(f.evidence_version),images,job,versions,markdown:assembleReport(f,images as never)};
+  return {reproduction:f.reproduction,report_sections:f.report_sections,report_revision:Number(f.report_revision),evidence_version:Number(f.evidence_version),images,job,markdown:assembleReport(f,images as never)};
  });
  app.get(base+'/steps/:step/source',async req=>{
   const p=req.params as {id:string;step:string},q=req.query as {context_task?:string;offset?:string};const f=await owner(p.id,q.context_task);
@@ -25,10 +24,6 @@ export function registerFindingReproductionRoutes(app:FastifyInstance){
   const raw=Array.from(await stepSource(db,{taskID:Number(f.task_id),evidence:String(f.evidence)},step)),offset=Number(q.offset??0);
   if(!Number.isSafeInteger(offset)||offset<0)throw error('无效续读位置');
   return {content:raw.slice(offset,offset+8000).join(''),total:raw.length,next_offset:Math.min(offset+8000,raw.length)};
- });
- app.get(base+'/report-versions/:revision',async req=>{
-  const p=req.params as {id:string;revision:string};await owner(p.id,(req.query as {context_task?:string}).context_task);
-  const v=(await db.query('SELECT * FROM finding_report_versions WHERE finding_id=$1 AND revision=$2',[p.id,Number(p.revision)])).rows[0];if(!v)throw error('版本不存在',404);return v;
  });
  app.patch(base+'/reproduction',async req=>{
   const p=req.params as {id:string},b=req.body as {report_revision:number;evidence_version:number;reproduction:unknown;report_sections?:unknown};await owner(p.id,(req.query as {context_task?:string}).context_task,true);
@@ -43,7 +38,7 @@ export function registerFindingReproductionRoutes(app:FastifyInstance){
    for(const step of repro?.steps??[]){const before=old?.steps.find(s=>s.id===step.id);if(before&&before.request===step.request&&before.response===step.response&&before.traffic_id===step.traffic_id&&before.source===step.source&&before.source_ref===step.source_ref){step.verified=(f.reproduction as {steps:Array<{id:string;verified?:boolean}>})?.steps.find(s=>s.id===step.id)?.verified;continue;}
     const checked=await prepareReproduction(tx,{...repro,steps:[step]},{taskID:Number(f.task_id),evidence:String(f.evidence),findingNodeID:Number(f.node_id)},true);Object.assign(step,checked!.steps[0]);}
    await expandTrafficPackets(tx,repro,Number(f.task_id));
-   await archiveReport(tx,f);await attachStepTraffic(tx,Number(f.id),Number(f.task_id),repro);
+   await attachStepTraffic(tx,Number(f.id),Number(f.task_id),repro);
    await tx.query('UPDATE findings SET reproduction=$2,report_revision=report_revision+1,evidence_version=evidence_version+1 WHERE id=$1',[f.id,repro]);
    if(sections){const current=(await tx.query('SELECT * FROM findings WHERE id=$1',[f.id])).rows[0]!;await tx.query('UPDATE findings SET report_sections=$2,report=$3,report_evidence_version=evidence_version WHERE id=$1',[f.id,sections,assembleReport({...current,report_sections:sections,report_evidence_version:current.evidence_version})]);}
    await tx.query('UPDATE finding_step_images SET step_id=NULL WHERE finding_id=$1 AND NOT(step_id=ANY($2::text[]))',[f.id,repro?.steps.map(s=>s.id)??[]]);return {saved:true};

@@ -126,9 +126,6 @@ export async function attachStepTraffic(db:Database,findingID:number,taskID:numb
  const ids=[...new Set(repro?.steps.flatMap(s=>s.traffic_id?[s.traffic_id]:[])??[])];
  if(ids.length)await bindEvidence(db,findingID,ids.map(traffic_id=>({traffic_id,role:'proof'})),taskID,options);
 }
-export async function archiveReport(db:Database,f:Record<string,unknown>){
- await db.query(`INSERT INTO finding_report_versions(finding_id,revision,evidence_version,report,sections,reproduction) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,[f.id,f.report_revision, f.report_evidence_version??f.evidence_version,f.report??'',f.report_sections??null,f.reproduction??null]);
-}
 const fence=(v:string)=>{const marks='`'.repeat(Math.max(3,...(v.match(/`+/g)??[]).map(s=>s.length+1)));return `${marks}\n${v}\n${marks}`;};
 /** One deterministic assembler for the UI's report text and every export. */
 export function assembleReport(f:Record<string,unknown>,images:Array<{id:string;step_id?:string|null;caption:string;mime:string}>=[],imageURL=(id:string)=>`/api/exploration/findings/${f.id}/images/${id}`){

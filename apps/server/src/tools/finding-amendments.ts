@@ -4,7 +4,7 @@ import type {ToolRunContext} from './context.js';
 import type {Node} from '../db/exploration.js';
 import {ToolResultError} from './errors.js';
 import {writeAnchors,sameSource} from './write-origin.js';
-import {archiveReport,prepareReproduction,attachStepTraffic,type Reproduction} from '../evidence/reproduction.js';
+import {prepareReproduction,attachStepTraffic,type Reproduction} from '../evidence/reproduction.js';
 import {bindEvidence} from '../evidence/store.js';
 import {normalizeWritebackScope,writebackReceipt,savedWritebackReceipt,type WritebackScope} from './writeback-scope.js';
 
@@ -126,7 +126,6 @@ export async function amendFinding(c:ToolRunContext,origin:Node,args:FindingWrit
   }
   const version=Number(f.evidence_version)+1;
   const receipt=writebackReceipt(assets,scope,evidence,'finding');
-  await archiveReport(db,f);
   await db.query(`INSERT INTO finding_evidence_amendments(finding_id,task_id,evidence_version,source_key,call_id,before_record,changes)
     VALUES($1,$2,$3,$4,$5,$6,$7)`,[f.id,c.taskID,version,findingSourceKey(c,origin),c.toolCallID??null,
     {asset_ids:f.asset_ids,evidence:f.evidence,reproduction:f.reproduction,payload,report_revision:f.report_revision,evidence_version:f.evidence_version},

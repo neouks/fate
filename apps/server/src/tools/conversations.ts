@@ -1,7 +1,7 @@
 import {hintTool} from './hints.js';
 import {ToolResultError} from './errors.js';
 import {reporterTrafficTools} from './reporter-traffic.js';
-import {archiveReport,prepareReproduction,attachStepTraffic,assembleReport,reproductionSchema,expandTrafficPackets} from '../evidence/reproduction.js';
+import {prepareReproduction,attachStepTraffic,assembleReport,reproductionSchema,expandTrafficPackets} from '../evidence/reproduction.js';
 import {reportSections,reportSectionsSchema} from '../evidence/report-sections.js';
 import {requireTaskGoal} from "../agent/task-goal.js";
 import type {ToolDefinition} from '@earendil-works/pi-coding-agent';
@@ -73,7 +73,6 @@ export function conversationDomainTools(ctx:ToolRunContext,engine:Pick<Engine,'a
      const f=(await c.db.query('SELECT * FROM findings WHERE id=$1 AND ($2::bigint=0 OR task_id=$2) AND finding_readable(id) FOR UPDATE',[a.finding_id,taskID])).rows[0];
      if(!f||Number(f.evidence_version)!==a.evidence_version||Number(f.report_revision)!==seen.revision||
         (a.report_revision!==undefined&&a.report_revision!==seen.revision)||seen.evidence!==a.evidence_version)throw new Error('证据或报告版本已变化，请重新读取');
-     await archiveReport(c.db,f);
      const repro=a.reproduction===undefined?await expandTrafficPackets(c.db,structuredClone(f.reproduction) as import('../evidence/reproduction.js').Reproduction|null,Number(f.task_id)):await prepareReproduction(c.db,a.reproduction,{taskID:Number(f.task_id),evidence:String(f.evidence),findingNodeID:Number(f.node_id)},true);
      if(a.reproduction!==undefined)await attachStepTraffic(c.db,a.finding_id,Number(f.task_id),repro);
      const version=Number((await c.db.query('SELECT evidence_version FROM findings WHERE id=$1',[a.finding_id])).rows[0]!.evidence_version);
