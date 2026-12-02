@@ -27,21 +27,25 @@ Windows 双击 `fate.bat`，或在终端运行它。按菜单依次选择：
 1. **部署方式**：本地部署 / Docker 部署。
 2. **操作**：编译并运行服务 / 仅编译 / 仅打包 release。
 3. 选择运行时，输入页面访问端口（默认 `8787`），选择仅本机或允许其他设备访问。
+4. 本地运行按提示填写数据库地址、端口、库名、账号和密码；打包则选择目标系统与架构。
 
 回车采用默认选项，菜单输入 `0` 退出。只编译或打包时不询问端口，也不启动服务。
 内部出口代理由程序管理，无需配置代理端口；Docker 只映射页面访问端口。
 
 需要 Python 3；本地部署还需 Node.js 22.19+（含 npm）及 PostgreSQL 16+，Docker 部署需 Docker 和 Compose v2。
-本地首次运行会生成 `config.json` 并退出，填写数据库配置后重跑；也可通过 `SERIES_PG_DSN`
-指定数据库。本地运行按 Ctrl+C 停止。
+本地运行时由脚本收集数据库配置并保存到 `config.json`，密码输入不回显；下次可复用或修改。
+数据库环境需手动准备，也可使用 `SERIES_PG_DSN`。脚本自动下载 npm/pnpm 依赖、编译并运行，按 Ctrl+C 停止。
 
-Docker 首次运行自动生成含随机数据库密码的 `.env`，已有文件保持不变。
+Docker 首次运行自动生成含随机数据库密码的 `.env`，自动拉取 PostgreSQL 和构建基础镜像，配置数据库并启动服务；已有配置保留。
 `docker compose logs -f series` 查看日志，`docker compose down` 停止服务。
 升级时保留 `.env`、`data/` 和 PostgreSQL 数据卷。
 
-release 先完成编译验证，再生成跨平台**源码 ZIP**：本地包为 `artifacts/fate-native.zip`，
-Docker 包为 `artifacts/fate-full.zip`。解压后使用包内 `start.sh` / `start.cmd` 启动，
-首次需要联网安装依赖并编译。打包不包含本机配置、数据库或运行数据。
+release 输出到 `artifacts/`，文件名带目标架构：
+
+- **本地版**：可选 Linux / macOS / Windows 的 x64、ARM64；包含已编译前后端。首次在目标机器启动时自动安装该平台的原生依赖，需要 Python 3、匹配架构的 Node.js 和网络，必要时需 C/C++ 构建工具。
+- **Docker 版**：可选 Linux amd64、arm64；通过 Buildx 构建并打包对应架构的应用镜像，启动时自动导入镜像并拉取 PostgreSQL，无需在部署机器重新编译。跨架构打包需要构建器支持目标平台。
+
+解压后运行包内 `start.sh` / `start.cmd`。打包不包含本机配置、数据库或运行数据。
 
 正式版本使用 `主版本.次版本.修订号`（当前为 `0.7.1`），Git 标签使用 `v0.7.1` 格式。
 后端默认读取 `apps/server/package.json` 的版本；发布日期与 Git 提交号单独保存在发布记录中，不拼接到页面版本号。

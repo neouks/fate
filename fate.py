@@ -51,10 +51,18 @@ def main():
 
     if action == "release":
         package = "native" if mode == "local" else "full"
-        output = Path("artifacts") / f"fate-{package}.zip"
-        print(f"将编译验证并生成源码包：{output}", flush=True)
+        if mode == "local":
+            target = choose("目标平台与架构", [("Linux x64", "linux-x64"), ("Linux ARM64", "linux-arm64"),
+                ("macOS Apple Silicon", "darwin-arm64"), ("macOS Intel", "darwin-x64"),
+                ("Windows x64", "win32-x64"), ("Windows ARM64", "win32-arm64")])
+            target_args = ("--target", target)
+        else:
+            target = choose("目标架构（Linux 容器）", [("x64 / AMD64", "amd64"), ("ARM64", "arm64")])
+            target_args = ("--platform", f"linux/{target}")
+        output = Path("artifacts") / f"fate-{package}-{target}.zip"
+        print(f"将生成目标运行包：{output}", flush=True)
         run(sys.executable, ROOT / "packaging" / package / "build.py", "--source", ROOT,
-            "--output", output)
+            "--output", output, *target_args)
         return
 
     if mode == "local":

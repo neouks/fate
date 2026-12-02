@@ -1,21 +1,26 @@
-# Fate 本机运行包
+# Fate 本地运行包
 
-本运行包不使用 Docker。Windows、macOS、Linux 上需先安装 Node.js 22.19+（含 npm）
-和 PostgreSQL 16+。首次启动需要联网安装 Node 依赖并编译原生模块；如果系统没有
-可用的预编译 `node-pty`，还需要对应平台的 C/C++ 构建工具。
+运行包包含编译后的后端和前端，目标平台及架构记录在 `release.json`。
+支持 Linux、macOS、Windows 的 x64 / ARM64；请安装与目标匹配的 Node.js 22.19+（含 npm）及 Python 3。
+启动时会检查 Node.js 的平台与架构，不匹配会直接退出。
 
-1. 准备 PostgreSQL 数据库和账户，例如数据库 `fate`、用户 `fate`。
-2. 运行 `start.cmd`（Windows）、`start.command`（macOS）或 `./start.sh`（Linux）。
-3. 首次运行会生成 `config.json`。填写 `database` 连接信息后再次运行启动脚本。
-4. 打开 `http://127.0.0.1:8787/` 完成平台初始化。
+1. 手动准备 PostgreSQL 16+ 数据库和账户，可部署在本机或远端。
+2. Windows 运行 `start.cmd`，macOS 运行 `start.command`，Linux 运行 `./start.sh`。
+3. 根据提示输入数据库地址、端口、库名、账号和密码，密码输入不回显。配置保存在 `config.json`，下次可直接复用或修改。也可使用 `SERIES_PG_DSN` 环境变量。
+4. 首次启动自动下载后端 npm/pnpm 依赖，然后运行服务，访问 `http://127.0.0.1:8787/`。
 
-也可以设置 `SERIES_PG_DSN` 环境变量代替 `config.json` 的数据库字段。
-`config.example.json` 包含 HTTP、出口代理和 PostgreSQL 示例配置。启动脚本在首次
-运行时自动编译后端和前端；更新源码后可运行 `node launcher.mjs build` 强制重编。
-应用数据、会话和 JWT 密钥保存在 `data/`，升级前应备份该目录及 PostgreSQL 数据库。
-停止服务时在运行窗口按 Ctrl+C。
+包内不带构建机的 `node_modules`：`node-pty` 等原生依赖在目标机器安装，避免跨架构混用。
+因此首次启动需要联网；没有可用预编译模块时，还需 Python 及 C/C++ 构建工具（Windows 为 Visual Studio C++ Build Tools）。
+前端已经编译，无需在目标机器安装前端依赖或重新编译前端。
 
-在 Fate 仓库的 `packaging/native/` 运行 `build-package.sh` 或
-`build-package.cmd`，会在当前系统编译验证，然后生成新的跨平台源码 ZIP。也可运行
-`python3 packaging/native/build.py --source . --output artifacts/fate-native.zip`。
-目标机器仍需针对其操作系统和 CPU 架构首次编译，压缩包不含其他系统的二进制模块。
+HTTP 地址和端口可通过 `config.json` 的 `server.host` / `server.port` 或 `FATE_BIND` / `FATE_PORT` 设置。
+内部出口代理自动分配端口。按 Ctrl+C 停止服务；升级时保留 `config.json`、`data/` 及 PostgreSQL 数据库。
+
+从源码仓库打包可用根目录交互菜单，或执行：
+
+```sh
+python3 packaging/native/build.py --target linux-arm64 --output artifacts/fate-native-linux-arm64.zip
+```
+
+`--target` 支持 `linux-x64`、`linux-arm64`、`darwin-x64`、`darwin-arm64`、`win32-x64`、`win32-arm64`。
+打包会编译平台无关的 JavaScript 和静态页面，写入目标信息，不包含本机配置、数据库或原生依赖。

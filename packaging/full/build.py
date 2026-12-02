@@ -1,9 +1,12 @@
-"""Compile and package the full Fate service for Docker Compose hosts."""
+"""Build a selected Linux architecture and package its loadable Docker image."""
 
 import argparse
+import json
 from pathlib import Path
+import platform
 import shutil
 import subprocess
+import tarfile
 import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -61,24 +64,48 @@ def add_file(archive: ZipFile, path: Path, name: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=ROOT if (ROOT / "pnpm-lock.yaml").is_file() else HERE)
-    parser.add_argument("--output", type=Path, default=Path("fate-full.zip"))
-    parser.add_argument("--skip-build", action="store_true", help="Skip Docker compile check")
+    host_arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "amd64"
+    parser.add_argument("--platform", choices=("linux/amd64", "linux/arm64"), default=f"linux/{host_arch}")
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     source = args.source.resolve()
     for name in (*ROOT_FILES, "apps/server/src/index.ts", "web/src/app", "web/LICENSE"):
         if not (source / name).exists():
             parser.error(f"Fate source missing: {source / name}")
-    output = args.output.resolve()
+    output = (args.output or Path(f"fate-full-{args.platform.replace('/', '-')}.zip")).resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory(prefix="fate-full-build-") as temporary:
+        context = Path(temporary) / "context"
+        context.mkdir()
+        copy_source(source, context)
         staged = Path(temporary) / BUNDLE
         staged.mkdir()
-        copy_source(source, staged)
-        if not args.skip_build:
-            if not shutil.which("docker"):
-                parser.error("Docker is required for the compile check. Use --skip-build to package source only.")
-            subprocess.run(["docker", "build", "--file", "Dockerfile", "."], cwd=staged, check=True)
+        if not shutil.which("docker"):
+            parser.error("Docker with Buildx is required")
+        version = json.loads((source / "apps/server/package.json").read_text())["version"]
+        image = f"fate:{version}-{args.platform.replace('/', '-')}"
+        archive_path = staged / "fate-image.tar"
+        subprocess.run(["docker", "buildx", "build", "--platform", args.platform,
+                        "--tag", image, "--load",
+                        "--file", "Dockerfile", "."], cwd=context, check=True)
+        subprocess.run(["docker", "image", "save", "--output", str(archive_path), image], check=True)
+        with tarfile.open(archive_path) as archive:
+            manifest = json.load(archive.extractfile("manifest.json"))
+            config = json.load(archive.extractfile(manifest[0]["Config"]))
+            if f"{config['os']}/{config['architecture']}" != args.platform:
+                raise RuntimeError("Built image platform does not match the selected target")
+        for name in ("start.sh", "start.command", "start.cmd", ".env.example", "README.md"):
+            shutil.copy2(HERE / name, staged / name)
+        shutil.copytree(context / "skills", staged / "skills")
+        shutil.copy2(context / "LICENSE", staged / "LICENSE")
+        compose = (HERE / "compose.yaml").read_text(encoding="utf-8")
+        compose = compose.replace("    image: postgres:16-alpine", f"    image: postgres:16-alpine\n    platform: {args.platform}")
+        compose = compose.replace("    build:\n      context: .\n      dockerfile: Dockerfile",
+                                  f"    image: {image}\n    platform: {args.platform}\n    pull_policy: never")
+        (staged / "compose.yaml").write_text(compose, encoding="utf-8")
+        (staged / "release.json").write_text(json.dumps({"kind": "docker", "platform": args.platform,
+                                                      "version": version, "image": image}, indent=2) + "\n")
         with tempfile.TemporaryDirectory(prefix=".fate-full-zip-", dir=output.parent) as zip_dir:
             candidate = Path(zip_dir) / output.name
             with ZipFile(candidate, "w", compression=ZIP_DEFLATED) as archive:

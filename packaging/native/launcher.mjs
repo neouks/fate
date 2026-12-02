@@ -27,10 +27,15 @@ function run(command, args, cwd, extraEnv = {}) {
   if (result.status !== 0) throw new Error(`${command} failed with exit code ${result.status}`);
 }
 
+function installServer() {
+  const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx';
+  run(npx, ['--yes', 'pnpm@12.14.0', 'install', '--frozen-lockfile', '--filter', '@series/server...'], root);
+}
+
 function build() {
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
   const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx';
-  run(npx, ['--yes', 'pnpm@12.14.0', 'install', '--frozen-lockfile', '--filter', '@series/server...'], root);
+  installServer();
   run(npx, ['--yes', 'pnpm@12.14.0', '--dir', 'apps/server', 'build'], root);
   run(npm, ['ci', '--no-audit', '--no-fund'], path.join(root, 'web'), { HUSKY: '0' });
   run(npm, ['run', 'build:static'], path.join(root, 'web'), {
@@ -74,10 +79,12 @@ function readConfig() {
   };
 }
 
-function start(config = readConfig()) {
+function start(config = readConfig(), dependenciesReady = false) {
   if (!existsSync(path.join(root, 'apps/server/dist/index.js')) ||
       !existsSync(path.join(root, 'web/out/index.html'))) {
     build();
+  } else if (!dependenciesReady) {
+    installServer();
   }
   const data = path.join(root, 'data');
   mkdirSync(data, { recursive: true });
@@ -104,9 +111,15 @@ function start(config = readConfig()) {
 
 try {
   if (!nodeSupported()) throw new Error('Node.js 22.19.0 or newer is required');
+  const manifest = path.join(root, 'release.json');
+  if (existsSync(manifest)) {
+    const target = JSON.parse(readFileSync(manifest, 'utf8')).target;
+    if (target && target !== `${process.platform}-${process.arch}`)
+      throw new Error(`This package targets ${target}; current Node.js is ${process.platform}-${process.arch}. Use the matching package and Node.js architecture.`);
+  }
   const command = process.argv[2] || 'start';
   if (command === 'build') build();
-  else if (command === 'run') { const config = readConfig(); build(); start(config); }
+  else if (command === 'run') { const config = readConfig(); build(); start(config, true); }
   else if (command === 'start') start();
   else throw new Error('Usage: node launcher.mjs [start|build|run]');
 } catch (error) {

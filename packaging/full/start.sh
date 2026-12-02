@@ -15,5 +15,11 @@ if [ ! -f .env ]; then
   chmod 600 .env
   echo "Created .env with a random database password."
 fi
-docker compose up -d --build --wait
+if [ -f fate-image.tar ]; then
+  docker load -i fate-image.tar
+else
+  docker compose build --pull fate
+fi
+docker compose pull postgres
+docker compose up -d --wait
 printf 'Fate is ready at http://%s/\n' "$(docker compose port fate 8787)"

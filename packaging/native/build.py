@@ -1,8 +1,10 @@
-"""Build-check and package Fate for native Windows, macOS, and Linux hosts."""
+"""Package compiled Fate code; native dependencies install on the selected target."""
 
 import argparse
+import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import tempfile
@@ -25,7 +27,8 @@ PACKAGE_FILES = (
 DIRECTORIES = (
     "patches", "apps/server/src", "web/src", "web/public", "web/media", "skills",
 )
-GENERATED_DIRS = {"node_modules", ".next", "out", "dist", "data", "coverage", "__pycache__"}
+GENERATED_DIRS = {"node_modules", ".next", "data", "coverage", "__pycache__"}
+TARGETS = ("linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win32-x64", "win32-arm64")
 
 
 def stage_source(source: Path, target: Path) -> None:
@@ -61,32 +64,40 @@ def add_file(archive: ZipFile, path: Path, name: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=ROOT if (ROOT / "pnpm-lock.yaml").is_file() else HERE)
-    parser.add_argument("--output", type=Path, default=Path("fate-native.zip"))
-    parser.add_argument("--skip-build", action="store_true", help="Skip the local native compile check")
+    host_os = {"Windows": "win32", "Darwin": "darwin", "Linux": "linux"}.get(platform.system(), "linux")
+    host_arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
+    parser.add_argument("--target", choices=TARGETS, default=f"{host_os}-{host_arch}")
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     source = args.source.resolve()
     for name in (*ROOT_FILES, "apps/server/src/index.ts", "web/src/app", "web/LICENSE"):
         if not (source / name).exists():
             parser.error(f"Fate source missing: {source / name}")
-    output = args.output.resolve()
+    output = (args.output or Path(f"fate-native-{args.target}.zip")).resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory(prefix="fate-native-build-") as temporary:
         staged = Path(temporary) / BUNDLE
         staged.mkdir()
         stage_source(source, staged)
-        if not args.skip_build:
-            if not shutil.which("node") or not shutil.which("npm") or not shutil.which("npx"):
-                parser.error("Node.js 22.19+ with npm and npx is required for the compile check")
-            env = os.environ.copy()
-            env.pop("FATE_ROOT", None)
-            subprocess.run(["node", "launcher.mjs", "build"], cwd=staged, env=env, check=True)
+        if not shutil.which("node") or not shutil.which("npm") or not shutil.which("npx"):
+            parser.error("Node.js 22.19+ with npm and npx is required")
+        env = os.environ.copy()
+        env.pop("FATE_ROOT", None)
+        subprocess.run(["node", "launcher.mjs", "build"], cwd=staged, env=env, check=True)
+        (staged / "release.json").write_text(json.dumps({
+            "kind": "native", "target": args.target,
+            "version": json.loads((source / "apps/server/package.json").read_text())["version"],
+            "dependencies": "install-on-target",
+        }, indent=2) + "\n", encoding="utf-8")
         with tempfile.TemporaryDirectory(prefix=".fate-native-zip-", dir=output.parent) as zip_dir:
             candidate = Path(zip_dir) / output.name
             with ZipFile(candidate, "w", compression=ZIP_DEFLATED) as archive:
                 for directory, subdirs, files in os.walk(staged):
                     subdirs[:] = sorted(name for name in subdirs if name not in GENERATED_DIRS)
                     for filename in sorted(files):
+                        if filename.endswith(".tsbuildinfo"):
+                            continue
                         path = Path(directory) / filename
                         add_file(archive, path, f"{BUNDLE}/{path.relative_to(staged).as_posix()}")
             with ZipFile(candidate) as archive:

@@ -16,6 +16,14 @@ if not exist .env (
   if errorlevel 1 exit /b 1
   echo Created .env with a random database password.
 )
-docker compose up -d --build --wait
+if exist fate-image.tar (
+  docker load -i fate-image.tar
+) else (
+  docker compose build --pull fate
+)
+if errorlevel 1 exit /b 1
+docker compose pull postgres
+if errorlevel 1 exit /b 1
+docker compose up -d --wait
 if errorlevel 1 exit /b 1
 for /f %%A in ('docker compose port fate 8787') do echo Fate is ready at http://%%A/

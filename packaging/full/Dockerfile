@@ -1,4 +1,5 @@
-FROM node:22-alpine AS build
+# JavaScript and static pages are platform-independent; compile on the build host.
+FROM --platform=$BUILDPLATFORM node:22-alpine AS build
 
 RUN apk add --no-cache python3 make g++ && corepack enable
 WORKDIR /repo
@@ -21,15 +22,25 @@ COPY web/media ./web/media
 COPY web/next.config.mjs web/next-env.d.ts web/tsconfig.json web/postcss.config.mjs ./web/
 RUN cd web && NEXT_EXPORT=1 NEXT_TELEMETRY_DISABLED=1 npm run build
 
+# Install native modules for the requested runtime architecture, never copy host modules.
+FROM node:22-alpine AS runtime-deps
+RUN apk add --no-cache python3 make g++ && corepack enable
+WORKDIR /repo
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
+COPY patches ./patches
+COPY apps/server/package.json ./apps/server/package.json
+COPY apps/server/scripts ./apps/server/scripts
+RUN pnpm install --frozen-lockfile --filter @series/server...
+
 FROM node:22-alpine
 RUN apk add --no-cache bash curl ripgrep fd vim jq nmap
 WORKDIR /app/data
 ENV NODE_ENV=production \
     SERIES_STATIC_DIR=/app/web-dist \
     SERIES_SKILL_DIR=/app/skills
-COPY --from=build /repo/node_modules /app/node_modules
+COPY --from=runtime-deps /repo/node_modules /app/node_modules
 COPY --from=build /repo/apps/server/dist /app/apps/server/dist
-COPY --from=build /repo/apps/server/node_modules /app/apps/server/node_modules
+COPY --from=runtime-deps /repo/apps/server/node_modules /app/apps/server/node_modules
 COPY --from=build /repo/apps/server/package.json /app/apps/server/package.json
 COPY --from=build /repo/web/out /app/web-dist
 EXPOSE 8787
