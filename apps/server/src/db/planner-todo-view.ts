@@ -17,7 +17,8 @@ export function projectPlannerTodos(todos:TodoItem[],states:Record<string,string
  return todos.slice(0,50).map(todo=>{
   const id=intentID(todo),state=id===undefined?undefined:states[String(id)];
   if(id!==undefined&&state&&intentStatuses[state]){
-   const display_status=terminalTasks.has(taskStatus)&&['open','running'].includes(state)?'not_continued':intentStatuses[state];
+   // A worker's lifecycle is not the planner's acceptance decision.
+   const display_status=todo.status==='completed'?'completed':terminalTasks.has(taskStatus)&&['open','running'].includes(state)?'not_continued':intentStatuses[state];
    return {...todo,display_status,linked_intent:{id,state}};
   }
   if(terminalTasks.has(taskStatus)&&todo.status!=='completed')return {...todo,display_status:'not_continued'};

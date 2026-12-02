@@ -31,12 +31,16 @@ const statuses = {
   not_continued: { label: "未继续", icon: CirclePause },
 };
 const reviewLabels = { continue: "继续", deferred: "暂缓", closed: "已关闭" };
+const intentStateLabels: Record<string, string> = {
+  open: "待执行", running: "执行中", done: "执行结束", stopped: "已停止", blocked: "受阻", exhausted: "预算耗尽",
+};
+const displayStatus = (todo: PlannerTodo) => todo.status === "completed" ? "completed" : todo.display_status ?? todo.status;
 
 export function PlannerTodos({ todos, connected }: { todos: PlannerTodo[] | null; connected: boolean }) {
   const [open, setOpen] = useState(true);
-  const completed = todos?.filter((todo) => (todo.display_status ?? todo.status) === "completed").length ?? 0;
-  const inProgress = todos?.filter((todo) => (todo.display_status ?? todo.status) === "in_progress").length ?? 0;
-  const finished = todos?.filter((todo) => todo.display_status === "finished").length ?? 0;
+  const completed = todos?.filter((todo) => todo.status === "completed").length ?? 0;
+  const inProgress = todos?.filter((todo) => displayStatus(todo) === "in_progress").length ?? 0;
+  const finished = todos?.filter((todo) => displayStatus(todo) === "finished").length ?? 0;
 
   return (
     <Collapsible open={open} onOpenChange={setOpen} asChild>
@@ -66,7 +70,7 @@ export function PlannerTodos({ todos, connected }: { todos: PlannerTodo[] | null
               <section className="max-h-64 overflow-y-auto" aria-label="Planner 待办列表" tabIndex={0}>
                 <ul className="flex flex-col gap-3">
                   {todos.map((todo, index) => {
-                    const displayed = todo.display_status ?? todo.status;
+                    const displayed = displayStatus(todo);
                     const status = statuses[displayed];
                     const Icon = status.icon;
                     return (
@@ -94,6 +98,11 @@ export function PlannerTodos({ todos, connected }: { todos: PlannerTodo[] | null
                             <Badge variant={displayed === "in_progress" ? "default" : "secondary"}>
                               {status.label}
                             </Badge>
+                            {todo.status === "completed" && todo.linked_intent && (
+                              <Badge variant="outline">
+                                意图 #{todo.linked_intent.id} · {intentStateLabels[todo.linked_intent.state] ?? todo.linked_intent.state}
+                              </Badge>
+                            )}
                             {todo.review && <Badge variant="outline">{reviewLabels[todo.review.state]}</Badge>}
                           </div>
                           {displayed !== todo.status && (
