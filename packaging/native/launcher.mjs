@@ -81,13 +81,12 @@ function readConfig() {
   };
 }
 
-function start(config = readConfig(), dependenciesReady = false) {
+function start(config = readConfig()) {
   if (!existsSync(path.join(root, 'apps/server/dist/index.js')) ||
       !existsSync(path.join(root, 'web/out/index.html'))) {
-    build();
-  } else if (!dependenciesReady) {
-    installServer();
+    throw new Error('Build output is missing. Run the build script first.');
   }
+  installServer();
   const data = path.join(root, 'data');
   mkdirSync(data, { recursive: true });
   const child = spawn(process.execPath, [
@@ -121,9 +120,8 @@ try {
   }
   const command = process.argv[2] || 'start';
   if (command === 'build') build();
-  else if (command === 'run') { const config = readConfig(); build(); start(config, true); }
   else if (command === 'start') start();
-  else throw new Error('Usage: node launcher.mjs [start|build|run]');
+  else throw new Error('Usage: node launcher.mjs [start|build]');
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);
   process.exitCode = 1;
