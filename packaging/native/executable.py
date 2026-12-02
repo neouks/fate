@@ -58,6 +58,45 @@ def download_runtime(target, directory):
     return directory / stem
 
 
+def prune_release(output, target):
+    """Trim deployment-only files, without deleting runtime TS, docs or licenses."""
+    modules = output / "resources/node_modules"
+    removed = 0
+
+    def remove(item):
+        nonlocal removed
+        if item.is_dir():
+            removed += sum(p.stat().st_size for p in item.rglob("*") if p.is_file())
+            shutil.rmtree(item)
+        elif item.is_file():
+            removed += item.stat().st_size
+            item.unlink()
+
+    # pnpm's workspace link was dereferenced during copying: the real server
+    # already lives in resources/apps/server, including its nested dependencies.
+    remove(modules / "@series/server")
+    pty = modules / "node-pty"
+    if (pty / "prebuilds").is_dir():
+        for platform_dir in (pty / "prebuilds").iterdir():
+            if platform_dir.name != target:
+                remove(platform_dir)
+    # Installation has copied the target's ConPTY DLLs beside its native module.
+    # Keep build/Release and target prebuilds (including helpers and DLLs).
+    remove(pty / "third_party")
+    for name in ("pi-web-fetch-demo.mp4", "banner.png"):
+        remove(modules / "pi-web-access" / name)
+    remove(modules / "@earendil-works/pi-coding-agent/docs/images")
+    # Only debug metadata and type declarations; arbitrary .ts, .map and images
+    # may be used at runtime by extensions and are deliberately retained.
+    suffixes = (".js.map", ".mjs.map", ".cjs.map", ".d.ts", ".d.mts", ".d.cts",
+                ".d.ts.map", ".d.mts.map", ".d.cts.map", ".pdb", ".tsbuildinfo")
+    for directory in (output / "resources", output / "runtime"):
+        for item in directory.rglob("*"):
+            if item.is_file() and item.name.endswith(suffixes):
+                remove(item)
+    print(f"Release trimmed: {removed / 1024 / 1024:.1f} MiB of non-runtime files", flush=True)
+
+
 def assemble(source, output, target, runtime):
     resources = output / "resources"
     resources.mkdir(parents=True)
@@ -91,6 +130,7 @@ def assemble(source, output, target, runtime):
     version = json.loads((source / "apps/server/package.json").read_text())["version"]
     (output / "release.json").write_text(json.dumps({"kind": "executable", "target": target,
         "version": version, "node": NODE_VERSION, "dependencies": "bundled"}, indent=2) + "\n")
+    prune_release(output, target)
     entry = output / ("fate.exe" if windows else "fate")
     if windows:
         subprocess.run(["cl", "/nologo", "/O2", "/MT", str(HERE / "entry.c"), f"/Fe:{entry}"], cwd=source, check=True)
