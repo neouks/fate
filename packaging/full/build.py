@@ -26,7 +26,7 @@ PACKAGE_FILES = (
     "build-package.cmd", "build.py", "README.md",
 )
 DIRECTORIES = (
-    "patches", "apps/server/src", "web/src", "web/public",
+    "patches", "integrations", "apps/server/src", "web/src", "web/public",
     "web/media", "skills",
 )
 

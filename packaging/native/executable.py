@@ -117,7 +117,7 @@ def assemble(source, output, target, runtime):
             shutil.copy2(runtime / "LICENSE", output / "runtime/LICENSE")
     # Hoisted installs contain real directories. Dereference file links for ZIP/Windows compatibility.
     shutil.copytree(source / "node_modules", resources / "node_modules")
-    for folder in ("apps/server/dist", "web/out"):
+    for folder in ("apps/server/dist", "apps/server/pi-web", "web/out"):
         shutil.copytree(source / folder, resources / folder)
     if (source / "apps/server/node_modules").exists():
         shutil.copytree(source / "apps/server/node_modules", resources / "apps/server/node_modules")
@@ -158,6 +158,12 @@ def desktop(source, output, target, runtime):
     subprocess.run([str(npx), "--yes", "pnpm@12.14.0", "install", "--frozen-lockfile", "--prod",
                     "--node-linker=hoisted", "--filter", "@series/server..."],
                    cwd=source, env=env, shell=os.name == "nt", check=True)
+    # The upstream web server has its own native dependencies (PTY / SQLite).
+    # Reinstall for the release runtime rather than copying the build host's ABI.
+    shutil.rmtree(source / "apps/server/pi-web/node_modules", ignore_errors=True)
+    npm = node_bin / ("npm.cmd" if target.startswith("win32-") else "npm")
+    subprocess.run([str(npm), "ci", "--omit=dev", "--no-audit", "--no-fund"],
+                   cwd=source / "apps/server/pi-web", env=env, shell=os.name == "nt", check=True)
     assemble(source, output, target, runtime)
     entry = output / ("fate.exe" if target.startswith("win32-") else "fate")
     subprocess.run([str(entry), "--check-runtime"], cwd=output.parent, env={**env, "PATH": ""}, check=True)

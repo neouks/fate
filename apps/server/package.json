@@ -9,7 +9,7 @@
   },
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "node scripts/prepare-pty.mjs && tsc -p tsconfig.json && node scripts/copy-assets.mjs",
+    "build": "node scripts/prepare-pty.mjs && tsc -p tsconfig.json && node scripts/copy-assets.mjs && node ../../integrations/pi-web/build.mjs",
     "start": "node dist/index.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "postinstall": "node scripts/prepare-pty.mjs"

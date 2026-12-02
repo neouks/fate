@@ -1,4 +1,6 @@
 .git
+.cache
+apps/server/pi-web*
 .env*
 config.json
 data
