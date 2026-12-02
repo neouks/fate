@@ -52,7 +52,8 @@ def main():
     if action == "release":
         package = "native" if mode == "local" else "full"
         if mode == "local":
-            target = choose("目标平台与架构", [("Linux x64", "linux-x64"), ("Linux ARM64", "linux-arm64"),
+            print("可执行包内置运行时；Linux 通过 Docker 构建，Windows/macOS 需在对应系统打包。")
+            target = choose("目标平台与架构", [("Linux x64 可执行包", "linux-x64"), ("Linux ARM64 可执行包", "linux-arm64"),
                 ("macOS Apple Silicon", "darwin-arm64"), ("macOS Intel", "darwin-x64"),
                 ("Windows x64", "win32-x64"), ("Windows ARM64", "win32-arm64")])
             target_args = ("--target", target)

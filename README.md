@@ -42,10 +42,10 @@ Docker 首次运行自动生成含随机数据库密码的 `.env`，自动拉取
 
 release 输出到 `artifacts/`，文件名带目标架构：
 
-- **本地版**：可选 Linux / macOS / Windows 的 x64、ARM64；包含已编译前后端。首次在目标机器启动时自动安装该平台的原生依赖，需要 Python 3、匹配架构的 Node.js 和网络，必要时需 C/C++ 构建工具。
+- **本地可执行版**：提供 `fate.exe`（Windows）或 `fate`（macOS / Linux），内置 Node.js、原生依赖和前端；目标机器无需安装 Python、Node.js 或 npm。整个目录一起迁移，运行后填写数据库配置。Linux x64 / ARM64 使用 Docker 构建；Windows / macOS 在对应系统和工具链中构建，详见 [可执行包说明](packaging/native/README.md)。
 - **Docker 版**：可选 Linux amd64、arm64；通过 Buildx 构建并打包对应架构的应用镜像，启动时自动导入镜像并拉取 PostgreSQL，无需在部署机器重新编译。跨架构打包需要构建器支持目标平台。
 
-解压后运行包内 `start.sh` / `start.cmd`。打包不包含本机配置、数据库或运行数据。
+本地包解压后运行 `fate` / `fate.exe`，Docker 包运行 `start.sh` / `start.cmd`。打包不包含本机配置、数据库或运行数据。
 
 正式版本使用 `主版本.次版本.修订号`（当前为 `0.7.1`），Git 标签使用 `v0.7.1` 格式。
 后端默认读取 `apps/server/package.json` 的版本；发布日期与 Git 提交号单独保存在发布记录中，不拼接到页面版本号。

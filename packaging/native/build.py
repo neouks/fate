@@ -1,13 +1,16 @@
-"""Package compiled Fate code; native dependencies install on the selected target."""
+"""Build an executable release with bundled runtime and target-native dependencies."""
 
 import argparse
-import json
 import os
 from pathlib import Path
 import platform
 import shutil
 import subprocess
 import tempfile
+import uuid
+import sys
+sys.dont_write_bytecode = True
+from executable import download_runtime, desktop
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 HERE = Path(__file__).resolve().parent
@@ -27,7 +30,6 @@ PACKAGE_FILES = (
 DIRECTORIES = (
     "patches", "apps/server/src", "web/src", "web/public", "web/media", "skills",
 )
-GENERATED_DIRS = {"node_modules", ".next", "data", "coverage", "__pycache__"}
 TARGETS = ("linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win32-x64", "win32-arm64")
 
 
@@ -52,7 +54,7 @@ def stage_source(source: Path, target: Path) -> None:
 
 
 def add_file(archive: ZipFile, path: Path, name: str) -> None:
-    mode = 0o755 if path.name in ("start.sh", "start.command", "build-package.sh") else 0o644
+    mode = 0o755 if path.stat().st_mode & 0o111 else 0o644
     info = ZipInfo.from_file(path, name)
     info.compress_type = ZIP_DEFLATED
     info.create_system = 3
@@ -76,25 +78,56 @@ def main() -> None:
     output = (args.output or Path(f"fate-native-{args.target}.zip")).resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
 
+    linux = args.target.startswith("linux-")
+    if linux:
+        if not shutil.which("docker"):
+            parser.error("Linux 可执行包需要 Docker / Buildx 构建目标架构的原生模块。")
+    elif not args.target.startswith(host_os + "-"):
+        parser.error("Windows/macOS 可执行包须在对应操作系统构建；Linux 可在任意系统通过 Docker 构建。")
+    elif not shutil.which("cl" if host_os == "win32" else "cc"):
+        parser.error("需要 C 编译器：macOS 安装 Xcode Command Line Tools；Windows 使用 MSVC Developer Command Prompt。")
+
     with tempfile.TemporaryDirectory(prefix="fate-native-build-") as temporary:
+        workspace = Path(temporary) / "source"
+        workspace.mkdir()
+        stage_source(source, workspace)
         staged = Path(temporary) / BUNDLE
-        staged.mkdir()
-        stage_source(source, staged)
-        if not shutil.which("node") or not shutil.which("npm") or not shutil.which("npx"):
-            parser.error("Node.js 22.19+ with npm and npx is required")
         env = os.environ.copy()
         env.pop("FATE_ROOT", None)
-        subprocess.run(["node", "launcher.mjs", "build"], cwd=staged, env=env, check=True)
-        (staged / "release.json").write_text(json.dumps({
-            "kind": "native", "target": args.target,
-            "version": json.loads((source / "apps/server/package.json").read_text())["version"],
-            "dependencies": "install-on-target",
-        }, indent=2) + "\n", encoding="utf-8")
+        env["CI"] = "true"
+        runtime = None
+        if not linux:
+            runtime = download_runtime(args.target, Path(temporary))
+            node_bin = runtime if host_os == "win32" else runtime / "bin"
+            env["PATH"] = str(node_bin) + os.pathsep + env.get("PATH", "")
+        node = shutil.which("node", path=env.get("PATH"))
+        if not node:
+            parser.error("构建机需要 Node.js 22.19+（含 npm）。")
+        subprocess.run([node, "launcher.mjs", "build"], cwd=workspace, env=env, check=True)
+        if linux:
+            native = workspace / "packaging/native"
+            shutil.copytree(HERE, native, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            (workspace / ".dockerignore").write_text("**/node_modules\n**/.next\n**/__pycache__\n")
+            arch = "amd64" if args.target.endswith("x64") else "arm64"
+            tag = "fate-native-build:" + uuid.uuid4().hex
+            container = None
+            try:
+                subprocess.run(["docker", "buildx", "build", "--platform", f"linux/{arch}", "--load",
+                                "-t", tag, "-f", "packaging/native/Executable.Dockerfile", "."], cwd=workspace, check=True)
+                container = subprocess.check_output(["docker", "create", "--platform", f"linux/{arch}", tag], text=True).strip()
+                staged.mkdir()
+                subprocess.run(["docker", "cp", container + ":/release/.", str(staged)], check=True)
+            finally:
+                if container:
+                    subprocess.run(["docker", "rm", "-f", container], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.run(["docker", "image", "rm", tag], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            desktop(workspace, staged, args.target, runtime)
         with tempfile.TemporaryDirectory(prefix=".fate-native-zip-", dir=output.parent) as zip_dir:
             candidate = Path(zip_dir) / output.name
             with ZipFile(candidate, "w", compression=ZIP_DEFLATED) as archive:
                 for directory, subdirs, files in os.walk(staged):
-                    subdirs[:] = sorted(name for name in subdirs if name not in GENERATED_DIRS)
+                    subdirs[:] = sorted(subdirs)
                     for filename in sorted(files):
                         if filename.endswith(".tsbuildinfo"):
                             continue
