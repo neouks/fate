@@ -45,7 +45,7 @@ test('report completeness requires more than a verified shell log',()=>{
 test('proxy and built-in capture, packet reads, binding and report receipts', {
  skip:!process.env.FATE_TRAFFIC_TEST_DSN, timeout:30000,
 },async t=>{
- process.env.SERIES_PG_DSN=process.env.FATE_TRAFFIC_TEST_DSN;
+ process.env.FATE_PG_DSN=process.env.FATE_TRAFFIC_TEST_DSN;
  const db=await openDatabase();
  t.after(()=>db.close());
  const root=await mkdtemp(path.join(tmpdir(),'fate-traffic-test-'));
@@ -82,7 +82,7 @@ test('proxy and built-in capture, packet reads, binding and report receipts', {
  const shell=(await executionTools(ctx,root,{egressAddr:gateway.addr,egressScope:'worker:'+intent})).tools.find(tool=>tool.name==='bash');
  assert.ok(shell);
  const shellResult=await shell.execute('fixture-shell',{command:
-  "node -e 'const proxy = new URL(process.env.HTTPS_PROXY); if (!proxy.username.startsWith(\"series-task-\")) process.exit(1); console.log(\"task-proxy-configured\")'",
+  "node -e 'const proxy = new URL(process.env.HTTPS_PROXY); if (!proxy.username.startsWith(\"fate-task-\")) process.exit(1); console.log(\"task-proxy-configured\")'",
  });
  assert.ok(shellResult.content.some(part=>part.type==='text'&&part.text.includes('task-proxy-configured')));
  const credentials=taskCredentials(task.id,'worker:'+intent);

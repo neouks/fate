@@ -2,7 +2,7 @@
 //
 // 形态（与 Go 完全一致，跨实现可互验）：
 // - 进程内随机 32 字节 HMAC-SHA256 密钥（重启即失效，不落盘不外发）
-// - username = `series-task-<taskID>` + 可选 `~<base64url(scope)>`（scope 如 "worker:<intentID>"）
+// - username = `fate-task-<taskID>` + 可选 `~<base64url(scope)>`（scope 如 "worker:<intentID>"）
 // - password = HMAC-SHA256(identity) 的 hex（64 字符）
 //
 // agent 可以看到自己的凭据，但改 taskID / scope 后签名失效——shell 进程无法借用
@@ -10,7 +10,7 @@
 
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
-const TASK_PROXY_USER_PREFIX = "series-task-";
+const TASK_PROXY_USER_PREFIX = "fate-task-";
 
 /** 进程内一次性密钥（Go taskProxySecret）。 */
 const taskProxySecret = randomBytes(32);
@@ -54,7 +54,7 @@ const STRICT_BASE64_STD = /^[A-Za-z0-9+/]*={0,2}$/;
 
 /**
  * 解析并验签 Proxy-Authorization 头（Go ParseTaskProxyScope）：
- * - 未带 / 非 Basic / 非 series-task- 前缀 → { tagged: false }（普通凭据刻意按未打标上报）
+ * - 未带 / 非 Basic / 非 fate-task- 前缀 → { tagged: false }（普通凭据刻意按未打标上报）
  * - 打标但标识/签名无效 → throw（调用方拒绝请求）
  */
 export function parseAndVerify(header: string | undefined): ParsedProxyScope {
@@ -66,10 +66,11 @@ export function parseAndVerify(header: string | undefined): ParsedProxyScope {
   if (colon < 0) return { tagged: false };
   const user = decoded.slice(0, colon);
   const password = decoded.slice(colon + 1);
-  if (!user.startsWith(TASK_PROXY_USER_PREFIX)) return { tagged: false };
+  const prefix = [TASK_PROXY_USER_PREFIX, "series-task-"].find(value => user.startsWith(value));
+  if (!prefix) return { tagged: false };
 
   // 打标流量：身份与签名必须完全成立，否则一律拒绝。
-  const identity = user.slice(TASK_PROXY_USER_PREFIX.length);
+  const identity = user.slice(prefix.length);
   const tilde = identity.indexOf("~");
   let scope = "";
   let idText = identity;
