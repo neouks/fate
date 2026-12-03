@@ -2,8 +2,7 @@ import {createHash} from 'node:crypto';
 import {assertToolBinding} from '../agent/tool-registry.js';
 import {loadToolOutput} from '../evidence/tool-outputs.js';
 import {readBlob} from '../evidence/blobs.js';
-import {evidenceBody} from '../evidence/store.js';
-import {authorizeEvidence} from '../evidence/authorization.js';
+import {evidenceBody,evidenceSnapshot} from '../evidence/store.js';
 import type {ToolRunContext} from './context.js';
 import {ReadSelectionRequired} from './read-coordinate.js';
 
@@ -15,14 +14,18 @@ export async function contextEvidence(c:ToolRunContext,item:{ref:string;offset?:
  let body:string,hash:string;
  if(match[1]==='traffic'){
   await assertToolBinding(c.db,c.role,'traffic_body');
-  const parts=/^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?::(request|response))?$/i.exec(match[2]!);if(!parts)throw new Error('流量引用格式为 traffic:UUID:request 或 traffic:UUID:response；UUID 使用 traffic_search 返回的 id');
-  const exchange=(await c.db.query('SELECT task_id,intent_id,url FROM traffic_evidence_snapshots WHERE id=$1 AND task_id=$2',[parts[1],c.taskID])).rows[0];
-  if(!exchange)throw new Error('证据不属于本任务');await authorizeEvidence(c.db,exchange as never,c.taskID);
-  if(!parts[2])throw new ReadSelectionRequired('请明确读取请求还是响应；使用以下实际已授权流量的 read_options。',
-   ['request','response'].map(side=>({ref:`traffic:${parts[1]}:${side}`,view:'detail',offset:0})));
-  const page=await evidenceBody(c.db,parts[1]!,parts[2]!,offset,400);
-  return {...page,ref:item.ref,view:'detail',offset_unit:'byte',next_offset:page.truncated?page.next_offset:null,
-   ...(page.truncated?{next_item:{ref:item.ref,offset:page.next_offset}}:{})};
+  const parts=/^([a-zA-Z0-9_-]{1,100})(?::(request|response)(?::(packet))?)?$/.exec(match[2]!);
+  if(!parts)throw new Error('请使用 traffic_search 返回的 request_ref 或 response_ref');
+  if(!c.taskID)throw new Error('必须绑定任务才能读取流量');
+  await evidenceSnapshot(c.db,parts[1]!,c.taskID);
+  const side=parts[2];
+  if(side!=='request'&&side!=='response')throw new ReadSelectionRequired('请明确读取请求还是响应。',
+   ['request','response'].map(side=>({ref:'traffic:'+parts[1]+':'+side+':packet',view:'detail',offset:0})));
+  // Older references read just the body. New references address both the head
+  // and the body with one monotonically increasing byte offset.
+  const page=await evidenceBody(c.db,parts[1]!,side,offset,1200,parts[3]==='packet');
+  return {...page,ref:item.ref,view:'detail',offset_unit:'byte',
+   ...(page.next_offset!==null?{next_item:{ref:item.ref,offset:page.next_offset}}:{})};
  }
  if(match[1]==='output'){
   await assertToolBinding(c.db,c.role,'read_tool_output');

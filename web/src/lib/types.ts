@@ -1036,6 +1036,16 @@ export interface Audit {
 }
 
 // ---- Traffic ----
+export type TrafficPacketState = "complete" | "truncated" | "unverified";
+export interface TrafficCapture {
+  source: string;
+  request: TrafficPacketState;
+  response: TrafficPacketState;
+  complete: boolean;
+  request_bytes: number;
+  response_bytes: number;
+}
+
 export interface TrafficExchange {
   id: string;
   task_id?: string;
@@ -1047,6 +1057,7 @@ export interface TrafficExchange {
   status: number;
   content_type: string;
   resp_len: number;
+  capture?: TrafficCapture;
 }
 
 export interface TrafficResp {
@@ -1059,10 +1070,12 @@ export interface TrafficResp {
   exchanges?: TrafficExchange[];
 }
 
-// Full raw request/response of one exchange (lazy-loaded on row select).
 export interface TrafficDetail {
   req: string;
   resp: string;
+  request_head?: string;
+  response_head?: string;
+  capture?: TrafficCapture;
 }
 
 // One distinct recorded host with its exchange count (target picker).
@@ -1592,7 +1605,7 @@ export interface TaskFileEntry { ref:string; name:string; kind:'file'|'directory
 export interface FileContentPage { ref:string; version:string; offset:number; next_offset:number; total:number; has_more:boolean; binary:boolean; content:string; preview?:'text'|'image'|'binary'|'too_large' }
 export interface TaskFileCleanupPreview { snapshot:string|null; count:number; bytes:number; sample:{path:string;size:number}[]; skipped:number; busy:boolean; has_more:boolean }
 export interface TaskFileCleanupResult { deleted:number; deleted_bytes:number; changed:number; missing:number; protected:number; remaining:number; busy:number }
-export interface EvidenceContentPage { content:string; offset:number; next_offset:number; total:number; truncated:boolean; binary:boolean; encoding:'base64'|'utf8' }
+export interface EvidenceContentPage { content:string; offset:number; next_offset:number|null; total:number; truncated:boolean; binary:boolean; encoding:'base64'|'utf8'; capture?:TrafficCapture }
 
 export interface FindingStep {id:string;action:string;request:string;response:string;expected:string;proves:string;traffic_id?:string;source?:"evidence";source_ref?:string;verified?:boolean;truncated?:boolean;packet_note?:string}
 export interface FindingReproduction {entry_point:string;prerequisites:string[];steps:FindingStep[];provenance:string}

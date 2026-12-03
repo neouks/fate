@@ -6,6 +6,7 @@ import {stoppedWorkerCriteria} from './worker-correction.js';
 import {stoppedAcceptanceIndices} from './worker-assignment.js';
 import {plannerConvergenceContext,plannerConvergenceState} from './planner-convergence.js';
 import {resolveShell} from '../config/execution.js';
+import {createBashToolDefinition} from '@earendil-works/pi-coding-agent';
 import {targetProxy} from '../egress/upstream.js';
 import {withRuntimeResources,type RuntimeResourceLease} from '../engine/runtime-resources.js';
 import {ConstraintBoundary} from './constraint-boundary.js';
@@ -211,14 +212,21 @@ export function executionEnvironment(egressAddr:string|undefined,taskID:number,s
   if(!egressAddr)return env;
   const creds=taskCredentials(taskID,scope);if(!creds)return env;
   const proxy=`http://${encodeURIComponent(creds.username)}:${encodeURIComponent(creds.password)}@${egressAddr}/`;
-  return {...env,...(agentEnv.caFile?{NODE_EXTRA_CA_CERTS:agentEnv.caFile,SSL_CERT_FILE:agentEnv.caFile,REQUESTS_CA_BUNDLE:agentEnv.caFile,CURL_CA_BUNDLE:agentEnv.caFile}:{}),HTTP_PROXY:proxy,HTTPS_PROXY:proxy,http_proxy:proxy,https_proxy:proxy,NO_PROXY:'localhost,127.0.0.1',no_proxy:'localhost,127.0.0.1'};
+  return {...env,...(agentEnv.caFile?{NODE_EXTRA_CA_CERTS:agentEnv.caFile,SSL_CERT_FILE:agentEnv.caFile,REQUESTS_CA_BUNDLE:agentEnv.caFile,CURL_CA_BUNDLE:agentEnv.caFile}:{}),HTTP_PROXY:proxy,HTTPS_PROXY:proxy,ALL_PROXY:proxy,http_proxy:proxy,https_proxy:proxy,all_proxy:proxy,NO_PROXY:'localhost,127.0.0.1,::1',no_proxy:'localhost,127.0.0.1,::1'};
 }
 export async function executionTools(ctx:ToolRunContext,cwd:string,input:{egressAddr?:string;egressScope?:string;signal?:AbortSignal;extraGuard?:ToolGuard}){
   const env=executionEnvironment(input.egressAddr,ctx.taskID,input.egressScope??`${ctx.role}:${ctx.intentID??0}`);
   if(!input.egressAddr){const proxy=await targetProxy(ctx.db);for(const key of ['HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','http_proxy','https_proxy','all_proxy'])env[key]=proxy;}
   const interactive=(await ctx.db.platform().getAgentByKey(ctx.role))?.interactiveShell===true;
   const shell=interactive?resolveShell(await ctx.db.platform().getSetting('shell_mode')??'auto'):undefined;
-  return {tools:await customWorkerTools(ctx,cwd,undefined,input.extraGuard,env),
+  const tools=await customWorkerTools(ctx,cwd,undefined,input.extraGuard,env);
+  if(input.egressAddr&&ctx.taskID>0){
+    const keys=['HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','http_proxy','https_proxy','all_proxy','NO_PROXY','no_proxy',
+      'NODE_EXTRA_CA_CERTS','SSL_CERT_FILE','REQUESTS_CA_BUNDLE','CURL_CA_BUNDLE'];
+    const proxyEnv=Object.fromEntries(keys.filter(key=>env[key]!==undefined).map(key=>[key,env[key]]));
+    tools.push(createBashToolDefinition(cwd,{spawnHook:context=>({...context,env:{...context.env,...proxyEnv}})}) as typeof tools[number]);
+  }
+  return {tools,
     names:interactive?TERMINAL_TOOLS:[],extensions:interactive?[terminalExtension(cwd,env,input.signal,shell)]:[]};
 }
 /** Main and Planner use the same execution lifecycle boundary as Worker. */
@@ -281,7 +289,7 @@ async function runWorkerSession(input:WorkerRunInput,active:NativeRunSession):Pr
   const counter = withUsageCounter(input.onActivity as (a: RunnerActivity, meta: { intentID?: number; worker: string }) => unknown);
   const {maxTurns,maxDurationMs} = agentBudgets(rc,{maxTurns:input.maxTurns,maxDurationMs:input.maxDurationMs});
   ctx.agentSessionState=active.snapshot;
-  // PI owns native Bash; only platform custom tools are added here.
+  // PI retains process execution and output handling for task-tagged Bash.
   const execution=await executionTools(ctx,runDir,input);
   tools.push(...execution.tools);
   const journal=new WorkerOperationJournal(ctx);

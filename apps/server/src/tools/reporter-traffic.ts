@@ -1,4 +1,4 @@
-import {trafficCursorSchema,trafficPagePosition,trafficPageContinuation} from './traffic-page.js';
+import {trafficCursorSchema,trafficPagePosition,trafficPageContinuation} from '../evidence/traffic-page.js';
 import {domainTool} from './define.js';
 import type {ToolRunContext} from './context.js';
 import {authorizeEvidence} from '../evidence/authorization.js';

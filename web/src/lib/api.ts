@@ -207,6 +207,7 @@ export const api = {
   taskTraffic:(task:string,filters:Record<string,string>)=>get<TrafficResp>(`/traffic?${new URLSearchParams({...filters,task})}`),
   trafficBody:(task:string,id:string,side:'request'|'response',offset=0)=>get<import('./types').EvidenceContentPage>(`/traffic/exchange/${encodeURIComponent(id)}/body?${new URLSearchParams({task,side,offset:String(offset)})}`),
   downloadTrafficBody:(task:string,id:string,side:'request'|'response')=>downloadWorkspaceResource(`/traffic/exchange/${encodeURIComponent(id)}/body?${new URLSearchParams({task,side,download:'1'})}`,`${side}.bin`),
+  downloadTrafficPacket:(task:string,id:string,side:'request'|'response')=>downloadWorkspaceResource('/traffic/exchange/'+encodeURIComponent(id)+'/body?'+new URLSearchParams({task,side,format:'packet',download:'1'}),side+'.http'),
   // 后端应用版本号（release 时由 ldflags 注入，默认 "dev"）。
   health: () => get<{ ok: boolean; service: string; version: string }>("/health"),
 

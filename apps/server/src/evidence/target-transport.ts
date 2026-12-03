@@ -1,5 +1,7 @@
 import {fetch} from 'undici';
-import {targetDispatcher} from '../egress/upstream.js';
+import {request as httpRequest,type ClientRequest,type IncomingMessage} from 'node:http';
+import {request as httpsRequest} from 'node:https';
+import {targetDispatcher,upstreamAgent} from '../egress/upstream.js';
 
 // SERIES traffic.go uses SslInsecure for test targets. Keep this scoped to
 // target transport: model providers, MCP and process-wide TLS remain unchanged.
@@ -33,4 +35,36 @@ export async function targetFetch(url:string, init:{method:string;headers:Record
     // Codes are diagnostic; do not echo URLs, query tokens or request headers.
     throw new TargetTransportError(code,error);
   }
+}
+
+/** Keep the serialized request head and the upstream status line and header pairs. */
+export function openRecordedResponse(url:URL,init:{method:string;headers:Record<string,string>;body?:Buffer;signal?:AbortSignal},proxy:string){
+  if(url.username||url.password)throw new Error('HTTP URL 不能包含凭据');
+  const method=init.method.toUpperCase();
+  if(['CONNECT','TRACE','TRACK'].includes(method))throw new Error('不支持此 HTTP 方法');
+  if(init.body&&['GET','HEAD'].includes(method))throw new Error('GET/HEAD 不支持请求体');
+  const secure=url.protocol==='https:';
+  const agent=proxy?upstreamAgent(proxy,secure):undefined;
+  const transport=secure?httpsRequest:httpRequest;
+  const timeout=AbortSignal.timeout(60_000);
+  const signal=init.signal?AbortSignal.any([init.signal,timeout]):timeout;
+  const headers={...init.headers};
+  if(init.body&&!Object.keys(headers).some(name=>/^(content-length|transfer-encoding)$/i.test(name)))headers['Content-Length']=String(init.body.length);
+  return new Promise<{response:IncomingMessage;request:ClientRequest;requestHead:string}>((resolve,reject)=>{
+    try {
+      const req=transport(url,{method:init.method,headers,agent,signal,...TARGET_TLS_OPTIONS},response=>{
+        response.once('close',()=>agent?.destroy());
+        // Node writes this head, including implicit fields. The store marks an
+        // unavailable serialized head unverified.
+        const serialized=(req as ClientRequest&{_header?:string})._header??'';
+        const requestHead=serialized.split('\r\n').filter(line=>!/^proxy-(authorization|authenticate|connection):/i.test(line)).join('\r\n').replace(/(?:\r\n)+$/,'');
+        resolve({response,request:req,requestHead});
+      });
+      req.once('error',error=>{
+        agent?.destroy();
+        reject(init.signal?.aborted?init.signal.reason:new TargetTransportError(timeout.aborted?'ETIMEDOUT':targetErrorCode(error),error));
+      });
+      req.end(init.body);
+    }catch(error){agent?.destroy();reject(error);}
+  });
 }

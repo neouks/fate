@@ -8,20 +8,20 @@ import type {Database} from '../db/index.js';
 import {authorizeTaskRequest} from './gateway.js';
 import {parseAndVerify} from './credentials.js';
 import {recordExchange} from '../evidence/store.js';
+import {captureBody,recordedHead} from '../evidence/packets.js';
 import type {EgressGateway} from './index.js';
 import {TARGET_TLS_OPTIONS} from '../evidence/target-transport.js';
-const CAP=8*1024*1024;
 function clean(headers:IncomingHttpHeaders){
  const result={...headers};
  for(const name of ['proxy-authorization','proxy-authenticate','proxy-connection'])delete result[name];
  return result;
 }
-function headerText(headers:IncomingHttpHeaders){return Object.entries(clean(headers)).map(([k,v])=>`${k}: ${v}`).join('\r\n');}
 export async function startRecordingGateway(db:Database,host:string,port:number,dataDir:string):Promise<EgressGateway>{
  const proxy=new Proxy(),caDir=path.join(dataDir,'proxy-ca');
  await mkdir(caDir,{recursive:true,mode:0o700});await chmod(caDir,0o700);
  const pending=new Set<Promise<unknown>>();
- proxy.onError((_ctx,_error)=>{}); // Never log request headers or proxy credentials.
+ const captures=new WeakMap<IContext,()=>Promise<unknown>>();
+ proxy.onError(ctx=>{if(ctx)void captures.get(ctx)?.().catch(()=>{});});
  proxy.onConnect((req,socket,_head,callback)=>{
   void (async()=>{
    const scope=parseAndVerify(req.headers['proxy-authorization']);
@@ -43,22 +43,31 @@ export async function startRecordingGateway(db:Database,host:string,port:number,
     ctx.proxyToServerRequestOptions.headers=Object.fromEntries(Object.entries(clean(req.headers)).filter(([,v])=>v!==undefined).map(([k,v])=>[k,Array.isArray(v)?v.join(', '):String(v)]));
    }
    // Only tagged traffic has a trustworthy task attribution. Read recording switch per request.
-   if(scope.tagged&&await db.platform().getSetting('traffic_capture')==='true'){
-    const request:Buffer[]=[],response:Buffer[]=[];let reqLength=0,respLength=0,truncated=false;
-    const collect=(parts:Buffer[],chunk:Buffer,size:number)=>{const left=Math.max(0,CAP-size);if(chunk.length>left)truncated=true;if(left)parts.push(Buffer.from(chunk.subarray(0,left)));};
-    ctx.onRequestData((_c,chunk,next)=>{collect(request,chunk,reqLength);reqLength+=chunk.length;next(null,chunk);});
-    ctx.onResponseData((_c,chunk,next)=>{collect(response,chunk,respLength);respLength+=chunk.length;next(null,chunk);});
-    ctx.onResponseEnd((c:IContext,next)=>{
-     const intent=/^worker:(\d+)(?::.+)?$/.exec(scope.scope);
-     const work=(async()=>{
-      // Retest/chat proxy scopes deliberately carry no exploration intent ID.
-      const intentID=intent?Number(intent[1]):undefined;
-      await recordExchange(db,{taskID:scope.taskID,intentID,url:url.toString(),method:req.method??'GET',status:c.serverToProxyResponse?.statusCode??0,
-       reqHead:`${req.method??'GET'} ${url.pathname}${url.search}\r\n${headerText(req.headers)}`,respHead:headerText(c.serverToProxyResponse?.headers??{}),
-       contentType:String(c.serverToProxyResponse?.headers['content-type']??''),request:Buffer.concat(request),response:Buffer.concat(response),truncated});
-     })();
-     pending.add(work);void work.catch(()=>{}).finally(()=>pending.delete(work));
-     void work.then(()=>next()).catch(()=>next(new Error('流量证据保存失败')));
+   if(scope.tagged&&await db.platform().getBool('traffic_capture',false)){
+    const request=captureBody(),response=captureBody();
+    const method=req.method??'GET';
+    const reqHead=recordedHead(`${method} ${req.url??'/'} HTTP/${req.httpVersion}`,req.rawHeaders);
+    const intent= /^worker:(\d+)(?::.+)?$/.exec(scope.scope);
+    let requestEnded=false,responseEnded=false,work:Promise<unknown>|undefined;
+    ctx.onRequestData((_c,chunk,next)=>{request.append(chunk);next(null,chunk);});
+    ctx.onRequestEnd((_c,next)=>{requestEnded=true;next();});
+    ctx.onResponseData((_c,chunk,next)=>{response.append(chunk);next(null,chunk);});
+    const persist=()=>{
+     if(work)return work;
+     const upstream=ctx.serverToProxyResponse;
+     work=recordExchange(db,{taskID:scope.taskID,intentID:intent?Number(intent[1]):undefined,
+      url:url.toString(),method,status:upstream?.statusCode??0,source:'proxy',
+      reqHead,respHead:upstream?recordedHead(`HTTP/${upstream.httpVersion} ${upstream.statusCode} ${upstream.statusMessage??''}`,upstream.rawHeaders):'',
+      contentType:String(upstream?.headers['content-type']??''),request:request.bytes(),response:response.bytes(),
+      requestState:req.rawTrailers.length?'unverified':request.state(requestEnded&&req.complete),
+      responseState:upstream?.rawTrailers.length?'unverified':response.state(responseEnded&&upstream?.complete===true)});
+     pending.add(work);void work.catch(()=>{}).finally(()=>pending.delete(work!));
+     return work;
+    };
+    captures.set(ctx,persist);
+    ctx.onResponseEnd((_c,next)=>{
+     responseEnded=true;
+     void persist().then(()=>next(),()=>next(new Error('流量证据保存失败')));
     });
    }
    callback();

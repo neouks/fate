@@ -1,6 +1,7 @@
-import {authorizeEvidence,authorizedEvidenceIDs} from '../../evidence/authorization.js';
+import {authorizedEvidenceIDs} from '../../evidence/authorization.js';
 import type {FastifyInstance} from 'fastify';
-import {evidenceBody} from '../../evidence/store.js';
+import {downloadEvidencePacket,evidenceBody,evidenceSnapshot} from '../../evidence/store.js';
+import {packetHead,packetMetadata} from '../../evidence/packets.js';
 import {readBlob,blobContains} from '../../evidence/blobs.js';
 import {loadToolOutput,outputPage} from '../../evidence/tool-outputs.js';
 export function registerEvidenceRoutes(app:FastifyInstance){
@@ -27,26 +28,37 @@ export function registerEvidenceRoutes(app:FastifyInstance){
   const filter=' WHERE '+where.join(' AND ');
   const count=await db.query(`SELECT count(*) n ${from}${filter}`,args);
   const order=q.order==='asc'?'ASC':'DESC',sort=q.sort==='resp_len'?'s.resp_len':q.sort==='status'?'s.status':'s.captured_at';
-  const rows=await db.query(`SELECT s.id,s.captured_at AS ts,e.host,s.method,s.url,s.status,s.content_type,s.resp_len,e.task_id,s.intent_id,e.truncated ${from}${filter} ORDER BY ${sort} ${order},s.id LIMIT ${size} OFFSET ${page*size}`,args);
-  return {enabled:true,capture_mode:'HTTP/HTTPS traffic routed through the recording proxy',page,size,total:Number(count.rows[0]?.n),exchanges:rows.rows.map(r=>({...r,ts:new Date(Number(r.ts)).toISOString(),resp_len:Number(r.resp_len)}))};
+  const rows=await db.query(`SELECT s.id,s.captured_at AS ts,e.host,s.method,s.url,s.status,s.content_type,s.resp_len,e.task_id,s.intent_id,e.truncated,s.capture_source,s.request_state,s.response_state,s.req_len ${from}${filter} ORDER BY ${sort} ${order},s.id LIMIT ${size} OFFSET ${page*size}`,args);
+  return {enabled:true,capture_mode:'task_proxy_and_http_request',capture_enabled:await db.platform().getBool('traffic_capture',false),page,size,total:Number(count.rows[0]?.n),exchanges:rows.rows.map(r=>({...r,ts:new Date(Number(r.ts)).toISOString(),resp_len:Number(r.resp_len),capture:packetMetadata(r)}))};
  });
  app.get('/api/traffic/exchange',async req=>{
-  const id=String((req.query as {id:string}).id);const row=(await db.query('SELECT s.* FROM traffic_exchanges e JOIN traffic_evidence_snapshots s ON s.id=e.id WHERE e.id=$1',[id])).rows[0];
-  if(!row)throw Object.assign(new Error('traffic not found'),{statusCode:404});
-  await authorizeEvidence(db,row as never,(req.query as {task?:string}).task===undefined?undefined:Number((req.query as {task:string}).task));
-  const request=await evidenceBody(db,id,'request'),response=await evidenceBody(db,id,'response');
-  return {req:row.req_head+'\r\n\r\n'+request.content,resp:row.resp_head+'\r\n\r\n'+response.content,request,response};
+  const q=req.query as {id:string;task?:string};
+  const row=await visibleExchange(q.id,q.task);
+  const request=await evidenceBody(db,q.id,'request'),response=await evidenceBody(db,q.id,'response');
+  const request_head=packetHead(String(row.req_head)),response_head=packetHead(String(row.resp_head));
+  return {request_head,response_head,req:request_head+(request.binary?'':request.content),resp:response_head+(response.binary?'':response.content),
+   request,response,capture:packetMetadata(row)};
  });
  app.get('/api/traffic/exchange/:id/body',async(req,reply)=>{
-  const id=(req.params as {id:string}).id,q=req.query as Record<string,string>;
-  if(!['request','response'].includes(q.side??''))throw Object.assign(new Error('无效正文方向'),{statusCode:400});
-  const row=(await db.query('SELECT s.* FROM traffic_exchanges e JOIN traffic_evidence_snapshots s ON s.id=e.id WHERE e.id=$1',[id])).rows[0];
-  if(!row)throw Object.assign(new Error('流量不存在'),{statusCode:404});
-  await authorizeEvidence(db,row as never,q.task===undefined?undefined:Number(q.task));
+  const id=(req.params as {id:string}).id,q=req.query as Record<string,string>,side=q.side;
+  if(side!=='request'&&side!=='response')throw Object.assign(new Error('无效报文方向'),{statusCode:400});
+  if(q.format!==undefined&&!['body','packet'].includes(q.format))throw Object.assign(new Error('无效报文格式'),{statusCode:400});
+  const row=await visibleExchange(id,q.task);
   const offset=Number(q.offset??0);if(!Number.isSafeInteger(offset)||offset<0)throw Object.assign(new Error('无效读取位置'),{statusCode:400});
-  if(q.download==='1')return reply.type('application/octet-stream').header('X-Content-Type-Options','nosniff').header('content-disposition',`attachment; filename="${q.side}.bin"`).send(await readBlob(db,String(row[q.side==='request'?'req_hash':'resp_hash'])));
-  return evidenceBody(db,id,q.side!,offset);
+  const packet=q.format==='packet';
+  if(q.download==='1'){
+   const bytes=packet?await downloadEvidencePacket(db,row,side):await readBlob(db,String(row[side==='request'?'req_hash':'resp_hash']));
+   const capture=packetMetadata(row);
+   return reply.type('application/octet-stream').header('X-Content-Type-Options','nosniff')
+    .header('Cache-Control','private, no-store').header('X-Fate-Packet-State',capture[side])
+    .header('content-disposition','attachment; filename="'+side+(packet?'.http':'.bin')+'"')
+    .send(bytes);
+  }
+  return evidenceBody(db,id,side,offset,8192,packet);
  });
+ async function visibleExchange(id:string,task?:string){
+  return evidenceSnapshot(db,id,task===undefined?undefined:Number(task));
+ }
  // Navigation counts use the same authorization projection as the request list.
  app.get('/api/traffic/hosts',async req=>{
   const q=req.query as {task?:string};

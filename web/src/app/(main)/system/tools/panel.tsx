@@ -30,26 +30,19 @@ const NON_PLATFORM_LEGACY_KEYS = new Set([
 const isPlatformTool = (tool: Tool) =>
   tool.system && (tool.source ? (tool.source === "platform" || tool.source === "pi") : !NON_PLATFORM_LEGACY_KEYS.has(tool.key));
 
-// Traffic tools are host tools gated by the global 流量捕获 switch: bindable, but
-// only usable when capture is on. Keep in sync with traffic.SeedToolMetas.
-const TRAFFIC_TOOL_KEYS = new Set(["traffic_search", "traffic_get"]);
-
 // ToolEditor is the full edit form for one tool, rendered inside the drawer.
 function ToolEditor({
   tool,
   roles,
-  captureOn,
   onSaved,
   onClose,
 }: {
   tool: Tool;
   roles: RoleToolPreview[];
-  captureOn: boolean;
   onSaved: () => void;
   onClose: () => void;
 }) {
   // traffic tools can't be bound/enabled until the global 流量捕获 switch is on.
-  const trafficGated = TRAFFIC_TOOL_KEYS.has(tool.key) && !captureOn;
   const initialDescription = tool.description_source === "builtin" ? "" : tool.description;
   const [description, setDescription] = React.useState(initialDescription);
   const previews = roles.filter((r) => r.schemas?.[tool.key]);
@@ -93,11 +86,6 @@ function ToolEditor({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4">
-        {trafficGated && (
-          <div className="border-amber-500/40 bg-amber-500/10 text-muted-foreground rounded-md border px-3 py-2 text-xs">
-            该工具依赖<b>流量捕获</b>。请先在「系统配置」开启流量捕获，后才能使用。授权统一在「工具授权」管理。
-          </div>
-        )}
         {/* binding + switch */}
         <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
           <div className="flex items-center gap-2">
@@ -208,7 +196,6 @@ function ToolGridCard({ tool, onClick }: { tool: Tool; onClick: () => void }) {
 export default function ToolsPage() {
   const [tools, setTools] = React.useState<Tool[]>([]);
   const [roles, setRoles] = React.useState<RoleToolPreview[]>([]);
-  const [captureOn, setCaptureOn] = React.useState(false);
   const [selectedKey, setSelectedKey] = React.useState<string | null>(null);
   const [customEdit, setCustomEdit] = React.useState<Tool | "new" | null>(null);
 
@@ -220,12 +207,6 @@ export default function ToolsPage() {
   }, []);
   React.useEffect(() => {
     reload();
-    api
-      .settings()
-      .then((s) => setCaptureOn(!!s.traffic_capture))
-      .catch(() => {
-        /* optional page data */
-      });
   }, [reload]);
 
   const [query, setQuery] = React.useState("");
@@ -348,7 +329,6 @@ export default function ToolsPage() {
                 key={selected.key}
                 tool={selected}
                 roles={roles}
-                captureOn={captureOn}
                 onSaved={reload}
                 onClose={() => setSelectedKey(null)}
               />

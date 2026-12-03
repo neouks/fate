@@ -1665,6 +1665,10 @@ ALTER TABLE llm_request_attempts ADD COLUMN IF NOT EXISTS conversation_id BIGINT
 -- snapshots can recover their owner from an unambiguous finding association.
 ALTER TABLE traffic_evidence_snapshots ADD COLUMN IF NOT EXISTS task_id BIGINT;
 ALTER TABLE traffic_evidence_snapshots ADD COLUMN IF NOT EXISTS intent_id BIGINT;
+ALTER TABLE traffic_evidence_snapshots ADD COLUMN IF NOT EXISTS capture_source TEXT NOT NULL DEFAULT 'legacy';
+ALTER TABLE traffic_evidence_snapshots ADD COLUMN IF NOT EXISTS request_state TEXT NOT NULL DEFAULT 'unverified';
+ALTER TABLE traffic_evidence_snapshots ADD COLUMN IF NOT EXISTS response_state TEXT NOT NULL DEFAULT 'unverified';
+CREATE INDEX IF NOT EXISTS idx_traffic_snapshot_task_time ON traffic_evidence_snapshots(task_id,captured_at DESC,id DESC);
 UPDATE traffic_evidence_snapshots s SET task_id=e.task_id,intent_id=e.intent_id
 FROM traffic_exchanges e WHERE e.id=s.id AND s.task_id IS NULL;
 UPDATE traffic_evidence_snapshots s SET task_id=owners.task_id

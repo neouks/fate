@@ -497,6 +497,9 @@ function TaskNetwork({ taskId }: { taskId: string }) {
                 <article className="network-payload" key={which}>
                   <header>
                     <span>{which === "request" ? "请求" : "响应"}</span>
+                    {detail?.capture && detail.capture[which] !== "complete" && (
+                      <span className="text-xs text-muted-foreground">{detail.capture[which] === "truncated" ? "采集不完整" : "完整性未确认"}</span>
+                    )}
                     <span className="network-count">{bodies[which] ? `${bodies[which]!.page.total} B` : "…"}</span>
                     <Button
                       variant="ghost"
@@ -504,7 +507,7 @@ function TaskNetwork({ taskId }: { taskId: string }) {
                       aria-label={`复制${which === "request" ? "请求" : "响应"}已加载内容`}
                       disabled={!detail || !bodies[which]}
                       onClick={() => {
-                        const head = (which === "request" ? detail?.req : detail?.resp)?.split("\r\n\r\n")[0] ?? "";
+                        const head = (which === "request" ? detail?.request_head ?? detail?.req : detail?.response_head ?? detail?.resp)?.split("\r\n\r\n")[0] ?? "";
                         void navigator.clipboard.writeText(head + "\r\n\r\n" + (bodies[which]?.text ?? "")).then(
                           () => toast.success("已复制已加载内容"),
                           () => toast.error("复制失败"),
@@ -516,9 +519,9 @@ function TaskNetwork({ taskId }: { taskId: string }) {
                     <Button
                       variant="ghost"
                       size="icon-xs"
-                      aria-label={`下载${which === "request" ? "请求" : "响应"}原始正文`}
+                      aria-label={`下载${which === "request" ? "请求" : "响应"}报文`}
                       onClick={() =>
-                        void api.downloadTrafficBody(taskId, selected.id, which).catch((e) => toast.error(e.message))
+                        void api.downloadTrafficPacket(taskId, selected.id, which).catch((e) => toast.error(e.message))
                       }
                     >
                       <Download />
@@ -528,7 +531,7 @@ function TaskNetwork({ taskId }: { taskId: string }) {
                     <WorkspaceError error={bodyErrors[which]!} onRetry={() => void read(selected, which)} />
                   )}
                   <pre>
-                    {(which === "request" ? detail?.req : detail?.resp)?.split("\r\n\r\n")[0] ?? "正在读取头部…"}
+                    {(which === "request" ? detail?.request_head ?? detail?.req : detail?.response_head ?? detail?.resp)?.split("\r\n\r\n")[0] ?? "正在读取头部…"}
                     {"\n\n"}
                     {bodies[which]?.text ?? (reading[which] ? "正在读取正文…" : "")}
                   </pre>
@@ -536,7 +539,7 @@ function TaskNetwork({ taskId }: { taskId: string }) {
                     <Button
                       variant="outline"
                       disabled={reading[which]}
-                      onClick={() => void read(selected, which, bodies[which]!.page.next_offset)}
+                      onClick={() => void read(selected, which, bodies[which]!.page.next_offset ?? undefined)}
                     >
                       继续读取（{bodies[which]!.page.next_offset} / {bodies[which]!.page.total} 字节）
                     </Button>
