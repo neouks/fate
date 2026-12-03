@@ -51,7 +51,7 @@ export function registerAuthRoutes(app: FastifyInstance, opts: { jwtKey: string 
     const body = (req.body ?? {}) as { username?: unknown; password?: unknown };
     const username = typeof body["username"] === "string" ? body["username"] : "";
     const password = typeof body["password"] === "string" ? body["password"] : "";
-    if (username !== "SERIES") return reply.code(401).send({ error: "用户名或密码错误" });
+    if (username !== "FATE" && username !== "SERIES") return reply.code(401).send({ error: "用户名或密码错误" });
     let hash: string | null;
     try {
       hash = await platform().getSetting(AUTH_PASSWORD_KEY);

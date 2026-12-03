@@ -1,3 +1,4 @@
+import { auth } from "@/lib/auth";
 import type { GoalOperator } from "./types";
 import type {HumanInputRequest} from './human-input';
 import type { WebSearchSettings, WebSearchTest, WebSearchSettingsPatch } from "./types";
@@ -110,8 +111,7 @@ import type {
 } from "@/lib/types";
 
 function getToken(): string | null {
-  if (typeof window === "undefined") return null;
-  return localStorage.getItem("series_token");
+  return auth.getToken();
 }
 
 export async function http<T>(path: string, init?: RequestInit): Promise<T> {
@@ -121,14 +121,13 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
     headers: {
       ...(init?.body ? { "Content-Type": "application/json" } : {}),
-      ...(token ? { "X-Series-Token": token } : {}),
+      ...(token ? { "X-Fate-Token": token } : {}),
       ...(init?.headers as Record<string, string> | undefined),
     },
   });
   if (r.status === 401) {
     if (typeof window !== "undefined") {
-      localStorage.removeItem("series_token");
-      document.cookie = "series_token=; path=/; max-age=0";
+      auth.clearToken();
       window.location.href = "/login";
     }
     throw Object.assign(new Error("未授权"), { status: r.status });
@@ -191,7 +190,7 @@ export const api = {
   taskFileDownloadURL:(task:string,ref:string)=>`/api/tasks/${task}/files/content?${new URLSearchParams({ref,download:'1'})}`,
   taskFileImage:async(task:string,ref:string,version:string,signal:AbortSignal)=>{
     const token=getToken();
-    const response=await entryAwareFetch(`/api/tasks/${task}/files/content?${new URLSearchParams({ref,version,image:'1'})}`,{signal,headers:token?{'X-Series-Token':token}:{}});
+    const response=await entryAwareFetch(`/api/tasks/${task}/files/content?${new URLSearchParams({ref,version,image:'1'})}`,{signal,headers:token?{'X-Fate-Token':token}:{}});
     if(!response.ok)throw new Error(response.status===409?'文件已变化，请刷新预览。':'图片无法预览，可下载原文件。');
     return response.blob();
   },
@@ -420,7 +419,7 @@ export const api = {
     const token = getToken();
     const r = await entryAwareFetch(`/api/workspace/upload?path=${encodeURIComponent(dir)}`, {
       method: "POST",
-      headers: { ...(token ? { "X-Series-Token": token } : {}) },
+      headers: { ...(token ? { "X-Fate-Token": token } : {}) },
       body: fd,
     });
     if (!r.ok) throw new Error(`上传失败: ${r.status}`);
@@ -433,7 +432,7 @@ export const api = {
     } else {
       const token = getToken();
       const r = await entryAwareFetch(`/api/workspace/download?path=${encodeURIComponent(path)}`, {
-        headers: { ...(token ? { "X-Series-Token": token } : {}) },
+        headers: { ...(token ? { "X-Fate-Token": token } : {}) },
       });
       if (!r.ok) throw new Error(`下载失败: ${r.status}`);
       blob = await r.blob();
@@ -582,7 +581,7 @@ export const api = {
     } else {
       const token = getToken();
       const r = await entryAwareFetch(`/api/exploration/findings/export?${p.toString()}`, {
-        headers: token ? { "X-Series-Token": token } : {},
+        headers: token ? { "X-Fate-Token": token } : {},
       });
       if (!r.ok) {
         const body = await r.json().catch(() => null);
@@ -846,7 +845,7 @@ export const api = {
     const token = getToken();
     const r = await entryAwareFetch(`/api/chat/upload?scope=${scope}&id=${encodeURIComponent(id)}`, {
       method: "POST",
-      headers: { ...(token ? { "X-Series-Token": token } : {}) },
+      headers: { ...(token ? { "X-Fate-Token": token } : {}) },
       body: fd,
     });
     if (!r.ok) throw new Error(`上传失败: ${r.status} ${await r.text()}`);
@@ -1158,7 +1157,7 @@ export const api = {
     const r = await entryAwareFetch(`/api/skills/upload${overwrite ? "?overwrite=true" : ""}`, {
       method: "POST",
       body: fd,
-      headers: token ? { "X-Series-Token": token } : {},
+      headers: token ? { "X-Fate-Token": token } : {},
     });
     const body = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(body?.error || `上传失败(${r.status})`);

@@ -1,6 +1,7 @@
 "use client";
 import * as React from "react";
 import {toast} from "sonner";
+import {auth} from "@/lib/auth";
 import {http} from "@/lib/api";
 import type {Finding,FindingReproductionDetail,FindingStepImage} from "@/lib/types";
 import {Card,CardHeader,CardTitle,CardDescription,CardContent} from "@/components/ui/card";
@@ -70,6 +71,6 @@ function Images({images,base,q,disabled,mutate}:{images:FindingStepImage[];base:
  </div>;
 }
 function EvidenceImage({src,caption}:{src:string;caption:string}){
- const [url,setURL]=React.useState("");React.useEffect(()=>{const controller=new AbortController();let object="";fetch(src,{headers:{"X-Series-Token":localStorage.getItem("series_token")??""},signal:controller.signal}).then(async r=>{if(!r.ok)throw new Error("图片不可用");return r.blob();}).then(blob=>{if(controller.signal.aborted)return;object=URL.createObjectURL(blob);setURL(object);}).catch(()=>{});return()=>{controller.abort();if(object)URL.revokeObjectURL(object);};},[src]);
+ const [url,setURL]=React.useState("");React.useEffect(()=>{const controller=new AbortController();let object="";fetch(src,{headers:{"X-Fate-Token":auth.getToken()??""},signal:controller.signal}).then(async r=>{if(!r.ok)throw new Error("图片不可用");return r.blob();}).then(blob=>{if(controller.signal.aborted)return;object=URL.createObjectURL(blob);setURL(object);}).catch(()=>{});return()=>{controller.abort();if(object)URL.revokeObjectURL(object);};},[src]);
  return url?<img className="max-h-96 max-w-full self-start object-contain" src={url} alt={caption||"漏洞证据截图"}/>:<p>截图加载中或不可用</p>;
 }

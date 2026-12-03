@@ -89,7 +89,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     if (!req.url.startsWith("/api")) return;
     reply.header("Access-Control-Allow-Origin", (req.headers["origin"] as string | undefined) ?? "*");
     reply.header("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
-    reply.header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Series-Token, Last-Event-ID");
+    reply.header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Fate-Token, X-Series-Token, Last-Event-ID");
     if (req.method === "OPTIONS") {
       await reply.code(204).send();
     }

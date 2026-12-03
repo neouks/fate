@@ -42,7 +42,7 @@ export default function LoginPage() {
     setLoading(true);
     setError("");
     try {
-      const { token } = await api.login("SERIES", password);
+      const { token } = await api.login("FATE", password);
       auth.setToken(token);
       window.location.replace("/function/tasks");
     } catch (err) {
@@ -69,7 +69,7 @@ export default function LoginPage() {
           <div className="absolute size-60 rounded-full border border-primary-foreground/15" />
           <div className="absolute size-40 rounded-full border border-primary-foreground/20" />
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/logo.png" alt="SERIES" width={160} height={160} className="relative" />
+          <img src="/logo.png" alt="FATE" width={160} height={160} className="relative" />
         </div>
       </div>
 
@@ -78,12 +78,12 @@ export default function LoginPage() {
         <div className="w-full max-w-md space-y-8 rounded-2xl border bg-card p-8 shadow-sm">
           <div className="space-y-4 text-center">
             <h2 className="text-2xl font-medium tracking-tight">登录</h2>
-            <p className="mx-auto max-w-xl text-muted-foreground">欢迎回来，请输入密码以继续使用 SERIES</p>
+            <p className="mx-auto max-w-xl text-muted-foreground">欢迎回来，请输入密码以继续使用 FATE</p>
           </div>
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
             <div className="space-y-1.5">
               <Label htmlFor="username">用户名</Label>
-              <Input id="username" value="SERIES" readOnly className="bg-muted text-muted-foreground" />
+              <Input id="username" value="FATE" readOnly className="bg-muted text-muted-foreground" />
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="password">密码</Label>

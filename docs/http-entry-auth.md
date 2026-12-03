@@ -5,7 +5,7 @@
 打开「系统配置 → HTTP Basic Auth」，填写验证用户名、验证密码，开启「启用访问验证」并点击「保存访问验证」。默认关闭；保存后立即生效，无需重启。旧环境变量开关已移除。
 
 - 用户名默认为 `entry`，可修改；不能包含冒号或控制字符，最长 128 个 UTF-8 字节。
-- 验证密码与 SERIES 登录密码独立，至少 8 个字符、最多 72 个 UTF-8 字节，不能包含控制字符。
+- 验证密码与 FATE 登录密码独立，至少 8 个字符、最多 72 个 UTF-8 字节，不能包含控制字符。
 - 首次启用必须设置密码。之后密码留空表示保留原密码；关闭时保留账号密码，便于重新开启。
 - 配置保存在现有数据库 settings 表中，密码仅保存 bcrypt 哈希。读取接口只返回开关、用户名和是否已设密码。
 - 保存失败时页面保留输入；数据库故障或损坏的配置返回 `503`，不会自动关闭保护。
@@ -26,7 +26,7 @@ location / {
     proxy_http_version 1.1;
     proxy_set_header Host $host;
     proxy_set_header Authorization $http_authorization;
-    proxy_set_header X-Series-Token $http_x_series_token;
+    proxy_set_header X-Fate-Token $http_x_fate_token;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_buffering off;
     proxy_cache off;
@@ -44,14 +44,14 @@ location / {
 
 设置接口为 `GET /api/settings/http-auth` 和 `PUT /api/settings/http-auth`；PUT 接受 `enabled`、`username`、`password`，要求系统 JWT，启用后还需通过入口保护。空密码保留现值。更新在事务中串行执行，失败不产生部分配置。
 
-外部客户端使用 Basic 验证账号，同时以 `X-Series-Token` 提供业务 JWT：
+外部客户端使用 Basic 验证账号，同时以 `X-Fate-Token` 提供业务 JWT：
 
 ```bash
 # curl 交互询问入口密码；TOKEN 为已有系统 JWT
-curl --user entry -H "X-Series-Token: $TOKEN" https://your-domain.example/api/tasks
+curl --user entry -H "X-Fate-Token: $TOKEN" https://your-domain.example/api/tasks
 ```
 
-JWT 读取顺序为 Bearer、`X-Series-Token`、`series_token` Cookie、SSE 的 `token` 查询参数；显式无效值不回退到其他来源。
+JWT 读取顺序为 Bearer、`X-Fate-Token`、SSE 的 `token` 查询参数、`fate_token` Cookie。升级期间仍识别旧令牌和旧传输名称，同一位置优先读取 FATE 名称。
 
 每次请求读取当前配置；bcrypt 成功结果最多缓存 128 项、5 分钟，仅保存与密码哈希和用户名绑定的进程密钥摘要。相同凭据并发检查合并，bcrypt 并发最多 4 个；直接连接 IP 每分钟最多 10 次认证失败，窗口最多 1,024 项，超限返回 `429` 和 `Retry-After`。不信任客户端转发 IP，代理后流量按代理连接 IP 计数。
 

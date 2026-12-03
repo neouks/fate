@@ -55,7 +55,7 @@ export const ssh = {
     data.append('file', file);
     const token = auth.getToken();
     const response = await entryAwareFetch(`/api/ssh${files(id)}/upload${pathQuery(path)}`, {
-      method: 'POST', body: data, signal, headers: { 'X-SSH-Tab': tabId(), ...(token ? { 'X-Series-Token': token } : {}) },
+      method: 'POST', body: data, signal, headers: { 'X-SSH-Tab': tabId(), ...(token ? { 'X-Fate-Token': token } : {}) },
     });
     if (!response.ok) {
       const detail = await response.json().catch(() => null) as { error?: string } | null;

@@ -1,7 +1,7 @@
 // 认证：JWT HS256 签发/校验 + 管理员口令（bcrypt，与 Go 版 server/auth.go 同一存储键与哈希格式）。
 // - data/jwt.key：与 Go 版共用同一份 HMAC 密钥（>=32 字符文本，签名取 trim 后的字节），
-//   令牌互认：Go 签发的 token 在 TS 校验通过，反之亦然。
-// - claims：{sub:"SERIES", iat, exp}（exp 为 unix 秒），TTL 7 天。
+//   升级后沿用签名密钥，旧令牌在原有效期内可继续使用。
+// - claims：{sub:"FATE", iat, exp}（exp 为 unix 秒），TTL 7 天。
 // - 口令哈希存 settings 键 auth.password_hash（bcrypt，cost 10）。
 
 import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
@@ -47,11 +47,11 @@ function b64url(input: Buffer | string): string {
   return Buffer.from(input).toString("base64url");
 }
 
-/** 签发 7 天 HS256 token（sub=SERIES）。 */
+/** 签发 7 天 HS256 token（sub=FATE）。 */
 export function signJWT(key: string): string {
   const now = Math.floor(Date.now() / 1000);
   const header = b64url(JSON.stringify({ alg: "HS256", typ: "JWT" }));
-  const claims = b64url(JSON.stringify({ sub: "SERIES", iat: now, exp: now + JWT_TTL_SECONDS }));
+  const claims = b64url(JSON.stringify({ sub: "FATE", iat: now, exp: now + JWT_TTL_SECONDS }));
   const signingInput = `${header}.${claims}`;
   const sig = createHmac("sha256", key).update(signingInput).digest("base64url");
   return `${signingInput}.${sig}`;
@@ -71,7 +71,7 @@ export function verifyJWT(token: string, key: string): boolean {
     return false;
   }
   if (h["alg"] !== "HS256") return false;
-  if (c["sub"] !== "SERIES") return false;
+  if (c["sub"] !== "FATE" && c["sub"] !== "SERIES") return false;
   const exp = Number(c["exp"]);
   if (!Number.isFinite(exp) || exp * 1000 <= Date.now()) return false;
   const expected = createHmac("sha256", key).update(`${header}.${claims}`).digest();
@@ -105,7 +105,7 @@ export function verifyPassword(pw: string, hash: string): boolean {
   }
 }
 
-// ─── 请求侧 token 提取（Bearer / X-Series-Token / cookie / SSE query）────────
+// ─── 请求侧 token 提取（Bearer / X-Fate-Token / cookie / SSE query）────────
 
 function cookieValue(req: FastifyRequest, name: string): string | null {
   const raw = req.headers["cookie"];
@@ -124,14 +124,14 @@ export function extractToken(req: FastifyRequest): string {
     const [scheme, ...rest] = (Array.isArray(auth) ? auth[0]! : auth).split(" ");
     if (scheme?.toLowerCase() === "bearer") return rest.join(" ").trim();
   }
-  const xs = req.headers["x-series-token"];
+  const xs = req.headers["x-fate-token"] ?? req.headers["x-series-token"];
   if (xs) return Array.isArray(xs) ? xs[0] ?? "" : xs;
   // EventSource cannot set an Authorization header. Its explicit token must
   // take precedence over a cookie from another app on the same hostname/port.
   const q = req.query as Record<string, unknown> | null;
   const t = q?.["token"];
   if (typeof t === "string" && t) return t;
-  return cookieValue(req, "series_token") ?? "";
+  return cookieValue(req, "fate_token") ?? cookieValue(req, "series_token") ?? "";
 }
 
 /** JWT 鉴权：通过后放行；失败 401（文案对齐 Go requireAuth）。 */
@@ -149,7 +149,7 @@ export function requireJWT(key: string): (req: FastifyRequest, reply: FastifyRep
   };
 }
 
-/** 供 /api/auth/me 等返回当前用户（单用户系统，token sub 恒为 SERIES）。 */
+/** 供 /api/auth/me 等返回当前用户（单用户系统，token sub 为 FATE）。 */
 export function currentUser(): Record<string, string> {
-  return { id: "1", name: "SERIES", username: "series", email: "", avatar: "", role: "operator" };
+  return { id: "1", name: "FATE", username: "fate", email: "", avatar: "", role: "operator" };
 }
