@@ -9,7 +9,7 @@ import { lockTaskWorkspace, taskWorkspaceBusy } from '../../db/task-workspace-lo
 const fail = (message: string, statusCode = 400): never => { throw Object.assign(new Error(message), { statusCode }); };
 const status = (error: unknown) => (error as { statusCode?: number }).statusCode;
 const temporary = new Set(['tmp', '.tmp', 'temp']);
-const internal = /^(?:\.git|\.series(?:[.-].*)?|\.env(?:\..*)?|jwt\.key|session(?:[.-].*)?\.jsonl(?:\..*)?)$/i;
+const internal = /^(?:\.git|\.(?:fate|series)(?:[.-].*)?|\.env(?:\..*)?|jwt\.key|session(?:[.-].*)?\.jsonl(?:\..*)?)$/i;
 const intentPattern = /^i([1-9]\d*)$/;
 const uuidPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const textLimit = 1024 * 1024;

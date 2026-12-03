@@ -16,7 +16,7 @@ export async function migrateSeriesRolePrompts(db:Database){
       if(row.key==='mainagent'&&after.includes(MAIN_LINE)&&!after.includes(MAIN_DIRECTION_GUIDANCE))after=after.replace(MAIN_LINE,MAIN_LINE+'\n'+MAIN_DIRECTION_GUIDANCE);
       if(after!==before){
         const saved=(await tx.query(`INSERT INTO agent_prompts(agent_id,version,template_text,note,updated_by)
-          SELECT $1,COALESCE(max(version),0)+1,$2,'参考 Series 三角色：多路线规划、意图内合理尝试、主 Agent 观察操舵','migration'
+          SELECT $1,COALESCE(max(version),0)+1,$2,'三角色：多路线规划、意图内合理尝试、主 Agent 观察操舵','migration'
           FROM agent_prompts WHERE agent_id=$1 RETURNING id`,[row.id,after])).rows[0]!;
         await tx.query('UPDATE agents SET current_prompt_id=$2 WHERE id=$1',[row.id,saved.id]);
       }

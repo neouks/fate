@@ -35,7 +35,7 @@ export function loadBoundSkills(root:string,allowed:string[]=[]){
     try{
       const file=skillFilePath(root,name,'SKILL.md');
       if(!existsSync(file))throw new Error('缺少 SKILL.md');
-      const loaded=loadSkillsFromDir({dir:path.dirname(file),source:'series'});
+      const loaded=loadSkillsFromDir({dir:path.dirname(file),source:'fate'});
       result.diagnostics.push(...loaded.diagnostics);
       const skill=loaded.skills.find(s=>realpathSync(s.filePath)===realpathSync(file));
       if(!skill)continue;

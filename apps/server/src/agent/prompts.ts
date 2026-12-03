@@ -194,7 +194,7 @@ export async function migrateSeriesPlannerPrompt(db:Database){
     if(row && (leaked||promptHash(String(row.template_text))==='2e2c2f64187849e2362a0727f34ab85e445d985e694fd71200368f88d6e99812')){
       await tx.platform().setSetting('series_planner_prompt_v2_previous',JSON.stringify({prompt_id:row.prompt_id,version:row.version,reason:leaked?'test_fixture':'previous_default'}));
       const next=(await tx.query(`INSERT INTO agent_prompts(agent_id,version,template_text,note,updated_by)
-        SELECT $1,COALESCE(max(version),0)+1,$2,'恢复 SERIES 双图规划提示词；保留旧版本','migration'
+        SELECT $1,COALESCE(max(version),0)+1,$2,'恢复双图规划提示词；保留旧版本','migration'
         FROM agent_prompts WHERE agent_id=$1 RETURNING id`,[row.id,PLANNER_PROMPT])).rows[0]!;
       await tx.query('UPDATE agents SET current_prompt_id=$2 WHERE id=$1',[row.id,next.id]);
     }

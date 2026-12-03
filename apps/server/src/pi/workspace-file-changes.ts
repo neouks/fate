@@ -9,7 +9,7 @@ import { FILE_CHANGE_BYTES, recordTurnFileChange, type FileChangeScope, type Fil
 const missing: FileVersion = { hash: null, text: '', status: 'text' };
 const uncertain: FileVersion = { hash: null, text: null, status: 'uncertain' };
 const isMissing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
-const isPrivatePart = (part: string) => /^(?:\.git|\.series(?:[.-].*)?|\.env(?:\..*)?|jwt\.key|session(?:[.-].*)?\.jsonl(?:\..*)?)$/i.test(part);
+const isPrivatePart = (part: string) => /^(?:\.git|\.(?:fate|series)(?:[.-].*)?|\.env(?:\..*)?|jwt\.key|session(?:[.-].*)?\.jsonl(?:\..*)?)$/i.test(part);
 const nativeWrite = (file: string, content: string) => writeFile(file, content, 'utf8');
 
 /** Use the same resolved path and per-file queue as pi's physical write. */

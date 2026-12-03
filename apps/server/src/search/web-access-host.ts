@@ -51,7 +51,7 @@ export class WebAccessHost {
     await this.stop();
     if (this.closed) throw new Error('网页工具会话已关闭');
     await mkdir(this.cacheRoot, { recursive: true, mode: 0o700 });
-    this.directory = await mkdtemp(join(tmpdir(), 'series-web-access-'));
+    this.directory = await mkdtemp(join(tmpdir(), 'fate-web-access-'));
     if (this.closed) { await this.stop(); throw new Error('网页工具会话已关闭'); }
     this.secrets = [...Object.values(config.keys), config.proxy];
     if (config.proxy) { const url = new URL(config.proxy); this.secrets.push(url.password, decodeURIComponent(url.password)); }

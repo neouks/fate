@@ -11,7 +11,7 @@ export async function migrateWorkerStrategy(db:Database){
   const row=(await tx.query(`SELECT a.id,p.template_text FROM agents a LEFT JOIN agent_prompts p ON p.id=a.current_prompt_id WHERE a.key='worker' FOR UPDATE OF a`)).rows[0];
   if(row?.template_text===previous.worker){
    const saved=(await tx.query(`INSERT INTO agent_prompts(agent_id,version,template_text,note,updated_by)
-    SELECT $1,COALESCE(max(version),0)+1,$2,'参考 Series 强化意图内替代方法与线索反馈；保留历史版本','migration'
+    SELECT $1,COALESCE(max(version),0)+1,$2,'强化意图内替代方法与线索反馈；保留历史版本','migration'
     FROM agent_prompts WHERE agent_id=$1 RETURNING id`,[row.id,WORKER_PROMPT])).rows[0]!;
    await tx.query('UPDATE agents SET current_prompt_id=$2 WHERE id=$1',[row.id,saved.id]);updated.push('worker');
   }

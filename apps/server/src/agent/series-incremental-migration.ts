@@ -21,7 +21,7 @@ export async function migrateSeriesIncremental(db:Database) {
       const before=String(row.template_text??''),after=normalize(before);
       if(after!==before){
         const saved=(await tx.query(`INSERT INTO agent_prompts(agent_id,version,template_text,note,updated_by)
-          SELECT $1,COALESCE(max(version),0)+1,$2,'参考 Series：及时写回结论、按增量规划；保留自定义内容与历史版本','migration'
+          SELECT $1,COALESCE(max(version),0)+1,$2,'及时写回结论、按增量规划；保留自定义内容与历史版本','migration'
           FROM agent_prompts WHERE agent_id=$1 RETURNING id`,[row.id,after])).rows[0]!;
         await tx.query('UPDATE agents SET current_prompt_id=$2 WHERE id=$1',[row.id,saved.id]);
       }

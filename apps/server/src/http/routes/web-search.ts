@@ -35,7 +35,7 @@ export function registerWebSearchRoutes(app: FastifyInstance) {
       config = await readWebAccessConfig(app.db);
       config = await resolvedConfig(app.db, updateWebAccessConfig(config, body));
       const source = searchSelection(config, body.source);
-      directory = await mkdtemp(join(tmpdir(), 'series-web-test-')); host = webAccessRuntime.create(directory);
+      directory = await mkdtemp(join(tmpdir(), 'fate-web-test-')); host = webAccessRuntime.create(directory);
       const result = await host.call(config, 'web_search', { query: body.query.trim(), provider: source, numResults: 3, workflow: 'none', includeContent: false }, [], AbortSignal.timeout(60_000));
       const payload = (result as typeof result & { structuredContent?: { queries?: Array<{ provider?: string; error?: string; results?: Array<{title: string; url: string; snippet: string}> }> } }).structuredContent;
       const queries = payload?.queries ?? [];

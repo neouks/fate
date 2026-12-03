@@ -22,7 +22,7 @@ interface ServerConfig {
 }
 
 async function connectMcpOnce(cfg: ServerConfig): Promise<DiscoveredMcpTool[]> {
-  const client=new McpClient({name:'series-management',version:'1',requestTimeoutMs:CONNECT_TIMEOUT_MS});
+  const client=new McpClient({name:'fate-management',version:'1',requestTimeoutMs:CONNECT_TIMEOUT_MS});
   try {
     await client.connect(createServerTransport(cfg as unknown as Record<string,unknown>,process.cwd()));
     return (client.serverCapabilities?.tools ? await client.listTools() : []).map(t=>({name:t.name,description:t.description ?? '',inputSchema:t.inputSchema}));

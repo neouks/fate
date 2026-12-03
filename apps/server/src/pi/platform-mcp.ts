@@ -51,7 +51,7 @@ export function platformMcpExtension(opts:AgentRunnerOptions,fail:(error:Error)=
         };
         return transport;
       },
-      loadConfig:()=>({servers:(opts.mcpEntries??[]).map(e=>({name:e.name,config:e.config as never,source:'series-db',scope:'extension' as const})),errors:[]}),
+      loadConfig:()=>({servers:(opts.mcpEntries??[]).map(e=>({name:e.name,config:e.config as never,source:'fate-db',scope:'extension' as const})),errors:[]}),
     });
     await native(new Proxy(pi,{
       get(target,key){
