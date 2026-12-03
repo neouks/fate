@@ -1,4 +1,4 @@
-export const REPORTER_SAVE_GUIDANCE = `用 update_finding_report 提交 report_sections、evidence_version 和 report_revision。description、discovery.vulnerability、discovery.asset 用精简、直接的自然语言描述；缺乏依据的思路省略，两项均无依据时提交 discovery: {}。优先复用 get_finding 中已有的证据及流量绑定；足以支持结论时不重复检索。仅修改报告文字时省略 reproduction，由平台保留已有步骤并读取已存流量组装报文，不要重复提交请求和响应。需要新增或调整步骤时保留原步骤 ID；引用已核对的真实 traffic_id，request/response 可传空字符串，由平台填入原始报文。只在依据不足时用已有流量检索与 context_get 按需核对，URL 命中不等于已证实漏洞。复现过程连续叙述；最终报告的 HTTP 请求和响应保留完整起始行、全部 Header、空行及完整 Body，不以 curl 或 JSON 片段代替报文。证据缺失、截断或非文本时如实说明并保留来源，不补造、不探测。版本冲突先重读，成功回执才算保存。`;
+export const REPORTER_SAVE_GUIDANCE = `用 update_finding_report 提交 report_sections、evidence_version 和 report_revision。description、discovery.vulnerability、discovery.asset 用精简、直接的自然语言描述；缺乏依据的思路省略，两项均无依据时提交 discovery: {}。优先复用 get_finding 中已有的证据及流量绑定；足以支持结论时不重复检索。仅修改报告文字时省略 reproduction，由平台保留已有步骤并读取已存流量组装报文，不要重复提交请求和响应。需要新增或调整步骤时保留原步骤 ID；引用已核对的真实 traffic_id，request/response 可传空字符串，由平台填入原始报文。只在依据不足时用已有流量检索与 context_get 按需核对，URL 命中不等于已证实漏洞。复现过程连续叙述；最终报告的 HTTP 请求和响应保留完整起始行、全部 Header、空行及完整 Body，不以 curl 或 JSON 片段代替报文。证据缺失、截断或非文本时如实说明并保留来源，不补造、不探测。请求与输出来自不同活动时，分别用 request_source_ref、response_source_ref 引用，保留同一操作步骤。JSON 日志按解析后的原文摘录，HTML 实体不得自行解码。保存校验失败时按错误指明的步骤和字段修正，保留实际报告正文，禁止提交测试描述、占位内容或缩减为无关步骤试写；保存返回 complete=true 才表示完整报告。complete=false 表示已保存待补证稿，按 issues 告知缺失步骤，避免把终端日志、节选或历史未确认流量当作完整报文。版本冲突先重读。`;
 
 export const DISCOVERY_LABELS = { vulnerability: '漏洞发现思路', asset: '资产发现思路' } as const;
 type DiscoveryKey = keyof typeof DISCOVERY_LABELS;
@@ -17,12 +17,31 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 const strings = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every(item => typeof item === 'string');
 
+// Reject stand-alone scaffold text, not genuine descriptions of a test system.
+const placeholder = /^(?:(?:测试用?|示例|占位|test|sample|placeholder)(?:描述|说明|报告|内容|description|report|text)?|(?:影响|建议|修复建议)[一二三四五六七八九十\d]+|待填写|待补充|todo|tbd|xxx)[。.!！…\s]*$/iu;
+
+export function reportSectionIssues(value:unknown):string[] {
+  if(!isObject(value))return ['report_sections'];
+  const fields:Array<[string,unknown]>=[['description',value.description]];
+  for(const key of ['impact','remediation'] as const){
+    if(!strings(value[key]))return [key];
+    value[key].forEach((item,index)=>fields.push([`${key}[${index}]`,item]));
+  }
+  if(isObject(value.discovery))for(const [key,item] of Object.entries(value.discovery)){
+    if(typeof item==='string'&&!item.trim())continue;
+    fields.push([`discovery.${key}`,item]);
+  }
+  return fields.filter(([,item])=>typeof item!=='string'||!item.trim()||placeholder.test(item.trim())).map(([field])=>field);
+}
+
 export function reportSections(value: unknown, requireDiscovery = false): ReportSections {
   if (!isObject(value) || typeof value.description !== 'string' || !strings(value.impact) || !strings(value.remediation) ||
       Object.keys(value).some(key => !['description', 'impact', 'remediation', 'discovery'].includes(key))) {
     throw invalid('报告字段格式错误，需要 description、impact、remediation，可附 discovery');
   }
   const { description, impact, remediation, discovery } = value;
+  const issues=reportSectionIssues(value);
+  if(issues.length)throw invalid(`报告包含空白或测试占位内容（${issues.join('、')}），请提交实际描述；未保存任何变更`);
   if (discovery === undefined) {
     if (requireDiscovery) throw invalid('需要 report_sections.discovery；两项均无依据时传空对象 {}');
     return { description, impact, remediation };

@@ -1,4 +1,5 @@
-import {assembleReport} from '../../evidence/reproduction.js';
+import {assembleReport,projectReportReproduction,reportEvidenceIssues,trafficPacketURL,type Reproduction} from '../../evidence/reproduction.js';
+import {downloadEvidencePacket,evidenceSnapshot} from '../../evidence/store.js';
 import {readBlob} from '../../evidence/blobs.js';
 import {reportZip} from '../../evidence/report-zip.js';
 import {READABLE_FINDINGS} from "./finding-projection.js";
@@ -401,6 +402,9 @@ export function makeFindingsExportHandler(app: FastifyInstance) {
       return lines.join("\r\n");
     }
 
+    if (format === "json" || format === "md" || format === "md-zip") {
+      for(const f of rows.rows)f.reproduction=await projectReportReproduction(db(),f.reproduction as Reproduction|null,Number(f.task_id));
+    }
     if (format === "json") {
       reply.header("Content-Type", "application/json; charset=utf-8");
       reply.header("Content-Disposition", `attachment; filename="findings-export-${stamp}.json"`);
@@ -415,7 +419,7 @@ export function makeFindingsExportHandler(app: FastifyInstance) {
           task_id: r["task_id"] === null ? null : String(r["task_id"]),
           summary: String(r["summary"]),
           evidence: String(r["evidence"]),
-          reproduction:r.reproduction??null,report_sections:r.report_sections??null,images:(imagesByFinding.get(String(r.id))??[]).map(({blob_hash,...meta})=>meta),
+          reproduction:r.reproduction??null,report_sections:r.report_sections??null,report_issues:reportEvidenceIssues(r.reproduction as Reproduction|null),images:(imagesByFinding.get(String(r.id))??[]).map(({blob_hash,...meta})=>meta),
           created_at: iso(r["created_at"]),
         })),
         null,
@@ -424,20 +428,39 @@ export function makeFindingsExportHandler(app: FastifyInstance) {
     }
 
     const lines=['# 发现导出',''],files:Array<{name:string;bytes:Buffer}>=[];
-    let imageBytes=0;
+    let attachmentBytes=0;
+    function addAttachment(name:string,bytes:Buffer){
+      attachmentBytes+=bytes.length;
+      if(attachmentBytes>120*1024*1024)throw Object.assign(new Error('证据附件过大，请缩小导出范围'),{statusCode:413});
+      files.push({name,bytes});
+    }
     for(const f of rows.rows){
       const images=imagesByFinding.get(String(f.id))??[];
       const available:typeof images=[];
       for(const image of images){
         if(format==='md-zip'){
-          try{const bytes=await readBlob(db(),String(image.blob_hash));imageBytes+=bytes.length;if(imageBytes>120*1024*1024)throw Object.assign(new Error('截图总量过大，请缩小导出范围'),{statusCode:413});files.push({name:`assets/${image.id}.${String(image.mime).split('/')[1]}`,bytes});available.push(image);}
+          try{addAttachment('assets/'+image.id+'.'+String(image.mime).split('/')[1],await readBlob(db(),String(image.blob_hash)));available.push(image);}
           catch(e){if((e as {statusCode?:number}).statusCode===413)throw e;lines.push(`> 截图 ${image.id} 不可用。`);}
         }else available.push(image);
       }
-      lines.push(assembleReport(f,available as never,format==='md-zip'?id=>`assets/${id}.${String(images.find(i=>i.id===id)?.mime).split('/')[1]}`:undefined),'');
+      const packetFiles=new Map<string,string>();
+      if(format==='md-zip'){
+        const repro=f.reproduction as Reproduction|null;
+        for(const step of repro?.steps??[]){
+          if(!step.traffic_id||step.packet_state!=='complete'||packetFiles.has(step.traffic_id+':request'))continue;
+          const snapshot=await evidenceSnapshot(db(),step.traffic_id,Number(f.task_id));
+          for(const side of ['request','response'] as const){
+            const name='packets/'+encodeURIComponent(String(f.id))+'/'+encodeURIComponent(step.traffic_id)+'-'+side+'.http';
+            addAttachment(name,await downloadEvidencePacket(db(),snapshot,side));
+            packetFiles.set(step.traffic_id+':'+side,name);
+          }
+        }
+      }
+      const imageURL=format==='md-zip'?(id:string)=>'assets/'+id+'.'+String(images.find(i=>i.id===id)?.mime).split('/')[1]:undefined;
+      lines.push(assembleReport(f,available as never,imageURL,(id,side)=>packetFiles.get(id+':'+side)??trafficPacketURL(id,side,f.task_id)),'');
     }
     if(format==='md-zip')return reply.type('application/zip').header('Content-Disposition',`attachment; filename="findings-export-${stamp}.zip"`).send(reportZip([{name:'report.md',bytes:Buffer.from(lines.join('\n'))},...files]));
-    lines.push('> Markdown 单文件未打包截图；离线交付请选择 Markdown ZIP。');
+    lines.push('> 离线获取证据附件时，请导出 Markdown ZIP。');
     reply.header("Content-Type", "text/markdown; charset=utf-8");
     reply.header("Content-Disposition", `attachment; filename="findings-export-${stamp}.md"`);
     return lines.join("\n");

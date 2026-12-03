@@ -16,3 +16,10 @@ CREATE TABLE IF NOT EXISTS finding_report_jobs (
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS finding_report_job_run ON finding_report_jobs(finding_id,run_id);
+
+-- A report run succeeds only when its own save transaction records a receipt.
+-- NULL keeps historical jobs distinguishable from runs created after this change.
+ALTER TABLE finding_report_jobs ADD COLUMN IF NOT EXISTS receipt_required BOOLEAN;
+ALTER TABLE finding_report_jobs ALTER COLUMN receipt_required SET DEFAULT true;
+ALTER TABLE finding_report_jobs ADD COLUMN IF NOT EXISTS saved_report_revision BIGINT;
+ALTER TABLE finding_report_jobs ADD COLUMN IF NOT EXISTS saved_evidence_version BIGINT;

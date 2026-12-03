@@ -5,12 +5,14 @@ import {http} from "@/lib/api";
 import type {Finding,FindingReproduction,FindingReproductionDetail,FindingStepImage} from "@/lib/types";
 import {Card,CardHeader,CardTitle,CardDescription,CardContent} from "@/components/ui/card";
 import {Button} from "@/components/ui/button";
-import {Badge} from "@/components/ui/badge";
 import {Alert,AlertDescription} from "@/components/ui/alert";
 import {Input} from "@/components/ui/input";
+import {Badge} from "@/components/ui/badge";
+import {Select,SelectContent,SelectGroup,SelectItem,SelectTrigger,SelectValue} from "@/components/ui/select";
 import {Textarea} from "@/components/ui/textarea";
 import {Field,FieldGroup,FieldLabel} from "@/components/ui/field";
 import {Markdown} from "@/components/markdown";
+import {FindingTraffic,TrafficPacketActions} from "@/components/finding-traffic";
 
 export function FindingReproductionPanel({finding,contextTask,readOnly,onChanged,workspace}:{finding:Finding;contextTask?:string;readOnly:boolean;onChanged:()=>void;workspace?:boolean}){
  const base=`/exploration/findings/${finding.finding_id}`,q=contextTask?`?context_task=${encodeURIComponent(contextTask)}`:"";
@@ -22,7 +24,10 @@ export function FindingReproductionPanel({finding,contextTask,readOnly,onChanged
  const running=data?.job?.status==="running"||data?.job?.status==="queued";
  React.useEffect(()=>{if(!running)return;let active=true;let timer:ReturnType<typeof setTimeout>;const poll=async()=>{try{const v=await http<FindingReproductionDetail>(base+"/reproduction"+q);if(active){setData(v);if(v.job?.status==="running"||v.job?.status==="queued")timer=setTimeout(poll,1500);else onChanged();}}catch(e){if(active)setError((e as Error).message);}};timer=setTimeout(poll,1500);return()=>{active=false;clearTimeout(timer);};},[running,base,q,onChanged]);
  async function act(fn:()=>Promise<unknown>){setBusy(true);try{await fn();await load();setError("");onChanged();}catch(e){toast.error((e as Error).message);}finally{setBusy(false);}}
- const repro=data?.reproduction??finding.reproduction;
+ const repro=data?data.reproduction:finding.reproduction;
+ const traffic=data?.traffic??[];
+ const task=finding.source_task_id??finding.task_id??contextTask;
+ const stepIssues=new Map(data?.report_issues?.map(issue=>[issue.step_id,issue.reason]));
  const jobStatus=data?.job?.status;
  const sections=data?.report_sections??finding.report_sections;
  const descriptionText=sections?.description||finding.summary||"暂无描述。";
@@ -31,20 +36,49 @@ export function FindingReproductionPanel({finding,contextTask,readOnly,onChanged
   return value?.trim()?<section className="task-finding-section" key={key}><h2>{label}</h2><p>{value}</p></section>:null;
  });
  const openEditor=()=>{setDraft(structuredClone(repro??{entry_point:"",prerequisites:[],steps:[],provenance:""}));setDescription(sections?.description??finding.summary);setImpact(sections?.impact.join("\n")??"");setRemediation(sections?.remediation.join("\n")??"");setEditing(true);};
- const actions=!readOnly&&<div className="flex flex-wrap gap-2"><Button variant="outline" disabled={busy||running} onClick={()=>void act(()=>http(base+"/analyze"+q,{method:"POST"}))}>{finding.report?.trim() || sections ? "重新生成报告" : "生成完整报告"}</Button><Button variant="outline" disabled={busy||running||!data} onClick={openEditor}>编辑过程与说明</Button></div>;
+ const actions=!readOnly&&<div className="flex flex-wrap gap-2"><Button variant="outline" disabled={busy||running} onClick={()=>void act(()=>http(base+"/analyze"+q,{method:"POST"}))}>{finding.report?.trim() || sections ? "重新生成报告" : "生成报告"}</Button><Button variant="outline" disabled={busy||running||!data} onClick={openEditor}>编辑过程与说明</Button></div>;
  const sectionList=(values: string[]) => <ul className="list-inside list-disc">{values.map((value,i)=><li key={i}>{value}</li>)}</ul>;
  const contents=<>
 
  {error&&<Alert><AlertDescription>{error}<Button variant="ghost" onClick={()=>void act(load)}>重试</Button></AlertDescription></Alert>}
- {data?.job&&<Alert><AlertDescription>{({queued:"排队等待 Reporter",running:"Reporter 正在读取证据、整理报告并保存",completed:"本次整理已结束",failed:"报告整理失败，原报告仍保留",stopped:"报告整理已停止"} as Record<string,string>)[jobStatus??""]??"正在准备报告"}{data.job.error&&`：${data.job.error}`}</AlertDescription></Alert>}
+ {data?.job&&<Alert><AlertDescription>{({queued:"排队等待 Reporter",running:"Reporter 正在读取证据、整理报告并保存",completed:"完整报告已保存",incomplete:"已保存待补证稿",stale:"报告依据已更新",failed:"报告整理失败，请查看原因后重新生成",stopped:"报告整理已停止"} as Record<string,string>)[jobStatus??""]??"正在准备报告"}{data.job.error&&`：${data.job.error}`}</AlertDescription></Alert>}
+ {stepIssues.has(null)&&<Alert><AlertDescription>{stepIssues.get(null)}</AlertDescription></Alert>}
+ {data&&task&&<FindingTraffic key={base+q} base={base} contextTask={contextTask} task={task} bindings={traffic}
+  used={new Set(repro?.steps.flatMap(step=>step.traffic_id?[step.traffic_id]:[])??[])}
+  version={data.evidence_version} readOnly={readOnly} busy={busy||running||editing} mutate={act}/>}
  {editing&&draft&&<FieldGroup><Field><FieldLabel>漏洞说明</FieldLabel><Textarea value={description} onChange={e=>setDescription(e.target.value)}/></Field><Field><FieldLabel>入口</FieldLabel><Input value={draft.entry_point} onChange={e=>setDraft({...draft,entry_point:e.target.value})}/></Field><Field><FieldLabel>前置条件（每行一项）</FieldLabel><Textarea value={draft.prerequisites.join("\n")} onChange={e=>setDraft({...draft,prerequisites:e.target.value.split("\n")})}/></Field>
- {draft.steps.map((step,i)=><FieldGroup key={step.id}><Badge variant="secondary">步骤 {i+1}</Badge>{([['action','做了什么'],['expected','实际结果说明'],['proves','证明什么']] as const).map(([key,label])=><Field key={key}><FieldLabel>{label}</FieldLabel><Textarea value={step[key]??""} onChange={e=>setDraft({...draft,steps:draft.steps.map(s=>s.id===step.id?{...s,[key]:e.target.value}:s)})}/></Field>)}<div className="flex gap-2"><Button variant="outline" disabled={i===0} onClick={()=>{const steps=[...draft.steps];[steps[i-1],steps[i]]=[steps[i]!,steps[i-1]!];setDraft({...draft,steps});}}>上移步骤</Button><Button variant="outline" onClick={()=>setDraft({...draft,steps:draft.steps.filter(s=>s.id!==step.id)})}>删除步骤</Button></div></FieldGroup>)}
+ {draft.steps.map((step,i)=><FieldGroup key={step.id}><Badge variant="secondary">步骤 {i+1}</Badge>{([['action','做了什么'],['expected','实际结果说明'],['proves','证明什么']] as const).map(([key,label])=><Field key={key}><FieldLabel>{label}</FieldLabel><Textarea value={step[key]??""} onChange={e=>setDraft({...draft,steps:draft.steps.map(s=>s.id===step.id?{...s,[key]:e.target.value}:s)})}/></Field>)}{(traffic.length>0||step.traffic_id)&&<Field>
+ <FieldLabel>步骤报文</FieldLabel>
+ <Select value={step.traffic_id??"none"} onValueChange={id=>{
+  setDraft({...draft,steps:draft.steps.map(item=>item.id!==step.id?item:{
+   id:item.id,action:item.action,expected:item.expected,proves:item.proves,request:"",response:"",
+   ...(id==="none"?{}:{traffic_id:id}),
+  })});
+ }}>
+  <SelectTrigger className="max-w-full" aria-label={"步骤 "+(i+1)+"的报文"}><SelectValue/></SelectTrigger>
+  <SelectContent position="popper"><SelectGroup>
+   <SelectItem value="none">未关联流量</SelectItem>
+   {step.traffic_id&&!traffic.some(binding=>binding.snapshot_id===step.traffic_id)&&<SelectItem value={step.traffic_id}>关联流量当前不可用</SelectItem>}
+   {traffic.map(binding=><SelectItem key={binding.snapshot_id} value={binding.snapshot_id}>
+    {binding.snapshot.method} {binding.snapshot.url} · {binding.snapshot.status}
+   </SelectItem>)}
+  </SelectGroup></SelectContent>
+ </Select>
+ </Field>}<div className="flex gap-2"><Button variant="outline" disabled={i===0} onClick={()=>{const steps=[...draft.steps];[steps[i-1],steps[i]]=[steps[i]!,steps[i-1]!];setDraft({...draft,steps});}}>上移步骤</Button><Button variant="outline" onClick={()=>setDraft({...draft,steps:draft.steps.filter(s=>s.id!==step.id)})}>删除步骤</Button></div></FieldGroup>)}
+ <Button variant="outline" size="sm" className="self-start" onClick={()=>setDraft({...draft,steps:[...draft.steps,{
+  id:"manual-"+Array.from(crypto.getRandomValues(new Uint32Array(2)),value=>value.toString(16)).join("-"),
+  action:"",request:"",response:"",expected:"",proves:"",
+ }]})}>添加步骤</Button>
  <Field><FieldLabel>具体影响（每行一项）</FieldLabel><Textarea value={impact} onChange={e=>setImpact(e.target.value)}/></Field><Field><FieldLabel>修复建议（每行一项）</FieldLabel><Textarea value={remediation} onChange={e=>setRemediation(e.target.value)}/></Field><div className="flex gap-2"><Button disabled={busy} onClick={()=>void act(async()=>{await http(base+"/reproduction"+q,{method:"PATCH",body:JSON.stringify({report_revision:data!.report_revision,evidence_version:data!.evidence_version,reproduction:draft,report_sections:{description,impact:impact.split("\n").filter(Boolean),remediation:remediation.split("\n").filter(Boolean)}})});setEditing(false);})}>保存</Button><Button variant="ghost" onClick={()=>setEditing(false)}>取消</Button></div></FieldGroup>}
  {!workspace&&<><Markdown text={descriptionText}/>{discovery}</>}
  {!sections&&finding.report?.trim()&&<Markdown text={finding.report}/>}
  {repro?<><p>入口：{repro.entry_point||"未记录"}</p>{repro.prerequisites.length>0&&<ul className="list-inside list-disc">{repro.prerequisites.map((p,i)=><li key={i}>{p}</li>)}</ul>}
  {repro.steps.map((step,i)=><React.Fragment key={step.id}><p>{i+1}. {step.action||"验证"}</p>{step.expected&&<p>{step.expected}</p>}{step.proves&&<p>{step.proves}</p>}
- <Packet label="请求 / 命令" value={step.request} partial={step.truncated}/><Packet label="响应 / 输出" value={step.response} partial={step.truncated}/>
+ {stepIssues.has(step.id)&&<Alert><AlertDescription>{stepIssues.get(step.id)}</AlertDescription></Alert>}
+ {step.packet_note&&step.packet_note!==stepIssues.get(step.id)&&<p className="text-sm text-muted-foreground">{step.packet_note}</p>}
+ <Packet label="请求 / 命令" value={step.request} partial={step.truncated||stepIssues.has(step.id)||step.packet_download}/>
+ <Packet label="响应 / 输出" value={step.response} partial={step.truncated||stepIssues.has(step.id)||step.packet_download}/>
+ {step.traffic_id&&task&&<TrafficPacketActions task={task} id={step.traffic_id}/>}
  <Images images={data?.images.filter(im=>im.step_id===step.id)??[]} base={base} q={q} disabled={busy||readOnly} mutate={fn=>act(fn)}/>
  </React.Fragment>)}{!sections?.discovery&&repro.provenance&&<p>发现来源：{repro.provenance}</p>}</>:<Alert><AlertDescription>尚未整理复现过程。{readOnly ? "" : "可按需调用 Reporter 整理已保存的证据。"}</AlertDescription></Alert>}
  <Images images={data?.images.filter(im=>!im.step_id||!repro?.steps.some(s=>s.id===im.step_id))??[]} base={base} q={q} disabled={busy||readOnly} mutate={fn=>act(fn)}/>

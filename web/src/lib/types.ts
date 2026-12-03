@@ -1607,11 +1607,13 @@ export interface TaskFileCleanupPreview { snapshot:string|null; count:number; by
 export interface TaskFileCleanupResult { deleted:number; deleted_bytes:number; changed:number; missing:number; protected:number; remaining:number; busy:number }
 export interface EvidenceContentPage { content:string; offset:number; next_offset:number|null; total:number; truncated:boolean; binary:boolean; encoding:'base64'|'utf8'; capture?:TrafficCapture }
 
-export interface FindingStep {id:string;action:string;request:string;response:string;expected:string;proves:string;traffic_id?:string;source?:"evidence";source_ref?:string;verified?:boolean;truncated?:boolean;packet_note?:string}
+export interface FindingStep {id:string;action:string;request:string;response:string;expected:string;proves:string;traffic_id?:string;source?:"evidence";source_ref?:string;request_source_ref?:string;response_source_ref?:string;verified?:boolean;truncated?:boolean;packet_note?:string;packet_state?:TrafficPacketState|"missing";packet_download?:boolean}
 export interface FindingReproduction {entry_point:string;prerequisites:string[];steps:FindingStep[];provenance:string}
 export interface FindingReportSections {description:string;impact:string[];remediation:string[];discovery?:{vulnerability?:string;asset?:string}}
 export interface FindingStepImage {id:string;step_id?:string|null;caption:string;mime:string;position:number}
-export interface FindingReproductionDetail {reproduction:FindingReproduction|null;report_sections:FindingReportSections|null;report_revision:number;evidence_version:number;markdown:string;images:FindingStepImage[];job?:{id:number;conversation_id:number;status?:string;error?:string}}
+export interface FindingTrafficItem {id:string;url:string;method:string;status:number;captured_at:number;capture:TrafficCapture}
+export interface FindingTrafficBinding {snapshot_id:string;role:string;note:string;snapshot:FindingTrafficItem}
+export interface FindingReproductionDetail {reproduction:FindingReproduction|null;report_sections:FindingReportSections|null;report_revision:number;evidence_version:number;markdown:string;images:FindingStepImage[];report_issues?:Array<{step_id:string|null;reason:string}>;traffic?:FindingTrafficBinding[];job?:{id:number;conversation_id:number;status?:string;error?:string}}
 
 export type WebSearchSource = "deepseek" | "exa" | "brave" | "tavily" | "bocha" | "jina" | "searxng" | "duckduckgo";
 export type WebSearchSelection = WebSearchSource | "auto";

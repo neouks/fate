@@ -1,7 +1,7 @@
 import {hintTool} from './hints.js';
 import {ToolResultError} from './errors.js';
 import {reporterTrafficTools} from './reporter-traffic.js';
-import {prepareReproduction,attachStepTraffic,assembleReport,reproductionSchema,expandTrafficPackets} from '../evidence/reproduction.js';
+import {normalizeReproduction,prepareReproduction,attachStepTraffic,assembleReport,reproductionSchema,expandTrafficPackets,reportEvidenceIssues,type Reproduction} from '../evidence/reproduction.js';
 import {reportSections,reportSectionsSchema} from '../evidence/report-sections.js';
 import {requireTaskGoal} from "../agent/task-goal.js";
 import type {ToolDefinition} from '@earendil-works/pi-coding-agent';
@@ -10,7 +10,7 @@ import type {ToolRunContext} from './context.js';
 import type {Engine} from '../engine/engine.js';
 import {findingEvidence} from '../evidence/store.js';
 import {reporterFindingInput,REPORTER_PAGE_CHARACTERS} from '../evidence/reporter-input.js';
-export function conversationDomainTools(ctx:ToolRunContext,engine:Pick<Engine,'admitTask'|'pause'|'notify'>|undefined,options:{profileID?:number;pendingReports?:Set<number>;onSaved?:()=>void}={}){
+export function conversationDomainTools(ctx:ToolRunContext,engine:Pick<Engine,'admitTask'|'pause'|'notify'>|undefined,options:{profileID?:number;reportRunID?:number;pendingReports?:Set<number>;onSaved?:()=>void}={}){
  const tools:ToolDefinition[]=[],role=ctx.role,taskID=ctx.taskID,id=ctx.conversationID??0,profileID=options.profileID??0;
  tools.push(...reporterTrafficTools(ctx));
  const reads=new Map<number,{evidence:number;revision:number;ranges:Array<[number,number]>;total:number;complete:boolean}>();
@@ -73,12 +73,33 @@ export function conversationDomainTools(ctx:ToolRunContext,engine:Pick<Engine,'a
      const f=(await c.db.query('SELECT * FROM findings WHERE id=$1 AND ($2::bigint=0 OR task_id=$2) AND finding_readable(id) FOR UPDATE',[a.finding_id,taskID])).rows[0];
      if(!f||Number(f.evidence_version)!==a.evidence_version||Number(f.report_revision)!==seen.revision||
         (a.report_revision!==undefined&&a.report_revision!==seen.revision)||seen.evidence!==a.evidence_version)throw new Error('证据或报告版本已变化，请重新读取');
-     const repro=a.reproduction===undefined?await expandTrafficPackets(c.db,structuredClone(f.reproduction) as import('../evidence/reproduction.js').Reproduction|null,Number(f.task_id)):await prepareReproduction(c.db,a.reproduction,{taskID:Number(f.task_id),evidence:String(f.evidence),findingNodeID:Number(f.node_id)},true);
-     if(a.reproduction!==undefined)await attachStepTraffic(c.db,a.finding_id,Number(f.task_id),repro);
+     const proposed=a.reproduction===undefined?undefined:normalizeReproduction(a.reproduction);
+     if(reporter&&proposed!==undefined){
+      const previous=f.reproduction as Reproduction|null;
+      const ids=new Set(proposed?.steps.map(step=>step.id));
+      const missing=previous?.steps.filter(step=>!ids.has(step.id)).map(step=>step.id)??[];
+      if(missing.length)throw new ToolResultError('生成报告不能删除已有复现步骤；请保留步骤 ID，更新对应说明。仅修改正文时省略 reproduction。',{
+       code:'REPORT_STEPS_REMOVED',missing_step_ids:missing,
+      });
+     }
+     const repro=proposed===undefined?await expandTrafficPackets(c.db,structuredClone(f.reproduction) as Reproduction|null,Number(f.task_id)):await prepareReproduction(c.db,proposed,{taskID:Number(f.task_id),evidence:String(f.evidence),findingNodeID:Number(f.node_id)},true);
+     if(a.reproduction!==undefined){
+      if(reporter&&!await c.db.platform().getBool('agent_traffic_binding',false)){
+       const existing=new Set((await findingEvidence(c.db,a.finding_id)).bindings.map(binding=>binding.snapshot.id));
+       if(repro?.steps.some(step=>step.traffic_id&&!existing.has(step.traffic_id)))
+        throw new ToolResultError('Reporter 绑定已关闭，请使用已绑定流量或由用户在漏洞详情绑定。',{code:'REPORT_TRAFFIC_BINDING_DISABLED'});
+      }
+      await attachStepTraffic(c.db,a.finding_id,Number(f.task_id),repro);
+     }
+     const proofIDs=(await findingEvidence(c.db,a.finding_id)).bindings.filter(binding=>binding.role==='proof').map(binding=>binding.snapshot.id);
+     const issues=reportEvidenceIssues(repro,proofIDs);
      const version=Number((await c.db.query('SELECT evidence_version FROM findings WHERE id=$1',[a.finding_id])).rows[0]!.evidence_version);
-     const report=sections?assembleReport({...f,report_sections:sections,reproduction:repro,report_evidence_version:version,evidence_version:version}):a.report!;
+     const report=sections?assembleReport({...f,report_sections:sections,reproduction:repro,report_evidence_version:version,evidence_version:version,report_evidence_issues:issues}):a.report!;
+     const revision=Number(f.report_revision)+1;
      await c.db.query('UPDATE findings SET report=$2,report_sections=$3,reproduction=$4,report_evidence_version=$5,report_revision=report_revision+1 WHERE id=$1',[a.finding_id,report,sections,repro,version]);
-     return {saved:true};
+     if(options.reportRunID)await c.db.query(`UPDATE finding_report_jobs SET saved_report_revision=$4,saved_evidence_version=$5
+      WHERE finding_id=$1 AND conversation_id=$2 AND run_id=$3`,[a.finding_id,id,options.reportRunID,revision,version]);
+     return {saved:true,complete:issues.length===0,issues,finding_id:a.finding_id,report_revision:revision,evidence_version:version};
      });pendingReports.delete(a.finding_id);onSaved();return saved;
     }},ctx) as never);
    }

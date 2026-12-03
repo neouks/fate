@@ -164,6 +164,10 @@ export class ConversationService {
    const ctx=runContext(this.db,taskID,task?.exploration_id??0,role as AgentRole,{conversationID:id,hooks:{assertOwnership:lease.assert,platform:this.engine,dispatchIntent:(_exp,intent)=>this.engine.dispatchIntent(taskID,intent),killWork:(_exp,intent,reason,source)=>this.engine.killWork(taskID,intent,reason,source),steerWork:async(_exp,intent,correction,source)=>{await this.engine.steerWork(taskID,intent,correction,source);},notifyIntent:()=>this.engine.notify(taskID),notifyGoalMet:()=>this.engine.notify(taskID),goalsChanged:async()=>{this.engine.notify(taskID);},constraintsChanged:()=>this.engine.notify(taskID)},userMessage:String(claimed.run.message??'')});
    ctx.agentSessionState=activeSession.snapshot;
    const pendingReports=new Set<number>();
+   if(role==='reporter'){
+    const jobs=await this.db.query('SELECT finding_id FROM finding_report_jobs WHERE conversation_id=$1 AND run_id=$2',[id,runID]);
+    for(const job of jobs.rows)pendingReports.add(Number(job.finding_id));
+   }
    // Trigger metadata is authoritative; model prose cannot silently skip a queued report.
    if(role==='reporter'&&Array.isArray(claimed.run.event_keys)){
     const expected=await this.db.query(`SELECT f.id FROM agent_trigger_events e JOIN findings f ON f.id=(e.payload->>'finding_id')::bigint
@@ -172,7 +176,7 @@ export class ConversationService {
     for(const row of expected.rows){pendingReports.add(Number(row.id));await this.db.query('INSERT INTO finding_report_jobs(finding_id,conversation_id,run_id,evidence_version,report_revision) SELECT id,$2,$3,evidence_version,report_revision FROM findings WHERE id=$1 ON CONFLICT DO NOTHING',[row.id,id,claimed.run.id]);}
    }
    let reportSaved=false;
-   const tools=availableDomainTools(ctx,{profileID:Number(claimed.llm_profile_id)||0,pendingReports,onSaved:()=>{reportSaved=true;}});
+   const tools=availableDomainTools(ctx,{profileID:Number(claimed.llm_profile_id)||0,reportRunID:runID,pendingReports,onSaved:()=>{reportSaved=true;}});
    const execution=await executionTools(ctx,cwd,{egressAddr:this.egress,egressScope:`conversation:${id}:${lease.token}`,signal:controller.signal});
    tools.push(...execution.tools);
    const bound=await applyToolBindings(this.db,role,tools),disabled=await disabledBuiltinTools(this.db,role),resources=await roleResources(this.db,role,skillDir());

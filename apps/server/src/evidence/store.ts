@@ -77,20 +77,61 @@ export function trafficSummary(row:Record<string,unknown>){
 }
 
 export async function findingEvidence(db:Database,findingID:number){
- const f=(await db.query('SELECT evidence_version,report_evidence_version FROM findings WHERE id=$1',[findingID])).rows[0];
- if(!f)throw Object.assign(new Error('finding not found'),{statusCode:404});
+ const f=(await db.query('SELECT task_id,evidence_version,report_evidence_version FROM findings WHERE id=$1',[findingID])).rows[0];
+ if(!f)throw Object.assign(new Error('漏洞不存在'),{statusCode:404});
  const rows=await db.query('SELECT b.*,row_to_json(s) AS snapshot FROM finding_traffic_bindings b JOIN traffic_evidence_snapshots s ON s.id=b.snapshot_id WHERE b.finding_id=$1 ORDER BY position,id',[findingID]);
- return {finding_id:String(findingID),version:Number(f.evidence_version),report_version:Number(f.report_evidence_version),bindings:await (async()=>{const visible=[];for(const row of rows.rows){try{await authorizeEvidence(db,row.snapshot as EvidenceOwner);visible.push(row);}catch{/* revoked evidence is absent from every report projection */}}return visible;})()};
-}
-export async function bindEvidence(db:Database,findingID:number,refs:Array<{traffic_id:string;role?:string;note?:string}>,taskID:number,options:{bumpVersion?:boolean}={}){
- await db.query('SELECT id FROM findings WHERE id=$1 FOR UPDATE',[findingID]);
- for(const ref of refs){
-  if(!['baseline','proof','verification','supporting'].includes(ref.role??'supporting'))throw Object.assign(new Error('无效证据角色'),{statusCode:400});
-  const permitted=await db.query(`SELECT s.* FROM traffic_exchanges e JOIN traffic_evidence_snapshots s ON s.id=e.id WHERE e.id=$1 AND e.task_id=$2`,[ref.traffic_id,taskID]);
-  if(!permitted.rowCount)throw Object.assign(new Error('流量不存在或不属于漏洞任务'),{statusCode:404});
-  await authorizeEvidence(db,permitted.rows[0] as EvidenceOwner,taskID);
-  await db.query(`INSERT INTO finding_traffic_bindings(finding_id,snapshot_id,role,note,position) VALUES($1,$2,$3,$4,COALESCE((SELECT max(position)+1 FROM finding_traffic_bindings WHERE finding_id=$1),0)) ON CONFLICT(finding_id,snapshot_id) DO NOTHING`,[findingID,ref.traffic_id,ref.role??'supporting',ref.note??'']);
+ const bindings=[];
+ for(const row of rows.rows){
+  const snapshot=row.snapshot as Record<string,unknown>&EvidenceOwner;
+  try{await authorizeEvidence(db,snapshot,Number(f.task_id));}catch{continue;}
+  bindings.push({id:String(row.id),finding_id:String(row.finding_id),snapshot_id:String(row.snapshot_id),
+   role:String(row.role),note:String(row.note),position:Number(row.position),snapshot:trafficSummary(snapshot)});
  }
- if(options.bumpVersion!==false)await db.query('UPDATE findings SET evidence_version=evidence_version+1 WHERE id=$1',[findingID]);
- return findingEvidence(db,findingID);
+ return {finding_id:String(findingID),version:Number(f.evidence_version),report_version:Number(f.report_evidence_version),bindings};
+}
+
+export const TRAFFIC_ROLES=['baseline','proof','verification','supporting'] as const;
+export interface TrafficBindingInput {traffic_id:string;role?:string;note?:string;}
+export async function bindEvidence(db:Database,findingID:number,refs:TrafficBindingInput[],taskID:number,options:{bumpVersion?:boolean;version?:number;update?:boolean}={}){
+ return db.transaction(async tx=>{
+  const finding=(await tx.query('SELECT evidence_version FROM findings WHERE id=$1 AND task_id=$2 FOR UPDATE',[findingID,taskID])).rows[0];
+  if(!finding)throw Object.assign(new Error('漏洞不存在或不属于当前任务'),{statusCode:404});
+  if(options.version!==undefined&&Number(finding.evidence_version)!==options.version)
+   throw Object.assign(new Error('证据版本已变化，请重新读取'),{statusCode:409});
+  let changed=false;
+  for(const ref of refs){
+   const role=ref.role??'supporting';
+   if(!TRAFFIC_ROLES.some(value=>value===role)||typeof (ref.note??'')!=='string'||(ref.note?.length??0)>2000)
+    throw Object.assign(new Error('无效证据用途或说明'),{statusCode:400});
+   await evidenceSnapshot(tx,ref.traffic_id,taskID);
+   const old=(await tx.query('SELECT role,note FROM finding_traffic_bindings WHERE finding_id=$1 AND snapshot_id=$2',[findingID,ref.traffic_id])).rows[0];
+   if(old){
+    const nextRole=ref.role??old.role,nextNote=ref.note??old.note;
+    if(options.update&&(nextRole!==old.role||nextNote!==old.note)){
+     await tx.query('UPDATE finding_traffic_bindings SET role=$3,note=$4 WHERE finding_id=$1 AND snapshot_id=$2',[findingID,ref.traffic_id,nextRole,nextNote]);
+     changed=true;
+    }
+    continue;
+   }
+   const available=await tx.query('SELECT id FROM traffic_exchanges WHERE id=$1 AND task_id=$2 FOR KEY SHARE',[ref.traffic_id,taskID]);
+   if(!available.rowCount)throw Object.assign(new Error('流量已从流量库移除'),{statusCode:404});
+   await tx.query('INSERT INTO finding_traffic_bindings(finding_id,snapshot_id,role,note,position) VALUES($1,$2,$3,$4,COALESCE((SELECT max(position)+1 FROM finding_traffic_bindings WHERE finding_id=$1),0))',[findingID,ref.traffic_id,role,ref.note??'']);
+   changed=true;
+  }
+  if(changed&&options.bumpVersion!==false)await tx.query('UPDATE findings SET evidence_version=evidence_version+1 WHERE id=$1',[findingID]);
+  return {...await findingEvidence(tx,findingID),changed};
+ });
+}
+
+export async function unbindEvidence(db:Database,findingID:number,trafficID:string,taskID:number,evidenceVersion:number){
+ return db.transaction(async tx=>{
+  const finding=(await tx.query('SELECT evidence_version,reproduction FROM findings WHERE id=$1 AND task_id=$2 FOR UPDATE',[findingID,taskID])).rows[0];
+  if(!finding)throw Object.assign(new Error('漏洞不存在或不属于当前任务'),{statusCode:404});
+  if(Number(finding.evidence_version)!==evidenceVersion)throw Object.assign(new Error('证据版本已变化，请重新读取'),{statusCode:409});
+  if((finding.reproduction as {steps?:Array<{traffic_id?:string}>}|null)?.steps?.some(step=>step.traffic_id===trafficID))
+   throw Object.assign(new Error('复现步骤仍引用该流量，请先修订对应步骤'),{statusCode:409});
+  const result=await tx.query('DELETE FROM finding_traffic_bindings WHERE finding_id=$1 AND snapshot_id=$2',[findingID,trafficID]);
+  if(result.rowCount)await tx.query('UPDATE findings SET evidence_version=evidence_version+1 WHERE id=$1',[findingID]);
+  return findingEvidence(tx,findingID);
+ });
 }

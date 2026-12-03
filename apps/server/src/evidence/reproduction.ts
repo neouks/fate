@@ -2,11 +2,14 @@ import {resolveGraphNode} from '../db/graph_view.js';
 import {loadToolOutput} from './tool-outputs.js';
 import {randomUUID} from 'node:crypto';
 import type {Database} from '../db/index.js';
-import {readBlob} from './blobs.js';
+import {readBlob,readBlobRange} from './blobs.js';
 import {authorizeEvidence} from './authorization.js';
-import {bindEvidence} from './store.js';
+import {bindEvidence,evidenceSnapshot} from './store.js';
+import {hasChunkedTransfer,packetHead,packetMetadata} from './packets.js';
 import {DISCOVERY_LABELS,type ReportSections} from './report-sections.js';
-export interface ReproStep {id:string;action:string;request:string;response:string;expected:string;proves:string;traffic_id?:string;source?:'evidence';source_ref?:string;verified?:boolean;truncated?:boolean;packet_note?:string;}
+import {ToolResultError} from '../tools/errors.js';
+export type ReportPacketState='complete'|'missing'|'truncated'|'unverified';
+export interface ReproStep {id:string;action:string;request:string;response:string;expected:string;proves:string;traffic_id?:string;source?:'evidence';source_ref?:string;request_source_ref?:string;response_source_ref?:string;verified?:boolean;truncated?:boolean;packet_note?:string;packet_state?:ReportPacketState;packet_download?:boolean;}
 export interface Reproduction {entry_point:string;prerequisites:string[];steps:ReproStep[];provenance:string;}
 const invalid=(m:string)=>Object.assign(new Error(m),{statusCode:400});
 const text=(v:unknown)=>typeof v==='string'?v:'';
@@ -25,6 +28,10 @@ export function normalizeReproduction(value:unknown):Reproduction|null{
   if(r.traffic_id)step.traffic_id=text(r.traffic_id);
   if(r.source==='evidence')step.source='evidence';
   if(r.source_ref)step.source_ref=text(r.source_ref);
+  for(const field of ['request_source_ref','response_source_ref'] as const){
+   if(r[field]!==undefined && (typeof r[field]!=='string'||!r[field].trim()))throw invalid(`${field} 必须为非空证据引用`);
+   if(typeof r[field]==='string')step[field]=r[field];
+  }
   if(r.truncated===true)step.truncated=true;
   if(Buffer.byteLength(JSON.stringify(step))>256*1024)throw invalid('步骤过大，请引用完整证据并提交关键片段');
   return step;
@@ -32,21 +39,46 @@ export function normalizeReproduction(value:unknown):Reproduction|null{
  if(v.prerequisites!==undefined&&(!Array.isArray(v.prerequisites)||v.prerequisites.some(x=>typeof x!=='string')))throw invalid('prerequisites 必须为字符串数组');
  return {entry_point:text(v.entry_point),prerequisites:(v.prerequisites??[]) as string[],steps,provenance:text(v.provenance)};
 }
-export const reproductionSchema={type:'object',properties:{entry_point:{type:'string'},prerequisites:{type:'array',items:{type:'string'}},provenance:{type:'string'},steps:{type:'array',maxItems:100,items:{type:'object',properties:{id:{type:'string'},action:{type:'string',description:'自然语言说明做了什么'},request:{type:'string',description:'HTTP 请求原文：完整请求行、全部 Header、空行和完整 Body；优先填真实 traffic_id 由平台展开。非 HTTP 操作保留真实命令，不编造报文'},response:{type:'string',description:'HTTP 响应原文：完整状态行、全部 Header、空行和完整 Body；不只写 JSON 或关键片段。证据缺失留空并说明；非 HTTP 操作保留真实输出'},expected:{type:'string'},proves:{type:'string',description:'真实结果证明了什么'},traffic_id:{type:'string',description:'当前任务真实流量 ID；平台展开已保存的 Header 和 Body，无需模型重复抄写'},source:{type:'string',enum:['evidence']},source_ref:{type:'string',description:'node:<id>、activity:<id> 或 tool-output:<uuid>，摘录必须逐字匹配来源'},truncated:{type:'boolean'}},required:['action','request','response','proves']}}},required:['steps']};
+export const reproductionSchema={type:'object',properties:{entry_point:{type:'string'},prerequisites:{type:'array',items:{type:'string'}},provenance:{type:'string'},steps:{type:'array',maxItems:100,items:{type:'object',properties:{id:{type:'string'},action:{type:'string',description:'自然语言说明做了什么'},request:{type:'string',description:'HTTP 请求原文：完整请求行、全部 Header、空行和完整 Body；优先填真实 traffic_id 由平台展开。非 HTTP 操作保留真实命令，不编造报文'},response:{type:'string',description:'HTTP 响应原文：完整状态行、全部 Header、空行和完整 Body；不只写 JSON 或关键片段。证据缺失留空并说明；非 HTTP 操作保留真实输出'},expected:{type:'string'},proves:{type:'string',description:'真实结果证明了什么'},traffic_id:{type:'string',description:'当前任务真实流量 ID；平台展开已保存的 Header 和 Body，无需模型重复抄写'},source:{type:'string',enum:['evidence']},source_ref:{type:'string',description:'node:<id>、activity:<id> 或 tool-output:<uuid>，摘录必须逐字匹配来源'},request_source_ref:{type:'string',description:'请求/命令的独立来源，格式同 source_ref；请求与输出来自不同活动时使用'},response_source_ref:{type:'string',description:'响应/输出的独立来源，格式同 source_ref；不能用 tool_use 活动证明工具输出'},truncated:{type:'boolean'}},required:['action','request','response','proves']}}},required:['steps']};
 function target(request:string,entry:string){
  const url=request.match(/https?:\/\/[^\s'"<>]+/)?.[0]??entry.match(/https?:\/\/[^\s'"<>]+/)?.[0];
  if(!url)return;
  try{const u=new URL(url),m=request.match(/^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\S+)/m);if(m) return {url:new URL(m[2]!,u).href,method:m[1]!};return {url:u.href,method:request.match(/(?:-X|--request)\s+([A-Z]+)/)?.[1]??(/(?:--data|-d |--form|-F )/.test(request)?'POST':'GET')};}catch{return;}
+}
+
+/** JSON logs store escaped strings; compare the decoded string values as well
+ * as the original bytes. Never unescape arbitrary text or normalize evidence. */
+export function evidenceContains(original:string,excerpt:string):boolean {
+ if(original.includes(excerpt))return true;
+ let value:unknown;
+ try{value=JSON.parse(original);}catch{return false;}
+ const pending:unknown[]=[value];
+ while(pending.length){
+  const item=pending.pop();
+  if(typeof item==='string'&&item.includes(excerpt))return true;
+  if(Array.isArray(item))pending.push(...item);
+  else if(item&&typeof item==='object')pending.push(...Object.values(item));
+ }
+ return false;
 }
 /** Raw excerpts are never reconstructed by the report model. Auto-match only exact, unique evidence. */
 export async function prepareReproduction(db:Database,value:unknown,owner:{taskID:number;intentID?:number;evidence:string;since?:Date;findingNodeID?:number},strict=false){
  const repro=normalizeReproduction(value);if(!repro)return null;
  const intentID=owner.intentID??(owner.findingNodeID?Number((await db.query("SELECT payload->>'from_intent' AS intent FROM exploration_nodes WHERE id=$1",[owner.findingNodeID])).rows[0]?.intent)||undefined:undefined);
  const start=owner.since??(intentID?new Date(String((await db.query('SELECT created_at FROM exploration_nodes WHERE id=$1',[intentID])).rows[0]?.created_at)):undefined);
+ const mismatches:Array<{step_id:string;field:string;source_ref:string}>=[];
  for(const st of repro.steps){
-  if(!st.traffic_id&&(st.source==='evidence'||st.source_ref)){
-   const original=await stepSource(db,owner,st);
-   if((st.request&&!original.includes(st.request))||(st.response&&!original.includes(st.response)))throw invalid('步骤摘录不是原始证据内容');st.verified=true;if(!st.traffic_id)continue;
+  if(!st.traffic_id&&(st.source==='evidence'||st.source_ref||st.request_source_ref||st.response_source_ref)){
+   let verified=false;
+   for(const field of ['request','response'] as const){
+    if(!st[field])continue;
+    const source_ref=st[`${field}_source_ref`]??st.source_ref;
+    const original=await stepSource(db,owner,{...st,source_ref});
+    if(!evidenceContains(original,st[field]))mismatches.push({step_id:st.id,field,source_ref:source_ref??'finding.evidence'});
+    else verified=true;
+   }
+   st.verified=verified&&!mismatches.some(item=>item.step_id===st.id);
+   continue;
   }
   let candidates:Record<string,unknown>[]=[];
   if(st.traffic_id)candidates=(await db.query('SELECT * FROM traffic_evidence_snapshots WHERE id=$1 AND task_id=$2',[st.traffic_id,owner.taskID])).rows;
@@ -67,41 +99,84 @@ export async function prepareReproduction(db:Database,value:unknown,owner:{taskI
   if(matches.length===1){st.traffic_id=String(matches[0]!.id);st.verified=true;}
   else if(strict&&(st.request||st.response))throw invalid('新增步骤必须引用原始 evidence 或唯一真实流量；不能补造报文');
  }
+ if(mismatches.length)throw Object.assign(new ToolResultError('步骤摘录与引用来源不匹配；报告未保存。请逐项核对引用，保留完整报告正文，勿用测试占位内容试写。',{
+  code:'REPRODUCTION_SOURCE_MISMATCH',mismatches,
+  guidance:'请求和输出来自不同活动时分别设置 request_source_ref、response_source_ref；JSON 日志使用解析后的原始文本。HTML 实体、换行和正文必须保持原样。仅修改说明时省略 reproduction。',
+ }),{statusCode:400});
  return expandTrafficPackets(db,repro,owner.taskID);
 }
 
 const INLINE_PACKET_BYTES=256*1024;
-const packet=(head:unknown,body:Buffer)=>String(head??'').replace(/(?:\r?\n)+$/,'')+'\r\n\r\n'+body.toString('utf8');
+const packet=(head:unknown,body:Buffer)=>packetHead(String(head??''))+body.toString('utf8');
 /** Expand only verified persisted traffic; the model never reconstructs headers. */
 export async function expandTrafficPackets(db:Database,repro:Reproduction|null,taskID:number){
  if(!repro)return repro;
  for(const step of repro.steps){
   delete step.packet_note;
+  delete step.packet_state;
+  delete step.packet_download;
   if(!step.traffic_id)continue;
-  const snap=(await db.query(`SELECT s.*,e.truncated AS capture_truncated FROM traffic_evidence_snapshots s
-   LEFT JOIN traffic_exchanges e ON e.id=s.id WHERE s.id=$1 AND s.task_id=$2`,[step.traffic_id,taskID])).rows[0];
-  if(!snap)throw invalid('流量引用不存在或不属于当前任务');
-  await authorizeEvidence(db,snap as never,taskID);
-  if(Number(snap.req_len)+Number(snap.resp_len)+Buffer.byteLength(String(snap.req_head)+String(snap.resp_head))>INLINE_PACKET_BYTES){
-   step.request=packet(snap.req_head,Buffer.alloc(0));step.response=packet(snap.resp_head,Buffer.alloc(0));
-   step.truncated=true;step.packet_note='报文超过内联展示上限，仅展示 Header，Body 未内联。';continue;
+  const snap=await evidenceSnapshot(db,step.traffic_id,taskID);
+  const capture=packetMetadata(snap);
+  const reqHead=String(snap.req_head),respHead=String(snap.resp_head);
+  step.packet_state=capture.complete?'complete':
+   capture.request==='truncated'||capture.response==='truncated'?'truncated':'unverified';
+  step.truncated=step.packet_state==='truncated';
+  step.verified=true;
+  delete step.source;
+  delete step.source_ref;
+  delete step.request_source_ref;
+  delete step.response_source_ref;
+  if(!capture.complete)step.packet_note=step.truncated?'原始采集未保存完整报文。':'历史或部分采集无法确认报文完整性。';
+  else if(hasChunkedTransfer(reqHead)||hasChunkedTransfer(respHead))
+   step.packet_note='正文按全部有效载荷显示，下载时报文的传输分块会重新编码。';
+  const total=capture.request_bytes+capture.response_bytes+Buffer.byteLength(reqHead+respHead);
+  let request:string|undefined,response:string|undefined;
+  if(total<=INLINE_PACKET_BYTES){
+   const req=await readBlob(db,String(snap.req_hash)),resp=await readBlob(db,String(snap.resp_hash));
+   if(req.length!==capture.request_bytes||resp.length!==capture.response_bytes)throw invalid('流量正文与快照不一致');
+   const decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
+   try{
+    if(req.includes(0)||resp.includes(0))throw new Error('binary');
+    request=packetHead(reqHead)+decoder.decode(req);
+    response=packetHead(respHead)+decoder.decode(resp);
+   }catch{/* Binary evidence is available as a byte-preserving download. */}
+  }else{
+   for(const [hash,length] of [[snap.req_hash,capture.request_bytes],[snap.resp_hash,capture.response_bytes]] as const){
+    const page=await readBlobRange(db,String(hash),0,1);
+    if(page.total!==length||length>0&&page.bytes.length!==1)throw invalid('流量正文与快照不一致');
+   }
   }
-  const req=await readBlob(db,String(snap.req_hash)),resp=await readBlob(db,String(snap.resp_hash));
-  try{for(const bytes of [req,resp]){new TextDecoder('utf-8',{fatal:true}).decode(bytes);if(bytes.includes(0))throw new Error('binary');}}
-  catch{step.request=packet(snap.req_head,Buffer.alloc(0));step.response=packet(snap.resp_head,Buffer.alloc(0));step.truncated=true;step.packet_note='Body 含二进制内容，仅展示 Header，不以文本改写原始数据。';continue;}
-  const request=packet(snap.req_head,req),response=packet(snap.resp_head,resp);
-  if((step.request&&!request.includes(step.request))||(step.response&&!response.includes(step.response)))throw invalid('步骤摘录不是关联流量的原始内容');
-  if(Buffer.byteLength(JSON.stringify({...step,request,response}))>INLINE_PACKET_BYTES){
-   step.request=packet(snap.req_head,Buffer.alloc(0));step.response=packet(snap.resp_head,Buffer.alloc(0));
-   step.truncated=true;step.packet_note='报文超过内联展示上限，仅展示 Header，Body 未内联。';continue;
+  if(request!==undefined&&response!==undefined&&
+     Buffer.byteLength(JSON.stringify({...step,request,response}))<=INLINE_PACKET_BYTES){
+   step.request=request;
+   step.response=response;
+  }else{
+   step.request=reqHead?packetHead(reqHead):'';
+   step.response=respHead?packetHead(respHead):'';
+   step.packet_download=true;
+   step.packet_note=[step.packet_note,'正文作为原始字节附件提供。'].filter(Boolean).join(' ');
   }
-  // Expanded packets are now backed by the traffic snapshot, not a shorter source excerpt.
-  step.request=request;step.response=response;step.verified=true;delete step.source;delete step.source_ref;
-  step.truncated=snap.capture_truncated===true;
-  if(step.truncated)step.packet_note='原始流量采集已截断，以下为全部已保存内容，缺失部分无法补造。';
-  else if(snap.capture_truncated==null)step.packet_note='以下为全部已保存报文；历史采集完整性未记录。';
  }
  return repro;
+}
+
+export async function projectReportReproduction(db:Database,repro:Reproduction|null,taskID:number){
+ if(!repro)return repro;
+ const projection=structuredClone(repro);
+ for(const step of projection.steps){
+  if(!step.traffic_id)continue;
+  try{await expandTrafficPackets(db,{...projection,steps:[step]},taskID);}
+  catch{
+   step.request='';
+   step.response='';
+   step.packet_state='unverified';
+   step.packet_note='关联报文当前无法读取。';
+   step.verified=false;
+   delete step.packet_download;
+  }
+ }
+ return projection;
 }
 
 export async function stepSource(db:Database,owner:{taskID:number;intentID?:number;evidence:string},step:ReproStep):Promise<string>{
@@ -126,11 +201,43 @@ export async function attachStepTraffic(db:Database,findingID:number,taskID:numb
  const ids=[...new Set(repro?.steps.flatMap(s=>s.traffic_id?[s.traffic_id]:[])??[])];
  if(ids.length)await bindEvidence(db,findingID,ids.map(traffic_id=>({traffic_id,role:'proof'})),taskID,options);
 }
-const fence=(v:string)=>{const marks='`'.repeat(Math.max(3,...(v.match(/`+/g)??[]).map(s=>s.length+1)));return `${marks}\n${v}\n${marks}`;};
+/** Source verification and the presence of both protocol messages are separate. */
+export function reportEvidenceIssues(repro:Reproduction|null|undefined,proofIDs:readonly string[]=[]){
+ if(!repro?.steps.length)return [{step_id:null,reason:'缺少有原始证据的操作步骤'}];
+ const issues:Array<{step_id:string|null;reason:string}>=[];
+ const covered=new Set<string>();
+ for(const step of repro.steps){
+  if(step.traffic_id){
+   covered.add(step.traffic_id);
+   if(step.packet_state!=='complete')issues.push({step_id:step.id,reason:step.packet_note||'关联流量的报文完整性未确认'});
+   continue;
+  }
+  const operation=[step.request,step.response,step.action,step.expected,step.proves].join('\n');
+  const http=/https?:\/\/|\b(?:curl|wget|HTTP\/[0-9]|(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+\/\S*)\b|(?:\bHTTP\b|接口请求|请求包|响应包)/iu.test(operation);
+  if(http)issues.push({step_id:step.id,reason:'HTTP 步骤缺少完整的请求和响应快照'});
+  else if(!step.verified||!step.request.trim()||!step.response.trim()||step.truncated)
+   issues.push({step_id:step.id,reason:'缺少已核对的完整操作记录与输出'});
+ }
+ if(proofIDs.some(id=>!covered.has(id)))issues.push({step_id:null,reason:'有已绑定的主要证据尚未关联到复现步骤'});
+ return issues;
+}
+
+export function trafficPacketURL(trafficID:string,side:'request'|'response',taskID:unknown){
+ return '/api/traffic/exchange/'+encodeURIComponent(trafficID)+'/body?side='+side+'&format=packet&download=1&task='+encodeURIComponent(String(taskID));
+}
+
+function fence(value:string,http=false){
+ let length=3;
+ for(const match of value.matchAll(/`+/g))length=Math.max(length,match[0].length+1);
+ const marks='`'.repeat(length);
+ return marks+(http?'http':'')+'\n'+value+'\n'+marks;
+}
 /** One deterministic assembler for the UI's report text and every export. */
-export function assembleReport(f:Record<string,unknown>,images:Array<{id:string;step_id?:string|null;caption:string;mime:string}>=[],imageURL=(id:string)=>`/api/exploration/findings/${f.id}/images/${id}`){
+export function assembleReport(f:Record<string,unknown>,images:Array<{id:string;step_id?:string|null;caption:string;mime:string}>=[],imageURL=(id:string)=>`/api/exploration/findings/${f.id}/images/${id}`,packetURL=(id:string,side:'request'|'response')=>trafficPacketURL(id,side,f.task_id)){
  const r=f.reproduction as Reproduction|null,sections=f.report_sections as ReportSections|null;
+ const evidenceIssues=Array.isArray(f.report_evidence_issues)?f.report_evidence_issues as ReturnType<typeof reportEvidenceIssues>:reportEvidenceIssues(r);
  const out=[`# ${f.name||f.vulnclass||'漏洞报告'}`,'',`## 漏洞说明`,sections?.description||String(f.summary??''),''];
+ if(evidenceIssues.length)out.push('> 证据不完整。以下为当前保存的材料。','');
  if(Number(f.report_evidence_version)!==Number(f.evidence_version))out.push('> 报告依据已变化，请核对当前证据。','');
  for(const key of ['vulnerability','asset'] as const){
   const value=sections?.discovery?.[key];
@@ -140,8 +247,14 @@ export function assembleReport(f:Record<string,unknown>,images:Array<{id:string;
  for(const [i,s]of r.steps.entries()){
   out.push(`${i+1}. ${s.action||'验证'}`,'',...[s.expected,s.proves].filter(Boolean),'');
   if(!s.verified)out.push('> Worker 提交的过程；尚未关联可核对的原始证据。','');
-  if(s.request)out.push(s.truncated?'请求 / 命令（节选）：':'请求 / 命令：',fence(s.request),'');else out.push('缺少原始请求 / 命令。','');
-  if(s.response)out.push(s.truncated?'响应 / 输出（节选）：':'响应 / 输出：',fence(s.response),'');else out.push('缺少原始响应 / 输出。','');
+  const issue=evidenceIssues.find(item=>item.step_id===s.id);
+  if(issue)out.push('> '+issue.reason,'');
+  else if(s.packet_note)out.push('> '+s.packet_note,'');
+  const partial=s.truncated||Boolean(issue)||s.packet_download;
+  if(s.request)out.push(partial?'请求 / 命令（已保存部分）：':'请求 / 命令：',fence(s.request,Boolean(s.traffic_id)),'');else out.push('缺少原始请求 / 命令。','');
+  if(s.response)out.push(partial?'响应 / 输出（已保存部分）：':'响应 / 输出：',fence(s.response,Boolean(s.traffic_id)),'');else out.push('缺少原始响应 / 输出。','');
+  if(s.traffic_id&&s.verified)
+   out.push('[请求报文]('+packetURL(s.traffic_id,'request')+') · [响应报文]('+packetURL(s.traffic_id,'response')+')','');
   for(const img of images.filter(im=>im.step_id===s.id))out.push(`![${img.caption.replace(/[\[\]\n]/g,' ')}](${imageURL(img.id)})`,'');
  }
  if(!sections?.discovery&&r.provenance)out.push('## 发现来源',r.provenance,'');

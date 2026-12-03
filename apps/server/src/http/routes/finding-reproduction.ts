@@ -1,9 +1,29 @@
 import {randomUUID,createHash} from 'node:crypto';
 import type {FastifyInstance} from 'fastify';
 import {cleanupOrphanBlobs,putBlob,readBlob} from '../../evidence/blobs.js';
-import {normalizeReproduction,prepareReproduction,attachStepTraffic,assembleReport,expandTrafficPackets} from '../../evidence/reproduction.js';
-import {reportSections,REPORTER_SAVE_GUIDANCE,type ReportSections} from '../../evidence/report-sections.js';
+import {normalizeReproduction,prepareReproduction,attachStepTraffic,assembleReport,expandTrafficPackets,reportEvidenceIssues,projectReportReproduction,type Reproduction} from '../../evidence/reproduction.js';
+import {reportSections,reportSectionIssues,REPORTER_SAVE_GUIDANCE,type ReportSections} from '../../evidence/report-sections.js';
+import {bindEvidence,findingEvidence,unbindEvidence,type TrafficBindingInput} from '../../evidence/store.js';
+import {searchTraffic} from '../../evidence/search.js';
 const error=(m:string,statusCode=400)=>Object.assign(new Error(m),{statusCode});
+
+export function reportJobState(job:Record<string,unknown>|undefined,finding:Record<string,unknown>,issues=reportEvidenceIssues(finding.reproduction as Reproduction|null)){
+ if(!job||job.status!=='completed')return job;
+ let failure='';
+ if(job.receipt_required===true){
+  if(job.saved_report_revision==null||Number(job.saved_report_revision)<=Number(job.report_revision)||
+     job.saved_evidence_version==null||Number(job.saved_evidence_version)<Number(job.evidence_version))
+   failure='本次生成未收到对应漏洞的报告保存回执';
+ }else if(Number(finding.report_revision)<=Number(job.report_revision)){
+  failure='本次生成未保存新的报告';
+ }
+ const isCurrent=job.saved_report_revision==null||Number(finding.report_revision)===Number(job.saved_report_revision);
+ if(isCurrent&&finding.report_sections&&reportSectionIssues(finding.report_sections).length)
+  failure='已保存内容含空白或测试占位字段，请重新生成实际报告';
+ if(failure)return {...job,status:'failed',error:failure};
+ if(!isCurrent||Number(finding.report_evidence_version)!==Number(finding.evidence_version))return {...job,status:'stale',error:''};
+ return issues.length?{...job,status:'incomplete',error:''}:job;
+}
 export function registerFindingReproductionRoutes(app:FastifyInstance){
  const db=app.db,base='/api/exploration/findings/:id';
  const owner=async(id:string,context?:string,write=false)=>{
@@ -15,8 +35,34 @@ export function registerFindingReproductionRoutes(app:FastifyInstance){
  app.get(base+'/reproduction',async req=>{
   const f=await owner((req.params as {id:string}).id,(req.query as {context_task?:string}).context_task);
   const images=(await db.query('SELECT id,step_id,mime,caption,position FROM finding_step_images WHERE finding_id=$1 ORDER BY position,id',[f.id])).rows;
-  const job=(await db.query(`SELECT j.id,j.conversation_id,j.created_at,CASE WHEN r.status='completed' AND f.report_revision<=j.report_revision THEN 'failed' ELSE r.status END AS status,r.error FROM finding_report_jobs j LEFT JOIN conversation_runs r ON r.id=j.run_id JOIN findings f ON f.id=j.finding_id WHERE j.finding_id=$1 ORDER BY j.id DESC LIMIT 1`,[f.id])).rows[0];
-  return {reproduction:f.reproduction,report_sections:f.report_sections,report_revision:Number(f.report_revision),evidence_version:Number(f.evidence_version),images,job,markdown:assembleReport(f,images as never)};
+  const traffic=await findingEvidence(db,Number(f.id));
+  const reproduction=await projectReportReproduction(db,f.reproduction as Reproduction|null,Number(f.task_id));
+  const report_issues=reportEvidenceIssues(reproduction,traffic.bindings.filter(binding=>binding.role==='proof').map(binding=>binding.snapshot.id));
+  const job=reportJobState((await db.query(`SELECT j.id,j.conversation_id,j.created_at,j.report_revision,j.evidence_version,
+   j.receipt_required,j.saved_report_revision,j.saved_evidence_version,r.status,r.error
+   FROM finding_report_jobs j LEFT JOIN conversation_runs r ON r.id=j.run_id WHERE j.finding_id=$1 ORDER BY j.id DESC LIMIT 1`,[f.id])).rows[0],f,report_issues);
+  return {reproduction,report_sections:f.report_sections,report_revision:Number(f.report_revision),evidence_version:Number(f.evidence_version),images,job,report_issues,traffic:traffic.bindings,
+   markdown:assembleReport({...f,reproduction,report_evidence_issues:report_issues},images as never)};
+ });
+ app.get(base+'/traffic-bindings',async req=>{
+  const {id}=req.params as {id:string},q=req.query as {context_task?:string;query?:string;cursor?:string};
+  const f=await owner(id,q.context_task);
+  return searchTraffic(db,Number(f.task_id),{query:q.query?.slice(0,1000),cursor:q.cursor});
+ });
+ app.post(base+'/traffic-bindings',async req=>{
+  const {id}=req.params as {id:string};
+  const f=await owner(id,(req.query as {context_task?:string}).context_task,true);
+  const b=(req.body??{}) as TrafficBindingInput&{evidence_version:number};
+  if(typeof b.traffic_id!=='string'||!Number.isSafeInteger(b.evidence_version)||b.evidence_version<0)
+   throw error('需要有效流量 ID 和证据版本');
+  return bindEvidence(db,Number(f.id),[b],Number(f.task_id),{version:b.evidence_version,update:true});
+ });
+ app.delete(base+'/traffic-bindings/:traffic',async req=>{
+  const {id,traffic}=req.params as {id:string;traffic:string};
+  const f=await owner(id,(req.query as {context_task?:string}).context_task,true);
+  const b=(req.body??{}) as {evidence_version:number};
+  if(!Number.isSafeInteger(b.evidence_version)||b.evidence_version<0)throw error('需要有效证据版本');
+  return unbindEvidence(db,Number(f.id),traffic,Number(f.task_id),b.evidence_version);
  });
  app.patch(base+'/reproduction',async req=>{
   const p=req.params as {id:string},b=req.body as {report_revision:number;evidence_version:number;reproduction:unknown;report_sections?:unknown};await owner(p.id,(req.query as {context_task?:string}).context_task,true);
@@ -28,7 +74,7 @@ export function registerFindingReproductionRoutes(app:FastifyInstance){
    if(sections && sections.discovery===undefined && savedDiscovery!==undefined)
     sections=reportSections({...sections,discovery:savedDiscovery});
    const repro=normalizeReproduction(b.reproduction),old=normalizeReproduction(f.reproduction);
-   for(const step of repro?.steps??[]){const before=old?.steps.find(s=>s.id===step.id);if(before&&before.request===step.request&&before.response===step.response&&before.traffic_id===step.traffic_id&&before.source===step.source&&before.source_ref===step.source_ref){step.verified=(f.reproduction as {steps:Array<{id:string;verified?:boolean}>})?.steps.find(s=>s.id===step.id)?.verified;continue;}
+   for(const step of repro?.steps??[]){const before=old?.steps.find(s=>s.id===step.id);if(before&&before.request===step.request&&before.response===step.response&&before.traffic_id===step.traffic_id&&before.source===step.source&&before.source_ref===step.source_ref&&before.request_source_ref===step.request_source_ref&&before.response_source_ref===step.response_source_ref){step.verified=(f.reproduction as {steps:Array<{id:string;verified?:boolean}>})?.steps.find(s=>s.id===step.id)?.verified;continue;}
     const checked=await prepareReproduction(tx,{...repro,steps:[step]},{taskID:Number(f.task_id),evidence:String(f.evidence),findingNodeID:Number(f.node_id)},true);Object.assign(step,checked!.steps[0]);}
    await expandTrafficPackets(tx,repro,Number(f.task_id));
    await attachStepTraffic(tx,Number(f.id),Number(f.task_id),repro);

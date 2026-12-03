@@ -79,7 +79,7 @@ export function mergeFindingReproduction(old:Reproduction|null,addition:Reproduc
   if(!addition)return old;
   if(!old)return addition;
   const steps=structuredClone(old.steps);
-  const fingerprint=(s:Reproduction['steps'][number])=>canonical({action:s.action,request:s.request,response:s.response,proves:s.proves,traffic_id:s.traffic_id,source:s.source,source_ref:s.source_ref});
+  const fingerprint=(s:Reproduction['steps'][number])=>canonical({action:s.action,request:s.request,response:s.response,proves:s.proves,traffic_id:s.traffic_id,source:s.source,source_ref:s.source_ref,request_source_ref:s.request_source_ref,response_source_ref:s.response_source_ref});
   for(const step of addition.steps){
     if(steps.some(s=>fingerprint(s)===fingerprint(step)))continue;
     if(steps.some(s=>s.id===step.id))throw new Error('补充步骤 ID 与已有步骤冲突；保留旧步骤，新增步骤使用新 ID');
