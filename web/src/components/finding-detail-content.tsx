@@ -179,7 +179,7 @@ export function FindingDetailContent({
     }
   }
   const detailHref = id
-    ? `/function/findings/detail?id=${encodeURIComponent(id)}${contextTask ? `&context_task=${encodeURIComponent(contextTask)}` : ""}`
+    ? `/function/findings/detail?${new URLSearchParams({ id, tab: "lineage", ...(contextTask ? { context_task: contextTask } : {}) })}`
     : null;
   function startEditing() {
     setDraft({ name: finding.name ?? "", vulnclass: finding.vulnclass, severity: finding.severity });

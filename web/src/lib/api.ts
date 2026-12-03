@@ -607,8 +607,11 @@ export const api = {
     get<Finding>(
       `/exploration/findings/${id}?id_kind=record${contextTaskId ? `&context_task=${encodeURIComponent(contextTaskId)}` : ""}`,
     ),
-  // 漏洞链路:该漏洞节点回溯到任务初始节点的子图(节点 + 关系)。
-  findingLineage: (id: string) => get<{ nodes: TaskNode[]; edges: Edge[] }>(`/exploration/findings/${id}/lineage?id_kind=record`),
+  findingLineage: (id: string, contextTask?: string, signal?: AbortSignal) => {
+    const query = new URLSearchParams({ id_kind: "record" });
+    if (contextTask) query.set("context_task", contextTask);
+    return get<{ nodes: TaskNode[]; edges: Edge[] }>(`/exploration/findings/${encodeURIComponent(id)}/lineage?${query}`, { signal });
+  },
   setFindingStatus: (id: string, status: FindingStatus, contextTask?: string) =>
     patch<Finding>(`/exploration/findings/${id}?id_kind=record${contextTask ? `&context_task=${encodeURIComponent(contextTask)}` : ""}`, { status }),
   setFindingSeverity: (id: string, severity: Severity, contextTask?: string) =>

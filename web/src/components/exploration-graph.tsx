@@ -626,6 +626,7 @@ function ExplorationGraphInner({
   nodes,
   edges,
   emptyHint = "暂无探索数据",
+  collapseDigests = true,
   paged=false,readRevision,onExplore,
 }: {
   taskId?: string;
@@ -633,6 +634,7 @@ function ExplorationGraphInner({
   nodes: TaskNode[];
   edges: Edge[];
   emptyHint?: string;
+  collapseDigests?: boolean;
   paged?:boolean;readRevision?:string;onExplore?:(id:string,mode:'relations'|'members')=>void;
 }) {
   const [rfNodes, setRfNodes, onNodesChange] = useNodesState<ExploreRFNode>([]);
@@ -642,7 +644,10 @@ function ExplorationGraphInner({
   // covered members even though they are not rendered on the canvas.
   const nodesById = React.useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
   // Collapsed view: folded members removed, their edges rewired onto the digest.
-  const { viewNodes, viewEdges } = React.useMemo(() => paged?{viewNodes:nodes,viewEdges:edges}:collapseDigestGraph(nodes, edges), [nodes, edges,paged]);
+  const { viewNodes, viewEdges } = React.useMemo(
+    () => paged || !collapseDigests ? { viewNodes: nodes, viewEdges: edges } : collapseDigestGraph(nodes, edges),
+    [nodes, edges, paged, collapseDigests],
+  );
   React.useEffect(()=>{if(paged)setSelected(null);},[paged,readRevision]);
   const isEmpty = viewNodes.length === 0;
   const nodeFocus = focusNodeId,
@@ -789,6 +794,7 @@ export function ExplorationGraph({
   edges,
   className,
   emptyHint,
+  collapseDigests,
   paged,readRevision,onExplore,
 }: {
   nodes: TaskNode[];
@@ -797,6 +803,7 @@ export function ExplorationGraph({
   focusNodeId?: string | null;
   className?: string;
   emptyHint?: string;
+  collapseDigests?: boolean;
   paged?:boolean;readRevision?:string;onExplore?:(id:string,mode:'relations'|'members')=>void;
 }) {
   return (
@@ -808,6 +815,7 @@ export function ExplorationGraph({
           nodes={nodes}
           edges={edges}
           emptyHint={emptyHint}
+          collapseDigests={collapseDigests}
           paged={paged} readRevision={readRevision} onExplore={onExplore}
         />
       </ReactFlowProvider>

@@ -15,7 +15,7 @@ import type { Finding } from "@/lib/types";
 
 import { FindingLineageView } from "./lineage";
 
-function FindingDetailInner({ id, contextTask }: { id: string; contextTask?: string }) {
+function FindingDetailInner({ id, contextTask, tab }: { id: string; contextTask?: string; tab: string }) {
   const router = useRouter();
   const [finding, setFinding] = React.useState<Finding | null>(null);
   const [error, setError] = React.useState("");
@@ -44,7 +44,16 @@ function FindingDetailInner({ id, contextTask }: { id: string; contextTask?: str
     };
   }, [id, contextTask, revision]);
   return (
-    <Tabs defaultValue="overview" className="flex flex-1 flex-col">
+    <Tabs
+      value={tab}
+      onValueChange={(next) => {
+        const url = new URL(window.location.href);
+        if (next === "lineage") url.searchParams.set("tab", "lineage");
+        else url.searchParams.delete("tab");
+        window.history.replaceState(null, "", url);
+      }}
+      className="flex flex-1 flex-col"
+    >
       <header className="flex flex-wrap items-center gap-3 border-b px-4 py-3">
         <SidebarTrigger />
         <Button variant="outline" size="sm" asChild>
@@ -86,7 +95,7 @@ function FindingDetailInner({ id, contextTask }: { id: string; contextTask?: str
               />
             </TabsContent>
             <TabsContent value="lineage">
-              <FindingLineageView findingId={id} />
+              <FindingLineageView findingId={finding.finding_id ?? id} contextTask={contextTask} sourceTask={finding.task_id} />
             </TabsContent>
           </>
         )}
@@ -98,7 +107,8 @@ function FindingDetailRoute() {
   const params = useSearchParams();
   const id = params.get("id") ?? "";
   const contextTask = params.get("context_task") || undefined;
-  return <FindingDetailInner key={`${id}:${contextTask ?? ""}`} id={id} contextTask={contextTask} />;
+  const tab = params.get("tab") === "lineage" ? "lineage" : "overview";
+  return <FindingDetailInner key={`${id}:${contextTask ?? ""}`} id={id} contextTask={contextTask} tab={tab} />;
 }
 export default function FindingDetailPage() {
   return (

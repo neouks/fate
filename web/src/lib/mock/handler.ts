@@ -2441,6 +2441,26 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       images: [], markdown: finding.report ?? "",
     };
   }
+  if (m === "GET" && seg[0] === "exploration" && seg[1] === "findings" && seg[3] === "lineage") {
+    const context = q.get("context_task");
+    const findings = context ? mockTaskFindings(new URLSearchParams(), context) : mockFindings;
+    const finding = findings.find((item) => item.id === seg[2] || item.finding_id === seg[2]);
+    if (!finding) throw new Error("漏洞不属于当前任务及直接来源任务");
+    // The demo graph has a separate node ID for this finding record.
+    if (finding.id !== "f-1") return { nodes: [], edges: [] };
+    const { nodes, edges } = D.explorationGraph;
+    const lineageEdges = edges.filter(({ rel }) => ["spawns", "derived_from", "yields"].includes(rel));
+    const ancestors = new Set(["fi2"]);
+    for (const id of ancestors) {
+      for (const edge of lineageEdges) {
+        if (edge.dst === id) ancestors.add(edge.src);
+      }
+    }
+    return {
+      nodes: nodes.filter(({ id }) => ancestors.has(id)),
+      edges: lineageEdges.filter(({ src, dst }) => ancestors.has(src) && ancestors.has(dst)),
+    };
+  }
   // 单条 finding:GET 详情 / PATCH 改状态/严重度/名称/类别(demo 直接改内存对象)。
   if (seg[0] === "exploration" && seg[1] === "findings" && seg.length === 3 && seg[2] !== "stats") {
     const f = mockFindings.find((x) => x.id === seg[2]);

@@ -15,7 +15,7 @@ import {readGraphPage,readGraphNodePage,readBroadcastPage,readLegacyNodePage} fr
 // 高级端点（findings 分组/资产树/导出、traffic 绑定、retests）返回可渲染的空态。
 
 import type { FastifyInstance } from "fastify";
-import { RelDerivedFrom, RelYields } from "../../db/exploration.js";
+import { RelDerivedFrom, RelSpawns, RelYields } from "../../db/exploration.js";
 import { makeFindingsAssetTreeHandler, makeFindingsExportHandler, taskFindingsWhere } from "./findings-extra.js";
 
 interface CtxNode {
@@ -476,16 +476,13 @@ export function registerCompatRoutes(app: FastifyInstance): void {
 
   app.get("/api/exploration/findings/:id", async (req) => {
     const p = req.params as Record<string, string>;
-    const row = await findingByAnyIDGuard(p["id"]!,(req.query as Record<string,string>).id_kind==='record');
+    const query = req.query as Record<string, string>;
+    const row = await findingForRead(p["id"]!, query);
     const tid = Number(row["task_id"] ?? 0);
     const out = mapFinding(row, tid > 0 ? await taskRow(tid) : undefined);
-    const context = (req.query as Record<string, string>).context_task;
-    if (context !== undefined) {
-      const scope = await taskFindingsWhere(db(), {}, context);
-      const allowed = await db().query(`SELECT 1 FROM findings f${scope.where} AND f.id=$${scope.params.length + 1}`,
-        [...scope.params, Number(row.id)]);
-      if (!allowed.rowCount) throw Object.assign(new Error("漏洞不属于任务及直接来源任务"), { statusCode: 403 });
-      if (Number(context) !== tid) { out.inherited = true; out.source_task_id = String(tid); }
+    if (query.context_task !== undefined && Number(query.context_task) !== tid) {
+      out.inherited = true;
+      out.source_task_id = String(tid);
     }
     out["report"] = String(row["report"] ?? "");
     out["reproduction"]=row.reproduction??null;out["report_sections"]=row.report_sections??null;out["report_revision"]=Number(row.report_revision??0);
@@ -506,6 +503,17 @@ export function registerCompatRoutes(app: FastifyInstance): void {
   async function findingByAnyIDGuard(idStr: string, record=false): Promise<Record<string, unknown>> {
     const row=await findingByAnyId(idStr,record);
     if(!(await db().query('SELECT 1 WHERE finding_readable($1)',[Number(row.id)])).rowCount)throw Object.assign(new Error('漏洞不存在或未获授权'),{statusCode:404});
+    return row;
+  }
+
+  async function findingForRead(id: string, query: Record<string, string>) {
+    const row = await findingByAnyIDGuard(id, query.id_kind === "record");
+    if (query.context_task !== undefined) {
+      const scope = await taskFindingsWhere(db(), {}, query.context_task);
+      const allowed = await db().query(`SELECT 1 FROM findings f${scope.where} AND f.id=$${scope.params.length + 1}`,
+        [...scope.params, row.id]);
+      if (!allowed.rowCount) throw Object.assign(new Error("漏洞不属于任务及直接来源任务"), { statusCode: 403 });
+    }
     return row;
   }
 
@@ -552,32 +560,41 @@ export function registerCompatRoutes(app: FastifyInstance): void {
   });
 
   app.get("/api/exploration/findings/:id/lineage", async (req) => {
-    const p = req.params as Record<string, string>;
-    const row = await findingByAnyIDGuard(p["id"]!,(req.query as Record<string,string>).id_kind==='record');
-    const nodeID = Number(row["node_id"] ?? 0);
-    if (!nodeID) return { nodes: [], edges: [] };
-    const expID = await expOf(Number(row["task_id"] ?? 0));
-    // 沿 derived_from/yields 向上走两层血缘。
-    const nodesRes = await db().query(
-      `WITH RECURSIVE up(id) AS (
-         SELECT $2 WHERE EXISTS (SELECT 1 FROM exploration_nodes WHERE id=$2 AND exploration_id=$1)
+    const { id } = req.params as { id: string };
+    const row = await findingForRead(id, req.query as Record<string, string>);
+    if (row.node_id == null) return { nodes: [], edges: [] };
+    // Seed with the typed node ID. UNION visits each ancestor once, including in cyclic legacy graphs.
+    const result = await db().query<{
+      nodes: Record<string, unknown>[];
+      edges: { src: string; dst: string; rel: string }[];
+    }>(
+      `WITH RECURSIVE owner AS (
+         SELECT exploration_id FROM tasks WHERE id=$1 AND deleted_at IS NULL
+       ), up(id) AS (
+         SELECT n.id FROM exploration_nodes n JOIN owner o USING (exploration_id)
+         WHERE n.id=$2 AND exploration_node_readable(n.exploration_id,n.id)
          UNION
-         SELECT e.src_id FROM exploration_edges e JOIN up ON e.dst_id=up.id
-         WHERE e.exploration_id=$1 AND e.rel IN ('${RelDerivedFrom}','${RelYields}')
-       ) SELECT n.id, n.kind, n.payload, n.priority, n.state, COALESCE(n.origin,''), n.created_at
-       FROM exploration_nodes n JOIN up ON n.id=up.id WHERE n.exploration_id=$1`,
-      [expID, nodeID],
+         SELECT parent.id FROM up
+         JOIN exploration_edges e ON e.dst_id=up.id AND e.rel=ANY($3::text[])
+         JOIN owner o ON o.exploration_id=e.exploration_id
+         JOIN exploration_nodes parent ON parent.id=e.src_id AND parent.exploration_id=o.exploration_id
+         WHERE exploration_node_readable(parent.exploration_id,parent.id)
+       )
+       SELECT
+         COALESCE((SELECT jsonb_agg(jsonb_build_object(
+           'id', n.id::text, 'kind', n.kind, 'payload', n.payload, 'priority', n.priority,
+           'state', CASE WHEN n.kind='goal' THEN goal_display_state(n.id) ELSE n.state END,
+           'origin', n.origin, 'created_at', n.created_at) ORDER BY n.id)
+           FROM exploration_nodes n JOIN up ON up.id=n.id), '[]'::jsonb) AS nodes,
+         COALESCE((SELECT jsonb_agg(jsonb_build_object(
+           'src', e.src_id::text, 'dst', e.dst_id::text, 'rel', e.rel) ORDER BY e.id)
+           FROM exploration_edges e JOIN owner o USING (exploration_id)
+           JOIN up src ON src.id=e.src_id JOIN up dst ON dst.id=e.dst_id
+           WHERE e.rel=ANY($3::text[])), '[]'::jsonb) AS edges`,
+      [row.task_id, row.node_id, [RelSpawns, RelDerivedFrom, RelYields]],
     );
-    const ids = nodesRes.rows.map((r) => Number(r["id"]));
-    const edgesRes =
-      ids.length > 0
-        ? await db().query(
-            `SELECT src_id::text AS src, dst_id::text AS dst, rel FROM exploration_edges
-             WHERE exploration_id=$1 AND rel IN ('${RelDerivedFrom}','${RelYields}') AND dst_id=ANY($2::bigint[])`,
-            [expID, ids],
-          )
-        : { rows: [] };
-    return { nodes: nodesRes.rows.map(mapNode), edges: edgesRes.rows };
+    const graph = result.rows[0]!;
+    return { nodes: graph.nodes.map(mapNode), edges: graph.edges };
   });
 
   // ─── 任务侧：goals / constraints / coverage-graph / 意图控制别名 ────────────
