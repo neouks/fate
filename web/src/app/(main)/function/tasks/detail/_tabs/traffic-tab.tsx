@@ -1,7 +1,7 @@
 "use client";
 import * as React from "react";
 import Link from "next/link";
-import { Download, RefreshCw, Search, Globe, ChevronRight, X, Copy, Network, Filter } from "lucide-react";
+import { RefreshCw, Search, Globe, ChevronRight, X, Copy, Network, Filter } from "lucide-react";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { appendEvidencePage, type EvidenceText } from "@/lib/evidence-pages";
@@ -515,16 +515,6 @@ function TaskNetwork({ taskId }: { taskId: string }) {
                       }}
                     >
                       <Copy />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label={`下载${which === "request" ? "请求" : "响应"}报文`}
-                      onClick={() =>
-                        void api.downloadTrafficPacket(taskId, selected.id, which).catch((e) => toast.error(e.message))
-                      }
-                    >
-                      <Download />
                     </Button>
                   </header>
                   {bodyErrors[which] && (

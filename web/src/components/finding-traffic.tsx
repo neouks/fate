@@ -1,8 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { toast } from "sonner";
-import { api, http } from "@/lib/api";
+import { http } from "@/lib/api";
 import type { FindingTrafficBinding, FindingTrafficItem } from "@/lib/types";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -14,29 +13,9 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 
 const roles = { supporting: "补充证据", proof: "主要证据", baseline: "对照", verification: "验证" };
 
-export function TrafficPacketActions({ task, id }: { task: string; id: string }) {
-  return (
-    <div className="flex flex-wrap gap-2">
-      {(["request", "response"] as const).map((side) => (
-        <Button
-          key={side}
-          size="sm"
-          variant="outline"
-          onClick={() => {
-            void api.downloadTrafficPacket(task, id, side).catch((error) => toast.error(error.message));
-          }}
-        >
-          {side === "request" ? "下载请求" : "下载响应"}
-        </Button>
-      ))}
-    </div>
-  );
-}
-
 export function FindingTraffic({
   base,
   contextTask,
-  task,
   bindings,
   used,
   version,
@@ -46,7 +25,6 @@ export function FindingTraffic({
 }: {
   base: string;
   contextTask?: string;
-  task: string;
   bindings: FindingTrafficBinding[];
   used: Set<string>;
   version: number;
@@ -100,7 +78,6 @@ export function FindingTraffic({
               {binding.snapshot.method} {binding.snapshot.url} · {binding.snapshot.status || "无响应"}
             </span>
           </div>
-          <TrafficPacketActions task={task} id={binding.snapshot_id} />
           {!readOnly && (
             <Button
               size="sm"
@@ -197,7 +174,6 @@ export function FindingTraffic({
               )}
               {item && (
                 <>
-                  <TrafficPacketActions task={task} id={item.id} />
                   <Field>
                     <FieldLabel>证据用途</FieldLabel>
                     <Select value={role} onValueChange={setRole}>

@@ -1,8 +1,8 @@
 import {authorizedEvidenceIDs} from '../../evidence/authorization.js';
 import type {FastifyInstance} from 'fastify';
-import {downloadEvidencePacket,evidenceBody,evidenceSnapshot} from '../../evidence/store.js';
+import {evidenceBody,evidenceSnapshot} from '../../evidence/store.js';
 import {packetHead,packetMetadata} from '../../evidence/packets.js';
-import {readBlob,blobContains} from '../../evidence/blobs.js';
+import {blobContains} from '../../evidence/blobs.js';
 import {loadToolOutput,outputPage} from '../../evidence/tool-outputs.js';
 export function registerEvidenceRoutes(app:FastifyInstance){
  const db=app.db;
@@ -39,21 +39,14 @@ export function registerEvidenceRoutes(app:FastifyInstance){
   return {request_head,response_head,req:request_head+(request.binary?'':request.content),resp:response_head+(response.binary?'':response.content),
    request,response,capture:packetMetadata(row)};
  });
- app.get('/api/traffic/exchange/:id/body',async(req,reply)=>{
+ app.get('/api/traffic/exchange/:id/body',async req=>{
   const id=(req.params as {id:string}).id,q=req.query as Record<string,string>,side=q.side;
   if(side!=='request'&&side!=='response')throw Object.assign(new Error('无效报文方向'),{statusCode:400});
   if(q.format!==undefined&&!['body','packet'].includes(q.format))throw Object.assign(new Error('无效报文格式'),{statusCode:400});
-  const row=await visibleExchange(id,q.task);
+  if(q.download==='1')throw Object.assign(new Error('请通过流量详情分页查看报文'),{statusCode:404});
+  await visibleExchange(id,q.task);
   const offset=Number(q.offset??0);if(!Number.isSafeInteger(offset)||offset<0)throw Object.assign(new Error('无效读取位置'),{statusCode:400});
   const packet=q.format==='packet';
-  if(q.download==='1'){
-   const bytes=packet?await downloadEvidencePacket(db,row,side):await readBlob(db,String(row[side==='request'?'req_hash':'resp_hash']));
-   const capture=packetMetadata(row);
-   return reply.type('application/octet-stream').header('X-Content-Type-Options','nosniff')
-    .header('Cache-Control','private, no-store').header('X-Fate-Packet-State',capture[side])
-    .header('content-disposition','attachment; filename="'+side+(packet?'.http':'.bin')+'"')
-    .send(bytes);
-  }
   return evidenceBody(db,id,side,offset,8192,packet);
  });
  async function visibleExchange(id:string,task?:string){

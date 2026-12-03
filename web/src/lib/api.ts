@@ -185,12 +185,6 @@ function findingFilterParams(q: Omit<FindingQuery, "page" | "pageSize">): URLSea
   return p;
 }
 
-async function downloadWorkspaceResource(url:string,name:string){
- const token=getToken(); const response=await entryAwareFetch(`/api${url}`,{headers:token?{'X-Series-Token':token}:{}});
- if(!response.ok)throw new Error(`下载失败：${response.status}`);
- const blob=await response.blob(),objectURL=URL.createObjectURL(blob),a=document.createElement('a');
- a.href=objectURL;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(objectURL),1000);
-}
 export const api = {
   taskFiles:(task:string,filters:Record<string,string>,signal?:AbortSignal)=>get<{items:import('./types').TaskFileEntry[];next_cursor:string|null;busy:boolean}>(`/tasks/${task}/files?${new URLSearchParams({view:'flat',...filters})}`,{signal}),
   taskFileContent:(task:string,ref:string,offset=0,version='',signal?:AbortSignal)=>get<import('./types').FileContentPage>(`/tasks/${task}/files/content?${new URLSearchParams({ref,offset:String(offset),version,preview:'1'})}`,{signal}),
@@ -206,8 +200,6 @@ export const api = {
   runTaskFileCleanup:(task:string,snapshot:string)=>post<import('./types').TaskFileCleanupResult>(`/tasks/${task}/files/cleanup`,{snapshot}),
   taskTraffic:(task:string,filters:Record<string,string>)=>get<TrafficResp>(`/traffic?${new URLSearchParams({...filters,task})}`),
   trafficBody:(task:string,id:string,side:'request'|'response',offset=0)=>get<import('./types').EvidenceContentPage>(`/traffic/exchange/${encodeURIComponent(id)}/body?${new URLSearchParams({task,side,offset:String(offset)})}`),
-  downloadTrafficBody:(task:string,id:string,side:'request'|'response')=>downloadWorkspaceResource(`/traffic/exchange/${encodeURIComponent(id)}/body?${new URLSearchParams({task,side,download:'1'})}`,`${side}.bin`),
-  downloadTrafficPacket:(task:string,id:string,side:'request'|'response')=>downloadWorkspaceResource('/traffic/exchange/'+encodeURIComponent(id)+'/body?'+new URLSearchParams({task,side,format:'packet',download:'1'}),side+'.http'),
   // 后端应用版本号（release 时由 ldflags 注入，默认 "dev"）。
   health: () => get<{ ok: boolean; service: string; version: string }>("/health"),
 

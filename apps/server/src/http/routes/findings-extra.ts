@@ -1,4 +1,4 @@
-import {assembleReport,projectReportReproduction,reportEvidenceIssues,trafficPacketURL,type Reproduction} from '../../evidence/reproduction.js';
+import {assembleReport,projectReportReproduction,reportEvidenceIssues,type Reproduction} from '../../evidence/reproduction.js';
 import {downloadEvidencePacket,evidenceSnapshot} from '../../evidence/store.js';
 import {readBlob} from '../../evidence/blobs.js';
 import {reportZip} from '../../evidence/report-zip.js';
@@ -457,7 +457,7 @@ export function makeFindingsExportHandler(app: FastifyInstance) {
         }
       }
       const imageURL=format==='md-zip'?(id:string)=>'assets/'+id+'.'+String(images.find(i=>i.id===id)?.mime).split('/')[1]:undefined;
-      lines.push(assembleReport(f,available as never,imageURL,(id,side)=>packetFiles.get(id+':'+side)??trafficPacketURL(id,side,f.task_id)),'');
+      lines.push(assembleReport(f,available as never,imageURL,(id,side)=>packetFiles.get(id+':'+side)),'');
     }
     if(format==='md-zip')return reply.type('application/zip').header('Content-Disposition',`attachment; filename="findings-export-${stamp}.zip"`).send(reportZip([{name:'report.md',bytes:Buffer.from(lines.join('\n'))},...files]));
     lines.push('> 离线获取证据附件时，请导出 Markdown ZIP。');

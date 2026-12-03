@@ -8,7 +8,7 @@ import {Button} from "@/components/ui/button";
 import {Alert,AlertDescription} from "@/components/ui/alert";
 import {Input} from "@/components/ui/input";
 import {Markdown} from "@/components/markdown";
-import {FindingTraffic,TrafficPacketActions} from "@/components/finding-traffic";
+import {FindingTraffic} from "@/components/finding-traffic";
 
 export function FindingReproductionPanel({finding,contextTask,readOnly,onChanged,workspace}:{finding:Finding;contextTask?:string;readOnly:boolean;onChanged:()=>void;workspace?:boolean}){
  const base=`/exploration/findings/${finding.finding_id}`,q=contextTask?`?context_task=${encodeURIComponent(contextTask)}`:"";
@@ -21,7 +21,6 @@ export function FindingReproductionPanel({finding,contextTask,readOnly,onChanged
  async function act(fn:()=>Promise<unknown>){setBusy(true);try{await fn();await load();setError("");onChanged();}catch(e){toast.error((e as Error).message);}finally{setBusy(false);}}
  const repro=data?data.reproduction:finding.reproduction;
  const traffic=data?.traffic??[];
- const task=finding.source_task_id??finding.task_id??contextTask;
  const stepIssues=new Map(data?.report_issues?.map(issue=>[issue.step_id,issue.reason]));
  const jobStatus=data?.job?.status;
  const sections=data?.report_sections??finding.report_sections;
@@ -37,7 +36,7 @@ export function FindingReproductionPanel({finding,contextTask,readOnly,onChanged
  {error&&<Alert><AlertDescription>{error}<Button variant="ghost" onClick={()=>void act(load)}>重试</Button></AlertDescription></Alert>}
  {data?.job&&<Alert><AlertDescription>{({queued:"排队等待 Reporter",running:"Reporter 正在读取证据、整理报告并保存",completed:"完整报告已保存",incomplete:"已保存待补证稿",stale:"报告依据已更新",failed:"报告整理失败，请查看原因后重新生成",stopped:"报告整理已停止"} as Record<string,string>)[jobStatus??""]??"正在准备报告"}{data.job.error&&`：${data.job.error}`}</AlertDescription></Alert>}
  {stepIssues.has(null)&&<Alert><AlertDescription>{stepIssues.get(null)}</AlertDescription></Alert>}
- {data&&task&&<FindingTraffic key={base+q} base={base} contextTask={contextTask} task={task} bindings={traffic}
+ {data&&<FindingTraffic key={base+q} base={base} contextTask={contextTask} bindings={traffic}
   used={new Set(repro?.steps.flatMap(step=>step.traffic_id?[step.traffic_id]:[])??[])}
   version={data.evidence_version} readOnly={readOnly} busy={busy||running} mutate={act}/>}
  {!workspace&&<><Markdown text={descriptionText}/>{discovery}</>}
@@ -48,7 +47,6 @@ export function FindingReproductionPanel({finding,contextTask,readOnly,onChanged
  {step.packet_note&&step.packet_note!==stepIssues.get(step.id)&&<p className="text-sm text-muted-foreground">{step.packet_note}</p>}
  <Packet label="请求 / 命令" value={step.request} partial={step.truncated||stepIssues.has(step.id)||step.packet_download}/>
  <Packet label="响应 / 输出" value={step.response} partial={step.truncated||stepIssues.has(step.id)||step.packet_download}/>
- {step.traffic_id&&task&&<TrafficPacketActions task={task} id={step.traffic_id}/>}
  <Images images={data?.images.filter(im=>im.step_id===step.id)??[]} base={base} q={q} disabled={busy||readOnly} mutate={fn=>act(fn)}/>
  </React.Fragment>)}{!sections?.discovery&&repro.provenance&&<p>发现来源：{repro.provenance}</p>}</>:<Alert><AlertDescription>尚未整理复现过程。{readOnly ? "" : "可按需调用 Reporter 整理已保存的证据。"}</AlertDescription></Alert>}
  <Images images={data?.images.filter(im=>!im.step_id||!repro?.steps.some(s=>s.id===im.step_id))??[]} base={base} q={q} disabled={busy||readOnly} mutate={fn=>act(fn)}/>

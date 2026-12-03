@@ -129,7 +129,7 @@ export async function expandTrafficPackets(db:Database,repro:Reproduction|null,t
   delete step.response_source_ref;
   if(!capture.complete)step.packet_note=step.truncated?'原始采集未保存完整报文。':'历史或部分采集无法确认报文完整性。';
   else if(hasChunkedTransfer(reqHead)||hasChunkedTransfer(respHead))
-   step.packet_note='正文按全部有效载荷显示，下载时报文的传输分块会重新编码。';
+   step.packet_note='正文按全部有效载荷显示，报告附件的传输分块会重新编码。';
   const total=capture.request_bytes+capture.response_bytes+Buffer.byteLength(reqHead+respHead);
   let request:string|undefined,response:string|undefined;
   if(total<=INLINE_PACKET_BYTES){
@@ -140,7 +140,7 @@ export async function expandTrafficPackets(db:Database,repro:Reproduction|null,t
     if(req.includes(0)||resp.includes(0))throw new Error('binary');
     request=packetHead(reqHead)+decoder.decode(req);
     response=packetHead(respHead)+decoder.decode(resp);
-   }catch{/* Binary evidence is available as a byte-preserving download. */}
+   }catch{/* Binary evidence is available as a byte-preserving report attachment. */}
   }else{
    for(const [hash,length] of [[snap.req_hash,capture.request_bytes],[snap.resp_hash,capture.response_bytes]] as const){
     const page=await readBlobRange(db,String(hash),0,1);
@@ -155,7 +155,7 @@ export async function expandTrafficPackets(db:Database,repro:Reproduction|null,t
    step.request=reqHead?packetHead(reqHead):'';
    step.response=respHead?packetHead(respHead):'';
    step.packet_download=true;
-   step.packet_note=[step.packet_note,'正文作为原始字节附件提供。'].filter(Boolean).join(' ');
+   step.packet_note=[step.packet_note,capture.complete?'此处显示报文头，完整正文见报告 ZIP 附件。':'此处展示已保存的报文头。'].filter(Boolean).join(' ');
   }
  }
  return repro;
@@ -222,10 +222,6 @@ export function reportEvidenceIssues(repro:Reproduction|null|undefined,proofIDs:
  return issues;
 }
 
-export function trafficPacketURL(trafficID:string,side:'request'|'response',taskID:unknown){
- return '/api/traffic/exchange/'+encodeURIComponent(trafficID)+'/body?side='+side+'&format=packet&download=1&task='+encodeURIComponent(String(taskID));
-}
-
 function fence(value:string,http=false){
  let length=3;
  for(const match of value.matchAll(/`+/g))length=Math.max(length,match[0].length+1);
@@ -233,7 +229,7 @@ function fence(value:string,http=false){
  return marks+(http?'http':'')+'\n'+value+'\n'+marks;
 }
 /** One deterministic assembler for the UI's report text and every export. */
-export function assembleReport(f:Record<string,unknown>,images:Array<{id:string;step_id?:string|null;caption:string;mime:string}>=[],imageURL=(id:string)=>`/api/exploration/findings/${f.id}/images/${id}`,packetURL=(id:string,side:'request'|'response')=>trafficPacketURL(id,side,f.task_id)){
+export function assembleReport(f:Record<string,unknown>,images:Array<{id:string;step_id?:string|null;caption:string;mime:string}>=[],imageURL=(id:string)=>`/api/exploration/findings/${f.id}/images/${id}`,packetURL?:(id:string,side:'request'|'response')=>string|undefined){
  const r=f.reproduction as Reproduction|null,sections=f.report_sections as ReportSections|null;
  const evidenceIssues=Array.isArray(f.report_evidence_issues)?f.report_evidence_issues as ReturnType<typeof reportEvidenceIssues>:reportEvidenceIssues(r);
  const out=[`# ${f.name||f.vulnclass||'漏洞报告'}`,'',`## 漏洞说明`,sections?.description||String(f.summary??''),''];
@@ -253,8 +249,10 @@ export function assembleReport(f:Record<string,unknown>,images:Array<{id:string;
   const partial=s.truncated||Boolean(issue)||s.packet_download;
   if(s.request)out.push(partial?'请求 / 命令（已保存部分）：':'请求 / 命令：',fence(s.request,Boolean(s.traffic_id)),'');else out.push('缺少原始请求 / 命令。','');
   if(s.response)out.push(partial?'响应 / 输出（已保存部分）：':'响应 / 输出：',fence(s.response,Boolean(s.traffic_id)),'');else out.push('缺少原始响应 / 输出。','');
-  if(s.traffic_id&&s.verified)
-   out.push('[请求报文]('+packetURL(s.traffic_id,'request')+') · [响应报文]('+packetURL(s.traffic_id,'response')+')','');
+  if(s.traffic_id&&s.verified&&packetURL){
+   const requestURL=packetURL(s.traffic_id,'request'),responseURL=packetURL(s.traffic_id,'response');
+   if(requestURL&&responseURL)out.push('[请求报文]('+requestURL+') · [响应报文]('+responseURL+')','');
+  }
   for(const img of images.filter(im=>im.step_id===s.id))out.push(`![${img.caption.replace(/[\[\]\n]/g,' ')}](${imageURL(img.id)})`,'');
  }
  if(!sections?.discovery&&r.provenance)out.push('## 发现来源',r.provenance,'');
