@@ -1,8 +1,8 @@
 import {randomUUID,createHash} from 'node:crypto';
 import type {FastifyInstance} from 'fastify';
 import {cleanupOrphanBlobs,putBlob,readBlob} from '../../evidence/blobs.js';
-import {normalizeReproduction,prepareReproduction,attachStepTraffic,assembleReport,expandTrafficPackets,reportEvidenceIssues,projectReportReproduction,type Reproduction} from '../../evidence/reproduction.js';
-import {reportSections,reportSectionIssues,REPORTER_SAVE_GUIDANCE,type ReportSections} from '../../evidence/report-sections.js';
+import {assembleReport,reportEvidenceIssues,projectReportReproduction,type Reproduction} from '../../evidence/reproduction.js';
+import {reportSectionIssues,REPORTER_SAVE_GUIDANCE} from '../../evidence/report-sections.js';
 import {bindEvidence,findingEvidence,unbindEvidence,type TrafficBindingInput} from '../../evidence/store.js';
 import {searchTraffic} from '../../evidence/search.js';
 const error=(m:string,statusCode=400)=>Object.assign(new Error(m),{statusCode});
@@ -63,25 +63,6 @@ export function registerFindingReproductionRoutes(app:FastifyInstance){
   const b=(req.body??{}) as {evidence_version:number};
   if(!Number.isSafeInteger(b.evidence_version)||b.evidence_version<0)throw error('需要有效证据版本');
   return unbindEvidence(db,Number(f.id),traffic,Number(f.task_id),b.evidence_version);
- });
- app.patch(base+'/reproduction',async req=>{
-  const p=req.params as {id:string},b=req.body as {report_revision:number;evidence_version:number;reproduction:unknown;report_sections?:unknown};await owner(p.id,(req.query as {context_task?:string}).context_task,true);
-  return db.transaction(async tx=>{
-   const f=(await tx.query('SELECT * FROM findings WHERE id=$1 FOR UPDATE',[p.id])).rows[0]!;
-   if(Number(f.report_revision)!==b.report_revision||Number(f.evidence_version)!==b.evidence_version)throw error('版本已变化，请刷新',409);
-   let sections=b.report_sections===undefined?null:reportSections(b.report_sections);
-   const savedDiscovery=(f.report_sections as ReportSections|null)?.discovery;
-   if(sections && sections.discovery===undefined && savedDiscovery!==undefined)
-    sections=reportSections({...sections,discovery:savedDiscovery});
-   const repro=normalizeReproduction(b.reproduction),old=normalizeReproduction(f.reproduction);
-   for(const step of repro?.steps??[]){const before=old?.steps.find(s=>s.id===step.id);if(before&&before.request===step.request&&before.response===step.response&&before.traffic_id===step.traffic_id&&before.source===step.source&&before.source_ref===step.source_ref&&before.request_source_ref===step.request_source_ref&&before.response_source_ref===step.response_source_ref){step.verified=(f.reproduction as {steps:Array<{id:string;verified?:boolean}>})?.steps.find(s=>s.id===step.id)?.verified;continue;}
-    const checked=await prepareReproduction(tx,{...repro,steps:[step]},{taskID:Number(f.task_id),evidence:String(f.evidence),findingNodeID:Number(f.node_id)},true);Object.assign(step,checked!.steps[0]);}
-   await expandTrafficPackets(tx,repro,Number(f.task_id));
-   await attachStepTraffic(tx,Number(f.id),Number(f.task_id),repro);
-   await tx.query('UPDATE findings SET reproduction=$2,report_revision=report_revision+1,evidence_version=evidence_version+1 WHERE id=$1',[f.id,repro]);
-   if(sections){const current=(await tx.query('SELECT * FROM findings WHERE id=$1',[f.id])).rows[0]!;await tx.query('UPDATE findings SET report_sections=$2,report=$3,report_evidence_version=evidence_version WHERE id=$1',[f.id,sections,assembleReport({...current,report_sections:sections,report_evidence_version:current.evidence_version})]);}
-   await tx.query('UPDATE finding_step_images SET step_id=NULL WHERE finding_id=$1 AND NOT(step_id=ANY($2::text[]))',[f.id,repro?.steps.map(s=>s.id)??[]]);return {saved:true};
-  });
  });
  app.post(base+'/analyze',async(req,reply)=>{
   const p=req.params as {id:string};await owner(p.id,(req.query as {context_task?:string}).context_task,true);

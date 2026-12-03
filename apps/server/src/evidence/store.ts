@@ -129,7 +129,7 @@ export async function unbindEvidence(db:Database,findingID:number,trafficID:stri
   if(!finding)throw Object.assign(new Error('漏洞不存在或不属于当前任务'),{statusCode:404});
   if(Number(finding.evidence_version)!==evidenceVersion)throw Object.assign(new Error('证据版本已变化，请重新读取'),{statusCode:409});
   if((finding.reproduction as {steps?:Array<{traffic_id?:string}>}|null)?.steps?.some(step=>step.traffic_id===trafficID))
-   throw Object.assign(new Error('复现步骤仍引用该流量，请先修订对应步骤'),{statusCode:409});
+   throw Object.assign(new Error('复现步骤仍引用该流量，请先重新生成报告以更新步骤引用'),{statusCode:409});
   const result=await tx.query('DELETE FROM finding_traffic_bindings WHERE finding_id=$1 AND snapshot_id=$2',[findingID,trafficID]);
   if(result.rowCount)await tx.query('UPDATE findings SET evidence_version=evidence_version+1 WHERE id=$1',[findingID]);
   return findingEvidence(tx,findingID);

@@ -139,6 +139,8 @@ test('proxy and built-in capture, packet reads, binding and report receipts', {
  registerEvidenceRoutes(app);
  registerFindingReproductionRoutes(app);
  const base='/api/exploration/findings/'+finding;
+ const edit=await app.inject({method:'PATCH',url:base+'/reproduction',payload:{reproduction:{steps:[]}}});
+ assert.equal(edit.statusCode,404);
  const attached=await app.inject({method:'POST',url:base+'/traffic-bindings',payload:{traffic_id:direct.traffic_id,evidence_version:0,role:'proof'}});
  assert.equal(attached.statusCode,200,attached.body);
  assert.equal(attached.json().version,1);

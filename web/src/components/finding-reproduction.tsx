@@ -2,23 +2,18 @@
 import * as React from "react";
 import {toast} from "sonner";
 import {http} from "@/lib/api";
-import type {Finding,FindingReproduction,FindingReproductionDetail,FindingStepImage} from "@/lib/types";
+import type {Finding,FindingReproductionDetail,FindingStepImage} from "@/lib/types";
 import {Card,CardHeader,CardTitle,CardDescription,CardContent} from "@/components/ui/card";
 import {Button} from "@/components/ui/button";
 import {Alert,AlertDescription} from "@/components/ui/alert";
 import {Input} from "@/components/ui/input";
-import {Badge} from "@/components/ui/badge";
-import {Select,SelectContent,SelectGroup,SelectItem,SelectTrigger,SelectValue} from "@/components/ui/select";
-import {Textarea} from "@/components/ui/textarea";
-import {Field,FieldGroup,FieldLabel} from "@/components/ui/field";
 import {Markdown} from "@/components/markdown";
 import {FindingTraffic,TrafficPacketActions} from "@/components/finding-traffic";
 
 export function FindingReproductionPanel({finding,contextTask,readOnly,onChanged,workspace}:{finding:Finding;contextTask?:string;readOnly:boolean;onChanged:()=>void;workspace?:boolean}){
  const base=`/exploration/findings/${finding.finding_id}`,q=contextTask?`?context_task=${encodeURIComponent(contextTask)}`:"";
  const [data,setData]=React.useState<FindingReproductionDetail>(),[error,setError]=React.useState("");
- const [busy,setBusy]=React.useState(false),[editing,setEditing]=React.useState(false);
- const [draft,setDraft]=React.useState<FindingReproduction>(),[description,setDescription]=React.useState(""),[impact,setImpact]=React.useState(""),[remediation,setRemediation]=React.useState("");
+ const [busy,setBusy]=React.useState(false);
  const load=React.useCallback(async()=>{const value=await http<FindingReproductionDetail>(base+"/reproduction"+q);setData(value);return value;},[base,q]);
  React.useEffect(()=>{let active=true;http<FindingReproductionDetail>(base+"/reproduction"+q).then(v=>{if(active)setData(v);}).catch(e=>{if(active)setError(e.message);});return()=>{active=false;};},[base,q,finding.report_evidence_version,finding.evidence_version]);
  const running=data?.job?.status==="running"||data?.job?.status==="queued";
@@ -35,8 +30,7 @@ export function FindingReproductionPanel({finding,contextTask,readOnly,onChanged
   const value=sections?.discovery?.[key];
   return value?.trim()?<section className="task-finding-section" key={key}><h2>{label}</h2><p>{value}</p></section>:null;
  });
- const openEditor=()=>{setDraft(structuredClone(repro??{entry_point:"",prerequisites:[],steps:[],provenance:""}));setDescription(sections?.description??finding.summary);setImpact(sections?.impact.join("\n")??"");setRemediation(sections?.remediation.join("\n")??"");setEditing(true);};
- const actions=!readOnly&&<div className="flex flex-wrap gap-2"><Button variant="outline" disabled={busy||running} onClick={()=>void act(()=>http(base+"/analyze"+q,{method:"POST"}))}>{finding.report?.trim() || sections ? "重新生成报告" : "生成报告"}</Button><Button variant="outline" disabled={busy||running||!data} onClick={openEditor}>编辑过程与说明</Button></div>;
+ const actions=!readOnly&&<Button variant="outline" disabled={busy||running} onClick={()=>void act(()=>http(base+"/analyze"+q,{method:"POST"}))}>{finding.report?.trim() || sections ? "重新生成报告" : "生成报告"}</Button>;
  const sectionList=(values: string[]) => <ul className="list-inside list-disc">{values.map((value,i)=><li key={i}>{value}</li>)}</ul>;
  const contents=<>
 
@@ -45,31 +39,7 @@ export function FindingReproductionPanel({finding,contextTask,readOnly,onChanged
  {stepIssues.has(null)&&<Alert><AlertDescription>{stepIssues.get(null)}</AlertDescription></Alert>}
  {data&&task&&<FindingTraffic key={base+q} base={base} contextTask={contextTask} task={task} bindings={traffic}
   used={new Set(repro?.steps.flatMap(step=>step.traffic_id?[step.traffic_id]:[])??[])}
-  version={data.evidence_version} readOnly={readOnly} busy={busy||running||editing} mutate={act}/>}
- {editing&&draft&&<FieldGroup><Field><FieldLabel>漏洞说明</FieldLabel><Textarea value={description} onChange={e=>setDescription(e.target.value)}/></Field><Field><FieldLabel>入口</FieldLabel><Input value={draft.entry_point} onChange={e=>setDraft({...draft,entry_point:e.target.value})}/></Field><Field><FieldLabel>前置条件（每行一项）</FieldLabel><Textarea value={draft.prerequisites.join("\n")} onChange={e=>setDraft({...draft,prerequisites:e.target.value.split("\n")})}/></Field>
- {draft.steps.map((step,i)=><FieldGroup key={step.id}><Badge variant="secondary">步骤 {i+1}</Badge>{([['action','做了什么'],['expected','实际结果说明'],['proves','证明什么']] as const).map(([key,label])=><Field key={key}><FieldLabel>{label}</FieldLabel><Textarea value={step[key]??""} onChange={e=>setDraft({...draft,steps:draft.steps.map(s=>s.id===step.id?{...s,[key]:e.target.value}:s)})}/></Field>)}{(traffic.length>0||step.traffic_id)&&<Field>
- <FieldLabel>步骤报文</FieldLabel>
- <Select value={step.traffic_id??"none"} onValueChange={id=>{
-  setDraft({...draft,steps:draft.steps.map(item=>item.id!==step.id?item:{
-   id:item.id,action:item.action,expected:item.expected,proves:item.proves,request:"",response:"",
-   ...(id==="none"?{}:{traffic_id:id}),
-  })});
- }}>
-  <SelectTrigger className="max-w-full" aria-label={"步骤 "+(i+1)+"的报文"}><SelectValue/></SelectTrigger>
-  <SelectContent position="popper"><SelectGroup>
-   <SelectItem value="none">未关联流量</SelectItem>
-   {step.traffic_id&&!traffic.some(binding=>binding.snapshot_id===step.traffic_id)&&<SelectItem value={step.traffic_id}>关联流量当前不可用</SelectItem>}
-   {traffic.map(binding=><SelectItem key={binding.snapshot_id} value={binding.snapshot_id}>
-    {binding.snapshot.method} {binding.snapshot.url} · {binding.snapshot.status}
-   </SelectItem>)}
-  </SelectGroup></SelectContent>
- </Select>
- </Field>}<div className="flex gap-2"><Button variant="outline" disabled={i===0} onClick={()=>{const steps=[...draft.steps];[steps[i-1],steps[i]]=[steps[i]!,steps[i-1]!];setDraft({...draft,steps});}}>上移步骤</Button><Button variant="outline" onClick={()=>setDraft({...draft,steps:draft.steps.filter(s=>s.id!==step.id)})}>删除步骤</Button></div></FieldGroup>)}
- <Button variant="outline" size="sm" className="self-start" onClick={()=>setDraft({...draft,steps:[...draft.steps,{
-  id:"manual-"+Array.from(crypto.getRandomValues(new Uint32Array(2)),value=>value.toString(16)).join("-"),
-  action:"",request:"",response:"",expected:"",proves:"",
- }]})}>添加步骤</Button>
- <Field><FieldLabel>具体影响（每行一项）</FieldLabel><Textarea value={impact} onChange={e=>setImpact(e.target.value)}/></Field><Field><FieldLabel>修复建议（每行一项）</FieldLabel><Textarea value={remediation} onChange={e=>setRemediation(e.target.value)}/></Field><div className="flex gap-2"><Button disabled={busy} onClick={()=>void act(async()=>{await http(base+"/reproduction"+q,{method:"PATCH",body:JSON.stringify({report_revision:data!.report_revision,evidence_version:data!.evidence_version,reproduction:draft,report_sections:{description,impact:impact.split("\n").filter(Boolean),remediation:remediation.split("\n").filter(Boolean)}})});setEditing(false);})}>保存</Button><Button variant="ghost" onClick={()=>setEditing(false)}>取消</Button></div></FieldGroup>}
+  version={data.evidence_version} readOnly={readOnly} busy={busy||running} mutate={act}/>}
  {!workspace&&<><Markdown text={descriptionText}/>{discovery}</>}
  {!sections&&finding.report?.trim()&&<Markdown text={finding.report}/>}
  {repro?<><p>入口：{repro.entry_point||"未记录"}</p>{repro.prerequisites.length>0&&<ul className="list-inside list-disc">{repro.prerequisites.map((p,i)=><li key={i}>{p}</li>)}</ul>}
