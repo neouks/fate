@@ -67,7 +67,7 @@ export async function repairAssetGraph(database: Database, apply = false) {
 	try {
 		await client.query("BEGIN");
 		await client.query("SELECT pg_advisory_xact_lock(7337741003)");
-		await client.query("SELECT set_config('series.asset_repair','on',true)");
+		await client.query("SELECT set_config('fate.asset_repair','on',true)");
 		const before = (
 			await db.query(
 				"SELECT type,count(*)::int n FROM assets GROUP BY type ORDER BY type",

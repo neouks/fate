@@ -25,7 +25,7 @@ CREATE OR REPLACE FUNCTION capture_asset_graph_change() RETURNS TRIGGER LANGUAGE
 DECLARE tids BIGINT[]; origin_id BIGINT; target_task RECORD; aid BIGINT; ver BIGINT;
  stype TEXT; sid BIGINT; fields TEXT[]; old_json JSONB; new_json JSONB;
 BEGIN
- IF current_setting('series.asset_repair',true)='on' THEN RETURN COALESCE(NEW,OLD); END IF;
+ IF COALESCE(NULLIF(current_setting('fate.asset_repair',true),''), NULLIF(current_setting('series.asset_repair',true),''))='on' THEN RETURN COALESCE(NEW,OLD); END IF;
  IF TG_TABLE_NAME='assets' THEN
   IF TG_OP='UPDATE' AND NEW.content_version=OLD.content_version THEN RETURN NULL; END IF;
   aid:=CASE WHEN TG_OP='DELETE' THEN OLD.id ELSE NEW.id END;

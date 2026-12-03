@@ -2,7 +2,8 @@ import {createHash} from 'node:crypto';
 import type {Database} from './index.js';
 import type {ToolRunContext} from '../tools/context.js';
 export const GOALS_POLICY='goal-field-isolation-v1';
-export const SERIES_GOALS_POLICY='series-single-session-v1';
+export const COMBINED_GOALS_POLICY='fate-single-session-v1';
+export const usesCombinedGoals=(policy:unknown)=>policy===COMBINED_GOALS_POLICY||policy==='series-single-session-v1';
 export type GoalsPhase='constraints'|'objectives'|'combined';
 export interface GoalsBootstrap {policy:string;pending_errors:Record<string,string>;task_id:number;goal:string;description:string;phase:GoalsPhase|'completed';goal_ids:number[];fallback:boolean}
 export const goalHash=(text:string)=>createHash('sha256').update(text).digest('hex');
@@ -21,8 +22,8 @@ export async function saveBootstrapGoals(ctx:ToolRunContext,goals:GoalSubmission
  return ctx.db.transaction(async db=>{
   const row=await activeBootstrap(ctx,db);
   if(row.phase==='completed')return row.goal_ids.map(Number);
-  if(!(row.policy===SERIES_GOALS_POLICY?ctx.goalsPhase==='combined'&&row.phase==='constraints':ctx.goalsPhase==='objectives'&&row.phase==='objectives'))throw new Error('当前阶段不能写入目标');
-  if(row.policy===SERIES_GOALS_POLICY&&Object.keys(row.pending_errors??{}).some(k=>k!=='set_goals'))throw new Error('约束或资产保存错误尚未解决，不能提交目标并启动执行');
+  if(!(usesCombinedGoals(row.policy)?ctx.goalsPhase==='combined'&&row.phase==='constraints':ctx.goalsPhase==='objectives'&&row.phase==='objectives'))throw new Error('当前阶段不能写入目标');
+  if(usesCombinedGoals(row.policy)&&Object.keys(row.pending_errors??{}).some(k=>k!=='set_goals'))throw new Error('约束或资产保存错误尚未解决，不能提交目标并启动执行');
   if(!goals.length||goals.length>10)throw new Error('目标数量须为 1–10');
   for(const g of goals){if(!g.text?.trim()||!g.source_quote?.trim()||!row.goal.includes(g.source_quote))throw new Error('目标 source_quote 必须逐字引用本次目标栏原文，不能引用描述或背景');}
   const store=db.exploration(ctx.expID),origin=await store.originFactID(),ids:number[]=[];

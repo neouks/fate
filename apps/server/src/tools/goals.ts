@@ -1,4 +1,4 @@
-import {goalsBootstrap,saveBootstrapGoals,activeBootstrap,SERIES_GOALS_POLICY,type GoalSubmission} from '../db/goals-bootstrap.js';
+import {goalsBootstrap,saveBootstrapGoals,activeBootstrap,usesCombinedGoals,type GoalSubmission} from '../db/goals-bootstrap.js';
 // 目标与约束工具：set_goals（目标分解/mainagent 追加）、set_constraints（操作边界）、
 // register_user_target（显式授权登记）。
 
@@ -98,7 +98,7 @@ export function setConstraintsTool(ctx: ToolRunContext) {
           await tx.query("SELECT pg_advisory_xact_lock($1)", [c.expID]);
           const task=await tx.tasks().getTask(c.taskID);
           if(!task||task.exploration_id!==c.expID)throw new Error('约束所属任务不匹配');
-          if(c.role==='goals'&&await goalsBootstrap(tx,c.taskID)){const state=await activeBootstrap(c,tx);if(!(c.goalsPhase==='constraints'||c.goalsPhase==='combined'&&state.policy===SERIES_GOALS_POLICY)||state.phase!=='constraints')throw new Error('当前阶段不能写入约束');}
+          if(c.role==='goals'&&await goalsBootstrap(tx,c.taskID)){const state=await activeBootstrap(c,tx);if(!(c.goalsPhase==='constraints'||c.goalsPhase==='combined'&&usesCombinedGoals(state.policy))||state.phase!=='constraints')throw new Error('当前阶段不能写入约束');}
           const sources=c.userMessage?{user_message:c.userMessage}:{goal:task.goal,description:task.description};
           // Validate the whole batch before replacement; an invalid call leaves existing rules intact.
           const grounded=args.constraints.map(k=>groundConstraint(k,sources));
@@ -152,7 +152,7 @@ export function registerUserTargetTool(ctx: ToolRunContext) {
           const task = bootstrap ?? await db.tasks().getTask(c.taskID);
           if (!task || ('exploration_id' in task && task.exploration_id !== c.expID))
             throw new Error('目标所属任务不匹配');
-          if (bootstrap && (!(c.goalsPhase === 'constraints' || c.goalsPhase === 'combined' && bootstrap.policy === SERIES_GOALS_POLICY) || bootstrap.phase !== 'constraints'))
+          if (bootstrap && (!(c.goalsPhase === 'constraints' || c.goalsPhase === 'combined' && usesCombinedGoals(bootstrap.policy)) || bootstrap.phase !== 'constraints'))
             throw new Error('当前阶段不能登记资产');
           const target = groundUserTarget(args, [task.goal, task.description]);
           await db.taskScope().addAgentScope(c.taskID, target.kind, target.value, target.evidence, 'agent', true);

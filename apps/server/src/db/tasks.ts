@@ -1,3 +1,4 @@
+import {COMBINED_GOALS_POLICY} from './goals-bootstrap.js';
 // 任务注册表 store：CreateTask 事务、生命周期状态迁移、FIFO 准入队列、execution_mode 读写。
 // 忠实平移自 Go 版 db/tasks.go（CreateTaskWithOptions/SetStatus/SetTerminalStatusGuarded/
 // StampFirstRun/ListTasks/GetTask/Enqueue/Dequeue）、db/execution_mode.go
@@ -261,7 +262,7 @@ export class TaskStore {
       );
       const row = ins.rows[0]!;
       const taskID = Number(row.id);
-      if(opts.initializeGoals)await tx.query("INSERT INTO goals_bootstrap(task_id,goal,description,policy) VALUES($1,$2,$3,'series-single-session-v1')",[taskID,goal,description]);
+      if(opts.initializeGoals)await tx.query("INSERT INTO goals_bootstrap(task_id,goal,description,policy) VALUES($1,$2,$3,$4)",[taskID,goal,description,COMBINED_GOALS_POLICY]);
       await insertTaskRelations(tx, taskID, sourceTaskIDs);
       await insertTaskLLMProfiles(tx, taskID, llmProfileIDs);
       const scoped = new Database(this.db.pool, client);

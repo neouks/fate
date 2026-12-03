@@ -13,7 +13,7 @@ import {ConstraintBoundary} from './constraint-boundary.js';
 import {plannerContextPolicy} from './planner-context-policy.js';
 import {roleContextPolicy} from './context-policy.js';
 import {beginPlannerDisplayRound,finishPlannerDisplayRound} from '../db/planner-rounds.js';
-import {goalsBootstrap,activeBootstrap,saveBootstrapGoals,noteGoalsToolResult,SERIES_GOALS_POLICY,type GoalsPhase} from '../db/goals-bootstrap.js';
+import {goalsBootstrap,activeBootstrap,saveBootstrapGoals,noteGoalsToolResult,usesCombinedGoals,type GoalsPhase} from '../db/goals-bootstrap.js';
 import {GOALS_STAGE_TOOLS,goalsStageVariables} from './goals-policy.js';
 import {assertActiveRole} from '../agent/retired-roles.js';
 import {plannerReceipt,plannerReceiptContext} from './planner-grounding.js';
@@ -707,7 +707,7 @@ export async function runGoalsDecompose(input: GoalsRunInput): Promise<WorkerRun
 }
 async function runGoalsDecomposeAdmitted(input: GoalsRunInput): Promise<WorkerRunResult> {
   const bootstrap=await goalsBootstrap(input.db,input.taskID);
-  if(bootstrap?.policy===SERIES_GOALS_POLICY)return runCombinedGoals(input);
+  if(usesCombinedGoals(bootstrap?.policy))return runCombinedGoals(input);
   if(bootstrap)return runIsolatedGoals(input);
   return runLegacyGoalsDecompose(input);
 }

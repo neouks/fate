@@ -1,4 +1,4 @@
--- SERIES PostgreSQL schema (单一数据源)
+-- FATE PostgreSQL schema (单一数据源)
 -- 幂等：可重复执行（IF NOT EXISTS / OR REPLACE / DROP TRIGGER IF EXISTS）。
 
 -- =====================================================================
@@ -697,7 +697,19 @@ CREATE TRIGGER trg_task_asset_links_upd BEFORE UPDATE ON task_asset_links
 -- remove task ids. Detailed callers overwrite the generic source after upsert.
 CREATE OR REPLACE FUNCTION sync_task_asset_links() RETURNS trigger AS $$
 DECLARE
-    agent_discovery boolean := COALESCE(current_setting('series.agent_discovery', true), '') = 'on';
+    agent_discovery boolean := COALESCE(
+        NULLIF(current_setting('fate.agent_discovery', true), ''),
+        NULLIF(current_setting('series.agent_discovery', true), ''),
+        ''
+    ) = 'on';
+    origin_task text := COALESCE(
+        NULLIF(current_setting('fate.origin_task', true), ''),
+        NULLIF(current_setting('series.origin_task', true), '')
+    );
+    asset_origin text := COALESCE(
+        NULLIF(current_setting('fate.asset_origin', true), ''),
+        NULLIF(current_setting('series.asset_origin', true), '')
+    );
 BEGIN
     INSERT INTO task_asset_links(
         task_id, asset_id, source, source_summary, source_origin
@@ -706,8 +718,7 @@ BEGIN
            NEW.id,
            CASE WHEN agent_discovery THEN 'agent' ELSE 'system' END,
            CASE WHEN agent_discovery THEN 'Agent 通过 insert_assets 登记' ELSE '任务执行期间自动关联' END,
-           CASE WHEN agent_discovery AND task.id::text = current_setting('series.origin_task',true)
-                THEN NULLIF(current_setting('series.asset_origin',true),'')::jsonb ELSE NULL END
+           CASE WHEN agent_discovery AND task.id::text = origin_task THEN asset_origin::jsonb ELSE NULL END
     FROM unnest(NEW.task_ids) AS requested(task_id)
     JOIN tasks task ON task.id=requested.task_id AND task.deleted_at IS NULL
     ON CONFLICT (task_id, asset_id) DO NOTHING;
@@ -1881,8 +1892,8 @@ BEGIN
  -- Worker is still exploring. Persist asset links immediately, but do not
  -- treat that discovery as a user control event or start another planning round.
  IF TG_TABLE_NAME='task_asset_links' AND TG_OP<>'DELETE'
-    AND current_setting('series.agent_discovery',true)='on'
-    AND NULLIF(current_setting('series.asset_origin',true),'')::jsonb->>'node_id' IS NOT NULL THEN
+    AND COALESCE(NULLIF(current_setting('fate.agent_discovery',true),''), NULLIF(current_setting('series.agent_discovery',true),''))='on'
+    AND COALESCE(NULLIF(current_setting('fate.asset_origin',true),''), NULLIF(current_setting('series.asset_origin',true),''))::jsonb->>'node_id' IS NOT NULL THEN
   RETURN NEW;
  END IF;
  IF TG_TABLE_NAME='task_constraints' THEN
@@ -1951,7 +1962,7 @@ CREATE TABLE IF NOT EXISTS asset_graph_repairs (
 CREATE OR REPLACE FUNCTION capture_asset_graph_change() RETURNS TRIGGER LANGUAGE plpgsql AS $$
 DECLARE tids BIGINT[];tid BIGINT;eid BIGINT;
 BEGIN
- IF current_setting('series.asset_repair',true)='on' THEN RETURN NULL; END IF;
+ IF COALESCE(NULLIF(current_setting('fate.asset_repair',true),''), NULLIF(current_setting('series.asset_repair',true),''))='on' THEN RETURN NULL; END IF;
  IF TG_TABLE_NAME='assets' THEN
   IF TG_OP='UPDATE' AND (to_jsonb(OLD)-ARRAY['last_seen','updated_at','task_ids']) IS NOT DISTINCT FROM (to_jsonb(NEW)-ARRAY['last_seen','updated_at','task_ids']) THEN RETURN NULL;END IF;
   SELECT array_agg(task_id) INTO tids FROM task_asset_links WHERE asset_id=CASE WHEN TG_OP='DELETE' THEN OLD.id ELSE NEW.id END;
