@@ -43,5 +43,6 @@ export function toolFailureLabel(result: Activity | undefined, toolName: string)
 export function hasRejectedToolArguments(result: Activity | undefined, toolName: string) {
   if (!result?.is_error) return false;
   const text = result.detail ?? result.summary;
-  return text.startsWith(`Invalid arguments for tool "${toolName}":`) && text.includes('\n\nReceived arguments:\n');
+  return (text.startsWith(`Invalid arguments for tool "${toolName}":`) ||
+    text.startsWith(`Validation failed for tool "${toolName}":`)) && text.includes('\n\nReceived arguments:\n');
 }

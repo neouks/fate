@@ -67,7 +67,9 @@ export async function readActivityContent(db:Database,scope:StreamScope,where:st
  // here so historical calls also work, with the same authorization and paging.
  const marker="E'\\n\\nReceived arguments:\\n'";
  const field=page.field==='arguments'
-  ?`CASE WHEN kind='tool_result' AND is_error AND starts_with(detail,'Invalid arguments for tool "') AND strpos(detail,${marker})>0
+  ?`CASE WHEN kind='tool_result' AND is_error
+    AND (starts_with(detail,'Invalid arguments for tool "'||tool||'":') OR starts_with(detail,'Validation failed for tool "'||tool||'":'))
+    AND strpos(detail,${marker})>0
     THEN substring(detail FROM strpos(detail,${marker})+char_length(${marker})) END`
   :page.field==='metadata'?'metadata::text':page.field;
  const values=[...params,page.offset+1,page.limit];
