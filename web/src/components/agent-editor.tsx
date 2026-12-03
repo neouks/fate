@@ -1,13 +1,14 @@
 "use client";
 
 import * as React from "react";
-import { openSystemSettings } from "@/lib/system-settings";
 import { AgentPromptTemplateLibrary } from "@/components/agent-prompt-template-library";
+import { useSettingsPanelActive } from "@/components/system-settings/panel-scope";
 import { toast } from "sonner";
 import { EyeIcon, GitCompareIcon, InfoIcon, PencilIcon, RotateCcwIcon, SaveIcon, Trash2Icon, XIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -22,7 +23,6 @@ import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Markdown } from "@/components/markdown";
@@ -30,8 +30,7 @@ import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type { Agent, AgentDetail, AgentTrigger, PromptVar, PromptVersion, SkillItem, Tool } from "@/lib/types";
 
-// AgentEditor is the tabbed editor for one agent, used inside the agents-page
-// drawer (and reused full-page for deep links). Tool authorization has one settings entry.
+// AgentEditor is the tabbed editor for one agent in the agents-page drawer.
 export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?: () => void }) {
   const [detail, setDetail] = React.useState<AgentDetail | null>(null);
   const [versions, setVersions] = React.useState<PromptVersion[]>([]);
@@ -44,7 +43,6 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
 
   const [prompt, setPrompt] = React.useState("");
   const [skillVisible, setSkillVisible] = React.useState<string[]>([]);
-  const [preview, setPreview] = React.useState("");
   const [maxTurns, setMaxTurns] = React.useState("0");
   const [runSecs, setRunSecs] = React.useState("600");
   // "" = 跟随(未绑定)；否则为 profile id 字符串
@@ -96,14 +94,6 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
     reload();
   }, [reload]);
 
-  async function doPreview() {
-    try {
-      const r = await api.previewAgentPrompt(agentKey, prompt);
-      setPreview(r.error ? "渲染错误：" + r.error : r.stages ? r.stages.map(s => `### ${s.phase === "constraints" ? "阶段一：约束与资产" : "阶段二：目标"}\n\n${s.context}\n\n${s.rendered}\n\n**宿主阶段约定**\n\n${s.host_protocol}`).join("\n\n---\n\n") : r.rendered);
-    } catch (e) {
-      setPreview("预览失败：" + (e as Error).message);
-    }
-  }
   async function savePrompt() {
     try {
       const r = await api.saveAgentPrompt(agentKey, prompt);
@@ -212,10 +202,6 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
         {isCustom && <TabsTrigger value="triggers">触发</TabsTrigger>}
       </TabsList>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4">
-        <p className="text-sm text-muted-foreground">内置、自定义和 MCP 工具统一在「工具授权」中管理。</p>
-        <Button variant="outline" size="sm" onClick={() => openSystemSettings("tool-access", agentKey)}>管理工具授权</Button>
-      </div>
       {/* 配置 + 提示词 */}
       <TabsContent value="prompt" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
         <div className="grid gap-4">
@@ -291,30 +277,12 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
           <AgentPromptTemplateLibrary agentKey={agentKey} agentName={detail.agent.name} prompt={prompt}
             onApply={template => {
               setPrompt(template);
-              setPreview("");
               toast.success("已填入提示词编辑器，确认后点击「保存为新版本」生效");
             }} />
 
-          <Textarea aria-label="Agent 提示词" className="font-mono text-xs" rows={16} value={prompt}
-            placeholder="留空则使用内置默认提示词" onChange={(e) => setPrompt(e.target.value)} />
+          <AgentPromptDraft agentKey={agentKey} prompt={prompt} onChange={setPrompt} />
 
           <div className="flex flex-wrap gap-2">
-            <Dialog>
-              <DialogTrigger asChild>
-                <Button variant="outline" size="sm" onClick={doPreview}>
-                  <EyeIcon /> 预览渲染
-                </Button>
-              </DialogTrigger>
-              <DialogContent className="sm:max-w-2xl">
-                <DialogHeader>
-                  <DialogTitle>渲染预览</DialogTitle>
-                  <DialogDescription>{agentKey === "goals" ? "Goals 使用两个独立会话：先提取约束与资产，再仅依据目标栏保存目标。描述、历史和读取工具不会进入第二阶段；自定义配置保留，但不能扩大阶段能力。" : <>所有 {`{{.Var}}`} 已由后端用示例值替换。</>}</DialogDescription>
-                </DialogHeader>
-                <div className="max-h-[60vh] overflow-auto rounded-md border bg-muted/30 p-3">
-                  <Markdown text={preview} />
-                </div>
-              </DialogContent>
-            </Dialog>
             <Button size="sm" onClick={savePrompt}>
               <SaveIcon /> 保存为新版本
             </Button>
@@ -524,6 +492,83 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
         </TabsContent>
       )}
     </Tabs>
+  );
+}
+
+type DraftPreview = { template: string } & ({ text: string } | { error: string });
+
+function AgentPromptDraft({ agentKey, prompt, onChange }: {
+  agentKey: string;
+  prompt: string;
+  onChange: (prompt: string) => void;
+}) {
+  const editorId = React.useId();
+  const titleId = React.useId();
+  const active = useSettingsPanelActive();
+  const [preview, setPreview] = React.useState<DraftPreview>();
+  const hasPrompt = prompt.trim().length > 0;
+  const current = preview?.template === prompt ? preview : undefined;
+
+  React.useEffect(() => {
+    if (!active || !hasPrompt) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await api.previewAgentPrompt(agentKey, prompt, undefined, controller.signal);
+        if (controller.signal.aborted) return;
+        if (result.error) {
+          setPreview({ template: prompt, error: result.error });
+          return;
+        }
+        const text = result.stages?.length
+          ? result.stages.map(({ phase, context, rendered, host_protocol }) =>
+              `### ${phase === "constraints" ? "约束与资产" : phase === "objectives" ? "目标" : "Goals 会话"}\n\n${context}\n\n${rendered}\n\n**宿主阶段约定**\n\n${host_protocol}`,
+            ).join("\n\n---\n\n")
+          : result.rendered;
+        setPreview({ template: prompt, text });
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setPreview({ template: prompt, error: error instanceof Error ? error.message : "无法读取预览" });
+        }
+      }
+    }, 450);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [active, agentKey, hasPrompt, prompt]);
+
+  return (
+    <div className="@container">
+      <div className="grid gap-3 @min-[520px]:grid-cols-2">
+        <Field className="min-w-0 gap-2">
+          <FieldLabel htmlFor={editorId}>Agent 提示词</FieldLabel>
+          <Textarea
+            id={editorId}
+            className="field-sizing-fixed h-72 max-h-none resize-none font-mono text-xs"
+            rows={16}
+            value={prompt}
+            placeholder="留空则使用内置默认提示词"
+            onChange={(event) => onChange(event.target.value)}
+          />
+        </Field>
+        <section className="grid min-w-0 content-start gap-2" aria-labelledby={titleId}>
+          <h2 id={titleId} className="text-sm font-medium">渲染预览</h2>
+          <div className="agent-prompt-preview h-72 overflow-auto rounded-lg border bg-muted/30 p-3" tabIndex={0}>
+            {!hasPrompt ? (
+              <FieldDescription>输入提示词后自动显示预览。</FieldDescription>
+            ) : !current ? (
+              <FieldDescription role="status">正在渲染…</FieldDescription>
+            ) : "error" in current ? (
+              <p role="alert" className="text-sm text-destructive">预览失败：{current.error}</p>
+            ) : (
+              <Markdown text={current.text} allowLink={() => false} />
+            )}
+          </div>
+          <FieldDescription>预览用示例值替换变量，保存时保留占位符。</FieldDescription>
+        </section>
+      </div>
+    </div>
   );
 }
 

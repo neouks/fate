@@ -521,6 +521,7 @@ html[data-font="jetBrainsMono"] body { --font-mono: var(--font-jetbrains-mono), 
 .system-settings-dialog .settings-body { container: system-settings-body / inline-size; }
 .system-settings-panel { min-width: 0; }
 .system-settings-panel h1 { display: none; }
+.system-settings-panel .agent-prompt-preview h1 { display: block; }
 .system-settings-panel [data-slot="table-container"] { overflow-x: auto; }
 .system-settings-panel [class~="lg:columns-2"] { columns: 1; }
 .system-settings-panel [class~="xl:grid-cols-3"],

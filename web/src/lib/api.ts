@@ -1042,8 +1042,11 @@ export const api = {
     get<{ versions: PromptVersion[] }>(`/agents/${key}/prompts`).then((r) => arr(r.versions)),
   agentVariables: (key: string) =>
     get<{ variables: PromptVar[] }>(`/agents/${key}/variables`).then((r) => arr(r.variables)),
-  previewAgentPrompt: (key: string, template: string, sample?: Record<string, string>) =>
-    post<{ rendered: string; error?: string; stages?: {phase:string;rendered:string;host_protocol:string;context:string}[] }>(`/agents/${key}/prompt/preview`, { template, sample }),
+  previewAgentPrompt: (key: string, template: string, sample?: Record<string, string>, signal?: AbortSignal) =>
+    http<{ rendered: string; error?: string; stages?: { phase: string; rendered: string; host_protocol: string; context: string }[] }>(
+      `/agents/${encodeURIComponent(key)}/prompt/preview`,
+      { method: "POST", body: JSON.stringify({ template, sample }), signal },
+    ),
   setAgentSkills: (key: string, skill: string[]) =>
     put<{ ok: boolean }>(`/agents/${key}/visibility`, { skill }),
   agentToolAccess: (key: string) => get<import("./types").AgentToolAccess>(`/agents/${encodeURIComponent(key)}/tool-access`),
