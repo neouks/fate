@@ -405,7 +405,7 @@ function ChatWorkspace() {
     <>
       <div className="fate-chat-brand-row">
         <Link href="/dashboard" className="font-mono font-semibold text-lg">
-          SERIES
+          FATE
         </Link>
         <div className="flex items-center gap-1">
           <Button
@@ -692,7 +692,7 @@ function ChatWorkspace() {
   return (
     <main
       className={cn("fate-chat-shell", !sidebarHidden && "has-session-list", inspectorOpen && wide && "has-inspector")}
-      aria-label="SERIES 会话工作区"
+      aria-label="FATE 会话工作区"
     >
       {!mobile && !sidebarHidden && (
         <aside aria-label="会话列表" className="fate-chat-sessions">

@@ -51,7 +51,7 @@ export function MainContent({ children }: { children: ReactNode }) {
             <SearchDialog />
           </div>
           <div className="flex items-center gap-2">
-            <span className="font-medium text-muted-foreground text-xs">SERIES</span>
+            <span className="font-medium text-muted-foreground text-xs">FATE</span>
             <ThemeSwitcher />
             <AccountSwitcher users={[currentUser]} />
           </div>
