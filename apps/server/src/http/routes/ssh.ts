@@ -24,7 +24,7 @@ function browserOrigin(req: FastifyRequest) {
     const url = new URL(origin);
     if (!validOriginProtocols.has(url.protocol) || url.origin !== origin) return false;
     if (url.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return false;
-    const configured = process.env.SERIES_SSH_BROWSER_ORIGIN;
+    const configured = (process.env.FATE_SSH_BROWSER_ORIGIN ?? process.env.SERIES_SSH_BROWSER_ORIGIN);
     if (configured) return url.origin === new URL(configured).origin;
     const host = req.headers.host;
     return !!host && url.host === new URL(`${url.protocol}//${host}`).host;

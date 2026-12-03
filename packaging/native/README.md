@@ -10,7 +10,7 @@
 - 检查运行时：`fate.exe --check-runtime` 或 `./fate --check-runtime`。
 
 PostgreSQL 16+ 仍需自行准备。配置完成后启动服务，默认访问 `http://127.0.0.1:8787/`。
-已有配置直接复用，无需再次交互。服务部署可使用 `SERIES_PG_DSN` 或 `SERIES_CONFIG` 指定配置。
+已有配置直接复用，无需再次交互。服务部署可使用 `FATE_PG_DSN` 或 `FATE_CONFIG` 指定配置。
 `FATE_BIND` / `FATE_PORT` 设置页面地址和端口，`FATE_DATA_DIR` 设置数据目录；默认配置、数据位于运行包根目录。
 按 Ctrl+C 停止。升级时保留 `config.json`、`data/` 和 PostgreSQL 数据库。
 

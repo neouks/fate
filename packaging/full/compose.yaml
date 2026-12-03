@@ -24,7 +24,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      SERIES_PG_DSN: postgres://fate:${POSTGRES_PASSWORD}@postgres:5432/fate?sslmode=disable
+      FATE_PG_DSN: postgres://fate:${POSTGRES_PASSWORD}@postgres:5432/fate?sslmode=disable
     ports:
       - "${FATE_BIND:-127.0.0.1}:${FATE_PORT:-8787}:8787"
     volumes:

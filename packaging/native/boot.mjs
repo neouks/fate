@@ -6,7 +6,7 @@ import {createInterface} from 'node:readline/promises';
 
 const resources = path.dirname(fileURLToPath(import.meta.url));
 const root = path.dirname(resources);
-const configPath = path.resolve(root, process.env.SERIES_CONFIG || 'config.json');
+const configPath = path.resolve(root, (process.env.FATE_CONFIG ?? process.env.SERIES_CONFIG) || 'config.json');
 const manifest = JSON.parse(fs.readFileSync(path.join(root, 'release.json'), 'utf8'));
 const require = createRequire(path.join(resources, 'apps/server/package.json'));
 
@@ -17,7 +17,7 @@ function readConfig() {
 }
 
 async function configure(config) {
-  if (!process.stdin.isTTY) throw new Error('请在终端运行 fate --configure 配置数据库，或设置 SERIES_PG_DSN。');
+  if (!process.stdin.isTTY) throw new Error('请在终端运行 fate --configure 配置数据库，或设置 FATE_PG_DSN。');
   const rl = createInterface({input: process.stdin, output: process.stdout, terminal: true});
   const abort = new AbortController();
   rl.on('SIGINT', () => abort.abort());
@@ -75,7 +75,7 @@ try {
       await configure(config);
     } else {
       const db = config.database;
-      if (!process.env.SERIES_PG_DSN && !(db?.dsn || (db?.host && db?.user && db?.dbname && db.password !== 'replace-with-your-password')))
+      if (!(process.env.FATE_PG_DSN ?? process.env.SERIES_PG_DSN) && !(db?.dsn || (db?.host && db?.user && db?.dbname && db.password !== 'replace-with-your-password')))
         config = await configure(config);
       const port = Number(process.env.FATE_PORT || config.server?.port || 8787);
       const host = process.env.FATE_BIND || config.server?.host || '127.0.0.1';
@@ -84,8 +84,8 @@ try {
       const data = path.resolve(root, process.env.FATE_DATA_DIR || 'data');
       fs.mkdirSync(data, {recursive: true});
       const entry = path.join(resources, 'apps/server/dist/index.js');
-      Object.assign(process.env, {SERIES_CONFIG: configPath, SERIES_STATIC_DIR: path.join(resources, 'web/out'),
-        SERIES_SKILL_DIR: path.join(root, 'skills'),
+      Object.assign(process.env, {FATE_CONFIG: configPath, FATE_STATIC_DIR: path.join(resources, 'web/out'),
+        FATE_SKILL_DIR: path.join(root, 'skills'),
         PATH: path.dirname(process.execPath) + path.delimiter + (process.env.PATH || '')});
       process.chdir(data);
       process.argv = [process.execPath, entry, '-addr', `${host}:${port}`, '-proxy', '127.0.0.1:0', '-data', data];

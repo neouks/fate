@@ -68,7 +68,7 @@ def main():
     run(*compose, "version")
     # Compose interpolates the database password even when only building.
     env.setdefault("POSTGRES_PASSWORD", secrets.token_hex(24))
-    run(*compose, "build", "series")
+    run(*compose, "build", "fate")
 
 
 if __name__ == "__main__":

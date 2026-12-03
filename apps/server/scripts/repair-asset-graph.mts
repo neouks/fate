@@ -2,8 +2,8 @@ import pg from "pg";
 import { writeFileSync } from "node:fs";
 import { Database } from "../src/db/index.js";
 import { repairAssetGraph } from "../src/db/asset-repair.js";
-const dsn = process.env.SERIES_PG_DSN;
-if (!dsn) throw new Error("明确指定 SERIES_PG_DSN；先在副本预演并备份");
+const dsn = (process.env.FATE_PG_DSN ?? process.env.SERIES_PG_DSN);
+if (!dsn) throw new Error("明确指定 FATE_PG_DSN；先在副本预演并备份");
 const db = new Database(new pg.Pool({ connectionString: dsn }));
 try {
 	const result = await repairAssetGraph(db, process.argv.includes("--apply"));

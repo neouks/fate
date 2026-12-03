@@ -2,10 +2,10 @@
   "database": {
     "host": "127.0.0.1",
     "port": 5433,
-    "user": "series",
+    "user": "fate",
     "password": "",
-    "dbname": "series",
+    "dbname": "fate",
     "sslmode": "disable"
   },
-  "skill_dir": "/opt/series/skills"
+  "skill_dir": "/opt/fate/skills"
 }

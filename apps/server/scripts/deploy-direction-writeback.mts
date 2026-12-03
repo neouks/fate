@@ -34,7 +34,7 @@ const invariant=async(d:Database)=>(await d.query(`SELECT
  (SELECT md5(string_agg(id::text||':'||payload::text,',' ORDER BY id)) FROM exploration_nodes WHERE kind IN('fact','finding')) evidence_digest,
  (SELECT md5(string_agg(id::text||':'||template_text,',' ORDER BY id)) FROM agent_prompts) prompts_digest`)).rows[0];
 manifest.before_migration=await invariant(db);manifest.backup_bytes=statSync(path.join(backup,'database.dump')).size;save();await db.close();
-process.env.SERIES_PG_DSN=dsn;const migrated=await openDatabase();
+process.env.FATE_PG_DSN=dsn;const migrated=await openDatabase();
 // The old executor did not stamp resumability on task pause. Bridge only the
 // specific in-flight attempts we stopped, never completed/cancelled history.
 for(const row of active)await migrated.query("UPDATE exploration_nodes SET payload=payload||'{\"resume_requested\":true}'::jsonb WHERE id=$1 AND state='open' AND payload->'execution_stop'->>'reason'='task_paused' AND payload->>'cancelled_by_user' IS DISTINCT FROM 'true'",[row.id]);
@@ -51,7 +51,7 @@ for(const row of previousSelections){
 const count=(await migrated.query('SELECT count(*) FROM agent_prompts')).rows[0]!.count;await migrateSeriesPlannerPrompt(migrated);await migrateDirectionWriteback(migrated);if((await migrated.query('SELECT count(*) FROM agent_prompts')).rows[0]!.count!==count)throw new Error('Prompt migration not idempotent');
 manifest.prompt_history=(await migrated.query("SELECT p.id,p.version,p.note,p.updated_by FROM agents a JOIN agent_prompts p ON p.agent_id=a.id WHERE a.key='planner' ORDER BY version DESC LIMIT 3")).rows;await migrated.close();save();
 if(staged){renameSync(path.join(cwd,'dist'),path.join(backup,'previous-dist'));renameSync(staged,path.join(cwd,'dist'));}
-const log=openSync(path.join(backup,'server.log'),'a',0o600),child=spawn(process.execPath,['dist/index.js','-addr','127.0.0.1:8787','-proxy','127.0.0.1:8788'],{cwd,env:{...process.env,SERIES_PG_DSN:dsn,SERIES_VERSION:manifest.version},detached:true,stdio:['ignore',log,log]});child.unref();closeSync(log);manifest.new_pid=child.pid;save();
+const log=openSync(path.join(backup,'server.log'),'a',0o600),child=spawn(process.execPath,['dist/index.js','-addr','127.0.0.1:8787','-proxy','127.0.0.1:8788'],{cwd,env:{...process.env,FATE_PG_DSN:dsn,FATE_VERSION:manifest.version},detached:true,stdio:['ignore',log,log]});child.unref();closeSync(log);manifest.new_pid=child.pid;save();
 await wait(async()=>{try{return (await get('/api/health')).version===manifest.version;}catch{return false;}});
 for(const id of resumed)await post(`/api/tasks/${id}/resume`);
 manifest.after_tasks=await Promise.all(states.map(async r=>{const v=await get(`/api/tasks/${r.id}`);return {id:r.id,status:v.status,paused:v.paused,queued:v.queued};}));for(const before of states.filter(r=>r.paused)){if(!manifest.after_tasks.find((r:any)=>r.id===before.id)?.paused)throw new Error('Original paused task resumed unexpectedly: '+before.id);}

@@ -1,5 +1,5 @@
 {
-  "_comment": "配置本机 PostgreSQL 16+。也可用环境变量 SERIES_PG_DSN 覆盖 database。",
+  "_comment": "配置本机 PostgreSQL 16+。也可用环境变量 FATE_PG_DSN 覆盖 database。",
   "server": {
     "host": "127.0.0.1",
     "port": 8787

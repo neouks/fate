@@ -1,11 +1,11 @@
 {
-  "_comment": "TS 重构版开发配置：本地 docker 容器 series-ts-pg (127.0.0.1:5433)。此文件已被 .gitignore 排除。",
+  "_comment": "FATE 本地开发配置，对应 Docker 容器 fate-pg (127.0.0.1:5433)。",
   "database": {
     "host": "127.0.0.1",
     "port": 5433,
-    "user": "series",
-    "password": "series",
-    "dbname": "series",
+    "user": "fate",
+    "password": "fate",
+    "dbname": "fate",
     "sslmode": "disable"
   },
   "skill_dir": "../../skills",

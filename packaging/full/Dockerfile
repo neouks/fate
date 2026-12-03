@@ -8,7 +8,7 @@ COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY patches ./patches
 COPY apps/server/package.json ./apps/server/package.json
 COPY apps/server/scripts ./apps/server/scripts
-RUN pnpm install --frozen-lockfile --filter @series/server...
+RUN pnpm install --frozen-lockfile --filter @fate/server...
 
 COPY apps/server/src ./apps/server/src
 COPY apps/server/tsconfig.json ./apps/server/tsconfig.json
@@ -30,14 +30,14 @@ COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY patches ./patches
 COPY apps/server/package.json ./apps/server/package.json
 COPY apps/server/scripts ./apps/server/scripts
-RUN pnpm install --frozen-lockfile --filter @series/server...
+RUN pnpm install --frozen-lockfile --filter @fate/server...
 
 FROM node:22-alpine
 RUN apk add --no-cache bash curl ripgrep fd vim jq nmap
 WORKDIR /app/data
 ENV NODE_ENV=production \
-    SERIES_STATIC_DIR=/app/web-dist \
-    SERIES_SKILL_DIR=/app/skills
+    FATE_STATIC_DIR=/app/web-dist \
+    FATE_SKILL_DIR=/app/skills
 COPY --from=runtime-deps /repo/node_modules /app/node_modules
 COPY --from=build /repo/apps/server/dist /app/apps/server/dist
 COPY --from=runtime-deps /repo/apps/server/node_modules /app/apps/server/node_modules

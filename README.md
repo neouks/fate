@@ -1,6 +1,6 @@
 <div align="center">
 
-# SERIES（pi 重构版）
+# FATE（pi 重构版）
 
 AI 自主渗透测试系统 —— TypeScript / Node 22 + [pi SDK](https://github.com/earendil-works/pi)（@earendil-works/pi-coding-agent）+ Next.js 前端 + PostgreSQL
 
@@ -36,7 +36,7 @@ Windows 双击 `fate.bat`，或在终端运行它。按菜单依次选择：
 
 本地可执行包首次启动填写数据库配置和页面访问端口，密码正常显示，保存到 `config.json`。
 之后运行 `./fate --configure`（Windows 为 `fate.exe --configure`）修改端口，重新启动生效。
-PostgreSQL 16+ 需手动准备，也可使用 `SERIES_PG_DSN`；`FATE_PORT` 环境变量可覆盖配置中的端口。
+PostgreSQL 16+ 需手动准备，也可使用 `FATE_PG_DSN`；`FATE_PORT` 环境变量可覆盖配置中的端口。
 
 Docker 运行包的启动脚本询问并保存页面端口到 `.env`，自动导入应用镜像并拉取 PostgreSQL；已有数据库配置保留。
 再次运行启动脚本即可修改端口。`docker compose logs -f fate` 查看日志，`docker compose down` 停止服务。
@@ -59,20 +59,24 @@ release 输出到 `artifacts/`，文件名带目标架构：
 
 # 2) 本地开发
 pnpm install
-docker run -d --name series-ts-pg -e POSTGRES_USER=series -e POSTGRES_PASSWORD=series \
-  -e POSTGRES_DB=series -p 127.0.0.1:5433:5432 postgres:16-alpine
+docker run -d --name fate-pg -e POSTGRES_USER=fate -e POSTGRES_PASSWORD=fate \
+  -e POSTGRES_DB=fate -p 127.0.0.1:5433:5432 postgres:16-alpine
 cd apps/server && npx tsx src/index.ts -addr 127.0.0.1:8787   # API + 出口网关(:8788)
 cd web && npm run dev                                          # 前端 :5173（/api 反代 8787）
 ```
 
-配置：`SERIES_PG_DSN` 环境变量或 `config.json`（见 `config.example.json`）；LLM 在
+配置：`FATE_PG_DSN` 环境变量或 `config.json`（见 `config.example.json`）；LLM 在
 系统配置页填 profile，按服务商选择 OpenAI Chat Completions、OpenAI Responses 或 Anthropic 协议。
+
+从旧版升级时，使用 `FATE` 和原密码登录。现有数据库连接和签名密钥可直接沿用，旧登录令牌在原有效期内可用。新的环境变量使用 `FATE_` 前缀，运行时仍识别旧前缀。本地开发如果继续使用原数据库，可用 `FATE_PG_DSN` 或 `FATE_CONFIG` 指定原来的连接。
+
+根目录 Compose 的应用服务改名为 `fate`。已有部署应先用旧版 Compose 配置停止旧应用服务，沿用原项目名、数据库卷和数据库账号。若原部署依赖旧版的数据库默认值，在 `.env` 中明确填写原 `POSTGRES_USER` 和 `POSTGRES_DB` 后再启动。
 
 独立对话 `/chat` 使用 FATE 的 Agent、模型配置与对话历史，支持新建和恢复会话、切换模型，以及查看上下文和用量。
 
 工作区的「服务器交互」提供网页 SSH 终端和 SFTP 文件管理。Fate 后端需要能直连目标的 SSH 端口。首次连接时，请通过可信渠道核对 SSH 主机指纹。选择记住凭据时，加密密钥位于持久数据目录的 `ssh-credentials.key`，恢复数据库时需同时恢复该密钥。
 
-远程访问请使用 HTTPS，反向代理需保留原始 `Host` 并转发 `/api/ssh/` 的 WebSocket 升级。若代理重写 `Host`，可用 `SERIES_SSH_BROWSER_ORIGIN` 指定浏览器使用的完整站点来源，例如 `https://fate.example.org`。
+远程访问请使用 HTTPS，反向代理需保留原始 `Host` 并转发 `/api/ssh/` 的 WebSocket 升级。若代理重写 `Host`，可用 `FATE_SSH_BROWSER_ORIGIN` 指定浏览器使用的完整站点来源，例如 `https://fate.example.org`。
 
 ## 仓库布局
 

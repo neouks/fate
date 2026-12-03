@@ -8,10 +8,10 @@ import tempfile
 
 def configure_database(root, env):
     env = env.copy()
-    if env.get("SERIES_PG_DSN"):
+    if env.get("FATE_PG_DSN", env.get("SERIES_PG_DSN")):
         if input("已设置数据库环境变量，直接使用？[Y/n]：").strip().lower() != "n":
             return env
-    config_path = Path(root) / env.get("SERIES_CONFIG", "config.json")
+    config_path = Path(root) / env.get("FATE_CONFIG", env.get("SERIES_CONFIG", "config.json"))
     config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
     if not isinstance(config, dict):
         raise ValueError("config.json 必须为 JSON 对象。")
@@ -20,6 +20,7 @@ def configure_database(root, env):
         raise ValueError("database 必须为 JSON 对象。")
     if (saved.get("dsn") or all(saved.get(key) for key in ("host", "user", "dbname"))) and saved.get("password") != "replace-with-your-password":
         if input("已保存数据库配置，直接使用？[Y/n]：").strip().lower() != "n":
+            env.pop("FATE_PG_DSN", None)
             env.pop("SERIES_PG_DSN", None)
             return env
     print("请先在本机或远端准备 PostgreSQL 16+ 数据库及账户。")
@@ -57,7 +58,8 @@ def configure_database(root, env):
     finally:
         if temporary:
             temporary.unlink(missing_ok=True)
+    env.pop("FATE_PG_DSN", None)
     env.pop("SERIES_PG_DSN", None)
-    env["SERIES_CONFIG"] = str(config_path.resolve())
+    env["FATE_CONFIG"] = str(config_path.resolve())
     print("数据库配置已保存。")
     return env

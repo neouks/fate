@@ -33,7 +33,7 @@ cpSync(path.join(cwd,'data'),path.join(backup,'data'),{recursive:true});
 for(const file of ['config.json','jwt.key'])cpSync(path.join(cwd,file),path.join(backup,file));
 cpSync(path.join(cwd,'dist'),path.join(backup,'release-dist'),{recursive:true});
 manifest.backup_bytes=statSync(path.join(backup,'database.dump')).size;save();await db.close();
-process.env.SERIES_PG_DSN=dsn;
+process.env.FATE_PG_DSN=dsn;
 for(let pass=1;pass<=2;pass++){
  const migrated=await openDatabase();
  try{
@@ -48,7 +48,7 @@ for(let pass=1;pass<=2;pass++){
 const key=readFileSync(path.join(cwd,'jwt.key'),'utf8').trim(),headers={authorization:`Bearer ${signJWT(key)}`};
 const get=async(route:string)=>{const r=await fetch('http://127.0.0.1:8787'+route,{headers,signal:AbortSignal.timeout(5000)});if(!r.ok)throw new Error(`GET ${route}: ${r.status}`);return r.json() as Promise<any>;};
 const log=openSync(path.join(backup,'server.log'),'a',0o600);
-const child=spawn(process.execPath,['dist/index.js','-addr','127.0.0.1:8787','-proxy','127.0.0.1:8788'],{cwd,env:{...process.env,SERIES_PG_DSN:dsn,SERIES_VERSION:manifest.version},detached:true,stdio:['ignore',log,log]});
+const child=spawn(process.execPath,['dist/index.js','-addr','127.0.0.1:8787','-proxy','127.0.0.1:8788'],{cwd,env:{...process.env,FATE_PG_DSN:dsn,FATE_VERSION:manifest.version},detached:true,stdio:['ignore',log,log]});
 child.unref();closeSync(log);manifest.new_pid=child.pid;save();
 let healthy=false;
 for(let i=0;i<120;i++){try{healthy=(await get('/api/health')).version===manifest.version;}catch{}if(healthy)break;await new Promise(r=>setTimeout(r,500));}

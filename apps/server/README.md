@@ -1,4 +1,4 @@
-# SERIES TypeScript 后端
+# FATE TypeScript 后端
 
 后端以 pi SDK 1.3.0 管理模型、会话、工具执行与扩展生命周期，以 PostgreSQL 保存双图黑板和任务状态。Engine 负责调度，不能把领域状态机交给模型会话隐式决定。完整对照见 [迁移复核](../../docs/pi-core-reconciliation-20261017.md)。
 
@@ -9,16 +9,16 @@
 pnpm install
 
 # 本地 PostgreSQL（已有容器时不要重复创建）
-docker run -d --name series-ts-pg -e POSTGRES_USER=series -e POSTGRES_PASSWORD=series \
-  -e POSTGRES_DB=series -p 127.0.0.1:5433:5432 postgres:16-alpine
+docker run -d --name fate-pg -e POSTGRES_USER=fate -e POSTGRES_PASSWORD=fate \
+  -e POSTGRES_DB=fate -p 127.0.0.1:5433:5432 postgres:16-alpine
 
 cd apps/server
 npx tsx src/index.ts -addr 127.0.0.1:18787
-npm test
+pnpm exec tsx --test src/http/auth.test.ts
 npm run build
 ```
 
-配置来自 `config.json` 或 `SERIES_PG_DSN`、`SERIES_CONFIG`、`SERIES_SKILL_DIR`。首次进入 `POST /api/auth/init` 设置口令。测试默认连接 `series_test`，可用 `SERIES_TEST_PG_DSN` 指定专用测试库；不要指向业务数据库，集成测试会修改配置和清理夹具。
+配置来自 `config.json` 或 `FATE_PG_DSN`、`FATE_CONFIG`、`FATE_SKILL_DIR`。首次进入 `POST /api/auth/init` 设置口令。需要数据库的集成测试应通过各测试使用的环境变量指定独立测试库。
 
 ## 模块与职责
 

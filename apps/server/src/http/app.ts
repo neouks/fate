@@ -69,7 +69,7 @@ export interface AppDeps {
 export function buildApp(deps: AppDeps): FastifyInstance {
   const app = Fastify({
     logger: {
-      level: process.env.SERIES_LOG_LEVEL ?? "info",
+      level: process.env.FATE_LOG_LEVEL ?? process.env.SERIES_LOG_LEVEL ?? "info",
       serializers:{req:(req)=>({method:req.method,url:req.url?.replace(/([?&](?:token|ticket)=)[^&]*/g,'$1[redacted]'),host:req.headers.host,remoteAddress:req.ip})},
     },
     bodyLimit: 64 * 1024 * 1024,
@@ -118,10 +118,10 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     streams:activityStreamMetrics(),live_producers:liveStreamMetrics(),usage_outbox:usageOutboxMetrics(deps.db),memory:process.memoryUsage(),event_loop_ms:{p50:loopDelay.percentile(50)/1e6,p95:loopDelay.percentile(95)/1e6,p99:loopDelay.percentile(99)/1e6,max:loopDelay.max/1e6}}));
 
   // Prefer a live Next frontend when configured; API handlers stay local.
-  const frontendURL = process.env.SERIES_FRONTEND_URL ?? loadConfig().frontend_url;
+  const frontendURL = process.env.FATE_FRONTEND_URL ?? process.env.SERIES_FRONTEND_URL ?? loadConfig().frontend_url;
   if (frontendURL) registerFrontendProxy(app, frontendURL);
   const staticDir = frontendURL ? undefined : (
-    process.env.SERIES_STATIC_DIR ??
+    process.env.FATE_STATIC_DIR ?? process.env.SERIES_STATIC_DIR ??
     [
       path.join(process.cwd(), "web", "out"),
       path.join(process.cwd(), "..", "..", "web", "out"),

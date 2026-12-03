@@ -1,7 +1,7 @@
 import {captureConsole} from './http/routes/logs.js';
 import {configureUsageOutbox,replayUsageOutbox,closeUsageOutbox} from './pi/usage-meter.js';
 import { makeModelResolver } from "./pi/modelResolver.js";
-// SERIES TS 后端入口：解析启动参数，打开数据库（含幂等迁移），构造引擎（模型源 =
+// FATE TS 后端入口：解析启动参数，打开数据库（含幂等迁移），构造引擎（模型源 =
 // 激活 llm_profile → pi-ai 自定义 provider），监听 HTTP。
 // 出口网关（:8788）随 -proxy 启动；本入口的职责与 Go 版 cmd/series/main.go 对齐（去除 selfupdate）。
 
@@ -19,7 +19,7 @@ import type { ModelSource } from "./agent/roles.js";
 
 // Source and compiled entry points both sit one level below the package manifest.
 // Keep the product version separate from deployment dates and Git commit IDs.
-const VERSION: string = process.env.SERIES_VERSION ?? JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+const VERSION: string = (process.env.FATE_VERSION ?? process.env.SERIES_VERSION) ?? JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
 interface Flags {
   addr: string;
@@ -104,10 +104,10 @@ async function main(): Promise<void> {
 
   await app.listen({ host: listenHost, port: listenPort });
   console.log(
-    `SERIES ${VERSION} (pi refactor) listening on ${listenHost}:${listenPort} (data=${flags.dataDir}, workers=${workers}, egress=${flags.proxy || "disabled"})`,
+    `FATE ${VERSION} (pi refactor) listening on ${listenHost}:${listenPort} (data=${flags.dataDir}, workers=${workers}, egress=${flags.proxy || "disabled"})`,
   );
 
-  if (process.env.SERIES_DISABLE_SCHEDULER === "1") {
+  if ((process.env.FATE_DISABLE_SCHEDULER ?? process.env.SERIES_DISABLE_SCHEDULER) === "1") {
     console.log("[engine] 自动调度已关闭，仅提供页面和 API 调试服务");
   } else {
     engine.startScheduler();

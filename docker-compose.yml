@@ -2,20 +2,20 @@ services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-series}
+      POSTGRES_USER: ${POSTGRES_USER:-fate}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 .env 设置 POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB:-series}
+      POSTGRES_DB: ${POSTGRES_DB:-fate}
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-series} -d ${POSTGRES_DB:-series}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fate} -d ${POSTGRES_DB:-fate}"]
       interval: 5s
       timeout: 3s
       retries: 10
     restart: unless-stopped
 
-  series:
-    image: series-ts:${SERIES_TAG:-local}
+  fate:
+    image: fate:${FATE_TAG:-${SERIES_TAG:-local}}
     build:
       context: .
       dockerfile: packaging/full/Dockerfile
@@ -24,7 +24,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      SERIES_PG_DSN: postgres://${POSTGRES_USER:-series}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-series}?sslmode=disable
+      FATE_PG_DSN: postgres://${POSTGRES_USER:-fate}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-fate}?sslmode=disable
     ports:
       - "${FATE_BIND:-127.0.0.1}:${FATE_PORT:-8787}:8787"
     volumes:

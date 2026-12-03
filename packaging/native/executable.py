@@ -74,7 +74,7 @@ def prune_release(output, target):
 
     # pnpm's workspace link was dereferenced during copying: the real server
     # already lives in resources/apps/server, including its nested dependencies.
-    remove(modules / "@series/server")
+    remove(modules / "@fate/server")
     pty = modules / "node-pty"
     if (pty / "prebuilds").is_dir():
         for platform_dir in (pty / "prebuilds").iterdir():
@@ -156,7 +156,7 @@ def desktop(source, output, target, runtime):
         shutil.rmtree(source / folder, ignore_errors=True)
     npx = node_bin / ("npx.cmd" if target.startswith("win32-") else "npx")
     subprocess.run([str(npx), "--yes", "pnpm@12.14.0", "install", "--frozen-lockfile", "--prod",
-                    "--node-linker=hoisted", "--filter", "@series/server..."],
+                    "--node-linker=hoisted", "--filter", "@fate/server..."],
                    cwd=source, env=env, shell=os.name == "nt", check=True)
     assemble(source, output, target, runtime)
     entry = output / ("fate.exe" if target.startswith("win32-") else "fate")

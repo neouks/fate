@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(process.env.FATE_ROOT || path.dirname(fileURLToPath(import.meta.url)));
-const configPath = path.resolve(root, process.env.SERIES_CONFIG || 'config.json');
+const configPath = path.resolve(root, (process.env.FATE_CONFIG ?? process.env.SERIES_CONFIG) || 'config.json');
 const minimumNode = [22, 19, 0];
 
 function nodeSupported() {
@@ -29,7 +29,7 @@ function run(command, args, cwd, extraEnv = {}) {
 
 function installServer() {
   const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx';
-  run(npx, ['--yes', 'pnpm@12.14.0', 'install', '--frozen-lockfile', '--filter', '@series/server...'], root);
+  run(npx, ['--yes', 'pnpm@12.14.0', 'install', '--frozen-lockfile', '--filter', '@fate/server...'], root);
 }
 
 function build() {
@@ -64,14 +64,14 @@ function readConfig() {
       copyFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'config.example.json'), configPath);
       console.error(`Created ${configPath}. Set its PostgreSQL credentials, then run the launcher again.`);
     }
-    if (!process.env.SERIES_PG_DSN) process.exit(2);
+    if (!(process.env.FATE_PG_DSN ?? process.env.SERIES_PG_DSN)) process.exit(2);
   }
   const config = existsSync(configPath) ? JSON.parse(readFileSync(configPath, 'utf8')) : {};
-  if (!process.env.SERIES_PG_DSN && config.database?.password === 'replace-with-your-password') {
-    throw new Error(`Set database.password in ${configPath}, or set SERIES_PG_DSN`);
+  if (!(process.env.FATE_PG_DSN ?? process.env.SERIES_PG_DSN) && config.database?.password === 'replace-with-your-password') {
+    throw new Error(`Set database.password in ${configPath}, or set FATE_PG_DSN`);
   }
-  if (!process.env.SERIES_PG_DSN && !config.database) {
-    throw new Error(`Set database in ${configPath}, or set SERIES_PG_DSN`);
+  if (!(process.env.FATE_PG_DSN ?? process.env.SERIES_PG_DSN) && !config.database) {
+    throw new Error(`Set database in ${configPath}, or set FATE_PG_DSN`);
   }
   const host = process.env.FATE_BIND || config.server?.host || '127.0.0.1';
   if (!/^[a-zA-Z0-9.-]+$/.test(host)) throw new Error('server.host must be an IPv4 address or hostname');
@@ -99,9 +99,9 @@ function start(config = readConfig()) {
     stdio: 'inherit',
     env: {
       ...process.env,
-      SERIES_CONFIG: configPath,
-      SERIES_STATIC_DIR: path.join(root, 'web/out'),
-      SERIES_SKILL_DIR: path.join(root, 'skills'),
+      FATE_CONFIG: configPath,
+      FATE_STATIC_DIR: path.join(root, 'web/out'),
+      FATE_SKILL_DIR: path.join(root, 'skills'),
     },
   });
   console.log(`Fate starting at http://${config.host}:${config.httpPort}/`);

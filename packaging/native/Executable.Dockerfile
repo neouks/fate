@@ -6,7 +6,7 @@ COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY patches ./patches
 COPY apps/server/package.json ./apps/server/package.json
 COPY apps/server/scripts ./apps/server/scripts
-RUN pnpm install --frozen-lockfile --prod --node-linker=hoisted --filter @series/server...
+RUN pnpm install --frozen-lockfile --prod --node-linker=hoisted --filter @fate/server...
 COPY apps/server/dist ./apps/server/dist
 COPY web/out ./web/out
 COPY LICENSE ./LICENSE

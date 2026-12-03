@@ -3,7 +3,7 @@ import { Worker } from 'node:worker_threads';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-const dir = await mkdtemp(join(tmpdir(), 'series-web-schemas-'));
+const dir = await mkdtemp(join(tmpdir(), 'fate-web-schemas-'));
 const worker = new Worker(new URL('../src/search/web-access-worker.mjs', import.meta.url), {
   env: { PATH: process.env.PATH, PI_CODING_AGENT_DIR: dir, PI_WEB_ACCESS_CACHE_ROOT: dir },
   workerData: { configDir: dir, config: { webSearch: { allowedProviders: ['deepseek', 'exa', 'brave', 'tavily', 'bocha', 'jina', 'searxng', 'duckduckgo'] }, tools: { sourceCheck: { enabled: false } }, toolActivation: 'none', toolExposure: 'direct', maxInlineContentChars: 12000, fetch: { allowedModes: ['readable', 'raw'] } } },
