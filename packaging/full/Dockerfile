@@ -12,7 +12,6 @@ RUN pnpm install --frozen-lockfile --filter @series/server...
 
 COPY apps/server/src ./apps/server/src
 COPY apps/server/tsconfig.json ./apps/server/tsconfig.json
-COPY integrations ./integrations
 RUN pnpm --dir apps/server build
 
 COPY web/package.json web/package-lock.json ./web/
@@ -33,19 +32,14 @@ COPY apps/server/package.json ./apps/server/package.json
 COPY apps/server/scripts ./apps/server/scripts
 RUN pnpm install --frozen-lockfile --filter @series/server...
 
-COPY --from=build /repo/apps/server/pi-web ./apps/server/pi-web
-RUN cd apps/server/pi-web && rm -rf node_modules && npm ci --omit=dev --no-audit --no-fund
-
 FROM node:22-alpine
 RUN apk add --no-cache bash curl ripgrep fd vim jq nmap
 WORKDIR /app/data
 ENV NODE_ENV=production \
-    PI_CODING_AGENT_DIR=/app/data/pi-agent \
     SERIES_STATIC_DIR=/app/web-dist \
     SERIES_SKILL_DIR=/app/skills
 COPY --from=runtime-deps /repo/node_modules /app/node_modules
 COPY --from=build /repo/apps/server/dist /app/apps/server/dist
-COPY --from=runtime-deps /repo/apps/server/pi-web /app/apps/server/pi-web
 COPY --from=runtime-deps /repo/apps/server/node_modules /app/apps/server/node_modules
 COPY --from=build /repo/apps/server/package.json /app/apps/server/package.json
 COPY --from=build /repo/web/out /app/web-dist

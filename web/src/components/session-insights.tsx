@@ -193,7 +193,7 @@ export function SessionInsights({ value, onClose }: { value: Insights; onClose: 
   const prices = value.rates[model] ?? emptyRates;
   return (
     <>
-      <header className="pi-web-inspector-head">
+      <header className="fate-chat-inspector-head">
         <div>
           <h2 className="font-semibold text-sm">会话信息</h2>
           <p className="text-muted-foreground text-xs">上下文与消费预估</p>
@@ -208,8 +208,8 @@ export function SessionInsights({ value, onClose }: { value: Insights; onClose: 
             用量读取失败：{value.error}
           </p>
         )}
-        <section className="pi-web-info-card">
-          <p className="pi-web-card-label">最近请求上下文 · 快照</p>
+        <section className="fate-chat-info-card">
+          <p className="fate-chat-card-label">最近请求上下文 · 快照</p>
           <p className="mt-2 font-semibold text-xl tabular-nums">
             {value.contextTokens?.toLocaleString("zh-CN") ?? "—"}{" "}
             <span className="text-muted-foreground text-sm">/ {value.capacity?.toLocaleString("zh-CN") ?? "—"}</span>
@@ -239,9 +239,9 @@ export function SessionInsights({ value, onClose }: { value: Insights; onClose: 
             刷新用量
           </Button>
         </section>
-        <section className="pi-web-info-card">
-          <p className="pi-web-card-label">整段会话用量</p>
-          <dl className="pi-web-stat-list">
+        <section className="fate-chat-info-card">
+          <p className="fate-chat-card-label">整段会话用量</p>
+          <dl className="fate-chat-stat-list">
             {(
               [
                 ["非缓存输入", value.metrics.uncached],
@@ -262,8 +262,8 @@ export function SessionInsights({ value, onClose }: { value: Insights; onClose: 
               : "按请求账本统计，缓存不重复计入。"}
           </p>
         </section>
-        <section className="pi-web-info-card pi-web-cost-card">
-          <p className="pi-web-card-label">累计费用估算 · USD</p>
+        <section className="fate-chat-info-card fate-chat-cost-card">
+          <p className="fate-chat-card-label">累计费用估算 · USD</p>
           <p className="mt-2 font-semibold text-2xl">{formatUSD(value.cost)}</p>
           <p className="mt-2 text-muted-foreground text-xs">按下方自定义单价计算；不包含草稿。供应商实际账单为准。</p>
           <div className="mt-4 flex justify-between text-sm">
@@ -274,8 +274,8 @@ export function SessionInsights({ value, onClose }: { value: Insights; onClose: 
             沿用最近上下文，假设输入不命中缓存；模型切换、附件及工具调用不在此预算内。
           </p>
         </section>
-        <section className="pi-web-info-card">
-          <p className="pi-web-card-label mb-3">估算单价 · USD / 百万 tokens</p>
+        <section className="fate-chat-info-card">
+          <p className="fate-chat-card-label mb-3">估算单价 · USD / 百万 tokens</p>
           {!model ? (
             <p className="text-muted-foreground text-xs">配置模型或产生请求后可设置单价。</p>
           ) : (

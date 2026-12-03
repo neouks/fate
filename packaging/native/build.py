@@ -28,7 +28,7 @@ PACKAGE_FILES = (
     "start.cmd", "start.py", "database.py", "build-package.sh", "build-package.cmd", "build.py", "README.md",
 )
 DIRECTORIES = (
-    "patches", "integrations", "apps/server/src", "web/src", "web/public", "web/media", "skills",
+    "patches", "apps/server/src", "web/src", "web/public", "web/media", "skills",
 )
 TARGETS = ("linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win32-x64", "win32-arm64")
 
@@ -107,7 +107,7 @@ def main() -> None:
         if linux:
             native = workspace / "packaging/native"
             shutil.copytree(HERE, native, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-            (workspace / ".dockerignore").write_text(".cache\n**/node_modules\n**/.next\n!apps/server/pi-web/.next\n!apps/server/pi-web/.next/**\n**/__pycache__\n")
+            (workspace / ".dockerignore").write_text("**/node_modules\n**/.next\n**/__pycache__\n")
             arch = "amd64" if args.target.endswith("x64") else "arm64"
             tag = "fate-native-build:" + uuid.uuid4().hex
             container = None

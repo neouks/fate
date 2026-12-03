@@ -11,7 +11,6 @@ COPY patches ./patches
 COPY apps/server/package.json apps/server/pnpm-lock.yaml* ./apps/server/
 RUN pnpm install --frozen-lockfile=false --filter @series/server... || pnpm install --filter @series/server...
 COPY apps/server ./apps/server
-COPY integrations ./integrations
 COPY web/package.json web/package-lock.json* ./web/
 RUN cd web && npm install --no-audit --no-fund
 COPY web ./web
@@ -20,14 +19,13 @@ RUN cd apps/server && pnpm run build
 
 FROM node:22-alpine
 WORKDIR /app
-ENV NODE_ENV=production PI_CODING_AGENT_DIR=/app/data/pi-agent
+ENV NODE_ENV=production
 # pi grep/find use rg/fd directly; install them before serving model requests.
 RUN apk add --no-cache curl ripgrep fd vim jq nmap bash
 COPY --from=build /repo/node_modules ./node_modules
 COPY --from=build /repo/apps/server/dist ./apps/server/dist
 COPY --from=build /repo/apps/server/node_modules ./apps/server/node_modules
 COPY --from=build /repo/apps/server/package.json ./apps/server/package.json
-COPY --from=build /repo/apps/server/pi-web ./apps/server/pi-web
 COPY --from=build /repo/web/out ./web-dist
 ENV SERIES_STATIC_DIR=/app/web-dist
 EXPOSE 8787 8788

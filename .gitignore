@@ -3,10 +3,6 @@
 /config.json
 /data/
 /artifacts/
-/.cache/
-/apps/server/pi-web/
-/apps/server/pi-web.staging/
-/apps/server/pi-web.previous/
 
 # Local dependencies, runtime state and generated output.
 **/node_modules/

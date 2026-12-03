@@ -14,7 +14,6 @@ import {registerRetestRoutes} from "./routes/retests.js";
 import {registerConversationRoutes} from "./routes/conversations.js";
 import {registerLLMManagementRoutes} from "./routes/llm-management.js";
 import multipart from "@fastify/multipart";
-import {registerPiWeb} from './routes/pi-web.js';
 import {registerAttachmentRoutes} from "./routes/attachments.js";
 import {registerEvidenceRoutes} from "./routes/evidence.js";
 // Fastify 应用：M5 HTTP API + SSE，对齐现有 Next.js 前端契约（保留模块）。
@@ -120,7 +119,6 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   // Prefer a live Next frontend when configured; API handlers stay local.
   const frontendURL = process.env.SERIES_FRONTEND_URL ?? loadConfig().frontend_url;
-  registerPiWeb(app,deps.jwtKey,frontendURL);
   if (frontendURL) registerFrontendProxy(app, frontendURL);
   const staticDir = frontendURL ? undefined : (
     process.env.SERIES_STATIC_DIR ??

@@ -35,10 +35,7 @@ const nextConfig = {
           // 开发：把 /api/* 反代到 Go 后端（默认 :8787，可用 AUTOPENTEST_API 覆盖）。
           async rewrites() {
             const backend = process.env.AUTOPENTEST_API ?? "http://localhost:8787";
-            return [
-              { source: "/api/:path*", destination: `${backend}/api/:path*` },
-              { source: "/pi-web/:path*", destination: `${backend}/pi-web/:path*` },
-            ];
+            return [{ source: "/api/:path*", destination: `${backend}/api/:path*` }];
           },
         }),
 };

@@ -68,9 +68,7 @@ cd web && npm run dev                                          # 前端 :5173（
 配置：`SERIES_PG_DSN` 环境变量或 `config.json`（见 `config.example.json`）；LLM 在
 系统配置页填 profile，按服务商选择 OpenAI Chat Completions、OpenAI Responses 或 Anthropic 协议。
 
-独立对话 `/chat` 嵌入 [pi-web](https://github.com/agegr/pi-web) 的完整对话 UI 与会话管理，使用 PI 自身的模型、工具、扩展和原生 JSONL 历史，不注入 FATE Agent 配置。支持在 pi-web 中新建、恢复、搜索、重命名、分支和导出会话，模型选择、思考过程、工具调用和纠偏由 pi-web / PI 处理。使用服务进程用户的 `~/.pi/agent`，也可通过 `PI_CODING_AGENT_DIR` 指定目录。历史 PI CLI 会话可直接读取；旧 FATE 数据库中的独立对话不会自动转换。
-
-后端编译会自动下载并构建固定版本 pi-web（首次需要访问 GitHub 和 npm），也可单独执行 `node integrations/pi-web/build.mjs`。打开对话页时，FATE 在内部随机端口启动配套 pi-web，通过 `/pi-web/` 同源代理接入并校验 FATE 登录；无需另行启动 30141 服务。反向代理需将 `/pi-web/` 转发到 FATE 并关闭 SSE 缓冲。Mock 模式不启动 PI。Docker 中请设置 `PI_CODING_AGENT_DIR=/app/data/pi-agent`，或挂载已有 PI 配置目录，以持久保存配置和会话。详见 [集成说明](integrations/pi-web/README.md)。
+独立对话 `/chat` 使用 FATE 的 Agent、模型配置与对话历史，支持新建和恢复会话、切换模型，以及查看上下文和用量。
 
 工作区的「服务器交互」提供网页 SSH 终端和 SFTP 文件管理。Fate 后端需要能直连目标的 SSH 端口。首次连接时，请通过可信渠道核对 SSH 主机指纹。选择记住凭据时，加密密钥位于持久数据目录的 `ssh-credentials.key`，恢复数据库时需同时恢复该密钥。
 

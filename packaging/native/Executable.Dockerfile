@@ -8,8 +8,6 @@ COPY apps/server/package.json ./apps/server/package.json
 COPY apps/server/scripts ./apps/server/scripts
 RUN pnpm install --frozen-lockfile --prod --node-linker=hoisted --filter @series/server...
 COPY apps/server/dist ./apps/server/dist
-COPY apps/server/pi-web ./apps/server/pi-web
-RUN cd apps/server/pi-web && npm ci --omit=dev --no-audit --no-fund
 COPY web/out ./web/out
 COPY LICENSE ./LICENSE
 COPY skills ./skills

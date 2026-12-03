@@ -37,7 +37,7 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
   // protected UI (or its API calls) flashes for a logged-out visitor.
   const [authed, setAuthed] = React.useState(false);
   const pathname = usePathname();
-  const isPiWebChat = pathname.replace(/\/+$/, "") === "/chat";
+  const isIndependentChat = pathname.replace(/\/+$/, "") === "/chat";
   React.useEffect(() => {
     if (auth.getToken()) {
       setAuthed(true);
@@ -73,7 +73,7 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
         } as React.CSSProperties
       }
     >
-      {!isPiWebChat && <AppSidebar variant={variant} collapsible={collapsible} />}
+      {!isIndependentChat && <AppSidebar variant={variant} collapsible={collapsible} />}
       <SidebarInset
         className={cn(
           "[html[data-content-layout=centered]_&>*]:mx-auto",
@@ -82,7 +82,7 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
           "peer-data-[variant=inset]:border",
           "[--dashboard-header-height:56px]",
           "min-w-0 overflow-x-hidden",
-          isPiWebChat && "w-full border-0",
+          isIndependentChat && "w-full border-0",
         )}
       >
         <MainContent>{children}</MainContent>

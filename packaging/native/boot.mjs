@@ -67,9 +67,6 @@ try {
   } else if (command === '--check-runtime') {
     require('node-pty');
     require('pg');
-    const piWeb = path.join(resources, 'apps/server/pi-web');
-    if (!fs.existsSync(path.join(piWeb, '.next/BUILD_ID'))) throw new Error('缺少 pi-web 构建产物');
-    createRequire(path.join(piWeb, 'package.json'))('node-pty');
     await import(pathToFileURL(path.join(resources, 'apps/server/dist/http/app.js')).href);
     console.log(JSON.stringify({target: manifest.target, node: process.version, status: 'ok'}));
   } else {
