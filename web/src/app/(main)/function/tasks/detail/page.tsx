@@ -109,6 +109,13 @@ function TaskDetailInner() {
   const [paused, setPaused] = React.useState(false);
   const [loaded, setLoaded] = React.useState(false);
   const { view: tab, explore, panel, section } = taskNavigation(searchParams);
+  const tabNav = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    const nav = tabNav.current;
+    if (nav && nav.scrollWidth > nav.clientWidth) {
+      nav.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }, [id, loaded, tab]);
   const navigate = (patch: Record<string, string | null>) => {
     const next = taskViewURL(window.location.search, patch);
     // Radix can select on pointer down and focus before React commits the new URL.
@@ -313,8 +320,8 @@ function TaskDetailInner() {
             {task.name || task.description || `任务 #${id}`}
           </h1>
         </div>
-        <Tabs value={tab} onValueChange={setTab} className="task-header-tabs min-w-0 overflow-x-auto">
-          <TabsList aria-label="任务导航" className="min-w-max">
+        <Tabs ref={tabNav} value={tab} onValueChange={setTab} className="task-header-tabs min-w-0 overflow-x-auto">
+          <TabsList aria-label="任务导航">
             {TABS.map(({ value, label, icon: Icon }) => (
               <TabsTrigger value={value} key={value}>
                 <Icon data-icon="inline-start" aria-hidden="true" />
