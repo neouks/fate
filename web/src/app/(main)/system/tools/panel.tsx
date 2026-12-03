@@ -149,6 +149,9 @@ function ToolEditor({
 
 // ToolGridCard is one clickable tile in the catalog grid.
 function ToolGridCard({ tool, onClick }: { tool: Tool; onClick: () => void }) {
+  const visibleAgents = tool.agents.filter(
+    (agent) => (tool.effective?.[agent]?.status ?? tool.loading?.[agent]) !== "resident",
+  );
   return (
     <button
       type="button"
@@ -181,14 +184,19 @@ function ToolGridCard({ tool, onClick }: { tool: Tool; onClick: () => void }) {
         </Badge>
       </div>
       <p className="text-muted-foreground line-clamp-1 h-4 text-xs">{tool.description || "（无描述）"}</p>
-      <div className="mt-auto flex flex-wrap gap-1 pt-1">
-        {tool.agents.length === 0 && <span className="text-muted-foreground text-[10px]">（未绑定 Agent）</span>}
-        {tool.agents.map((a) => (
-          <Badge key={a} variant="outline" title={tool.effective?.[a]?.reason} className="px-1.5 py-0 text-[10px]">
-            {a}{tool.loading?.[a] ? ` · ${"常驻"}` : tool.effective?.[a]?.status === "unavailable" ? ` · 未生效：${tool.effective[a].reason}` : ""}
-          </Badge>
-        ))}
-      </div>
+      {(tool.agents.length === 0 || visibleAgents.length > 0) && (
+        <div className="mt-auto flex flex-wrap gap-1 pt-1">
+          {tool.agents.length === 0 && <span className="text-muted-foreground text-[10px]">（未绑定 Agent）</span>}
+          {visibleAgents.map((agent) => {
+            const state = tool.effective?.[agent];
+            return (
+              <Badge key={agent} variant="outline" title={state?.reason} className="px-1.5 py-0 text-[10px]">
+                {agent}{state?.status === "unavailable" && ` · 未生效：${state.reason}`}
+              </Badge>
+            );
+          })}
+        </div>
+      )}
     </button>
   );
 }
@@ -236,7 +244,10 @@ export default function ToolsPage() {
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-muted-foreground">管理工具定义与全局启停；Agent 可用工具在「工具授权」集中设置。</p>
+        <div className="flex flex-col gap-1">
+          <h1>工具</h1>
+          <p className="text-sm text-muted-foreground">管理工具定义与全局启停。Agent 的可用工具在「工具授权」中设置。</p>
+        </div>
         <Button variant="outline" size="sm" onClick={() => openSystemSettings("tool-access")}>管理工具授权</Button>
       </div>
       <div className="flex flex-wrap items-start justify-between gap-3">

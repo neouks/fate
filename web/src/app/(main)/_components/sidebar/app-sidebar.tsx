@@ -2,14 +2,15 @@
 
 import * as React from "react";
 
+import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-import { Bot, CirclePlusIcon, Settings2, Sparkles } from "lucide-react";
+import { PlusIcon, Settings2 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 
 import { Button } from "@/components/ui/button";
-import { Sidebar, SidebarContent, SidebarFooter, useSidebar } from "@/components/ui/sidebar";
+import { Sidebar, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import { openSystemSettings } from "@/lib/system-settings";
 import { sidebarItems } from "@/navigation/sidebar/sidebar-items";
 import { usePreferencesStore } from "@/stores/preferences/preferences-provider";
@@ -32,33 +33,35 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
 
   const variant = isSynced ? sidebarVariant : props.variant;
   const collapsible = isSynced ? sidebarCollapsible : props.collapsible;
+  const closeMobile = () => setOpenMobile(false);
 
   return (
     <Sidebar {...props} variant={variant} collapsible={collapsible}>
-      <div className="workbench-sidebar-header">
-        <Link href="/dashboard">SERIES</Link>
-        <Button asChild variant="outline" size="icon-sm" aria-label="新建任务">
-          <Link href="/function/tasks/new">
-            <CirclePlusIcon />
+      <SidebarHeader className="workbench-sidebar-header">
+        <Link href="/dashboard" className="workbench-brand" aria-label="FATE 仪表盘" onNavigate={closeMobile}>
+          <Image src="/fate-icon.svg" alt="" width={28} height={28} unoptimized />
+          <span className="workbench-nav-label">FATE</span>
+        </Link>
+        <Button asChild size="sm" className="workbench-new-task">
+          <Link href="/function/tasks/new" aria-label="新建任务" title="新建任务" onNavigate={closeMobile}>
+            <PlusIcon data-icon="inline-start" />
+            <span className="workbench-nav-label">新建任务</span>
           </Link>
         </Button>
-      </div>
-      <SidebarContent className="app-sidebar-content">
-        <NavMain items={sidebarItems} />
-      </SidebarContent>
+      </SidebarHeader>
+      <NavMain items={sidebarItems} onNavigate={closeMobile} />
       <SidebarFooter className="workbench-footer">
-        <Button variant="ghost" size="sm" aria-label="模型配置" onClick={() => openSystemSettings("llm")}>
-          <Bot />
-          <span>模型</span>
-        </Button>
-        <Button variant="ghost" size="sm" aria-label="技能配置" onClick={() => openSystemSettings("skills")}>
-          <Sparkles />
-          <span>技能</span>
-        </Button>
-        <Button variant="ghost" size="sm" aria-label="系统设置" onClick={() => openSystemSettings("settings")}>
-          <Settings2 />
-          <span>设置</span>
-        </Button>
+        <SidebarMenu>
+          <SidebarMenuItem>
+            <SidebarMenuButton tooltip="系统设置" aria-label="系统设置" onClick={() => {
+              closeMobile();
+              openSystemSettings("settings");
+            }}>
+              <Settings2 />
+              <span className="workbench-nav-label">系统设置</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        </SidebarMenu>
       </SidebarFooter>
     </Sidebar>
   );

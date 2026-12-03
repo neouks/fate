@@ -706,8 +706,9 @@ export default function SkillsPage() {
     : null;
 
   return (
-    <div data-content-padding="false" className="flex flex-1 flex-col overflow-hidden">
-      <div className="flex items-center gap-3 border-b px-4 py-2.5 lg:px-6">
+    <div className="flex min-w-0 flex-col gap-4 md:h-[calc(100svh-6rem)] md:min-h-[30rem]">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3">
+        <h1>Skill</h1>
         {/* 缺口清单：agent 点名调用、但库里没有的 skill —— 直接是该补什么的依据。 */}
         {missing.length > 0 && (
           <Popover>
@@ -733,8 +734,8 @@ export default function SkillsPage() {
             </PopoverContent>
           </Popover>
         )}
-      </div>
-      <div className="flex flex-1 overflow-hidden">
+      </header>
+      <div className="flex min-h-0 flex-1 overflow-hidden rounded-lg border bg-card">
         {/* ── 左侧文件树 ── */}
         <div className={cn("w-full shrink-0 flex-col border-r md:flex md:w-64", selected ? "hidden" : "flex")}>
           <div className="flex flex-col gap-2 border-b p-2">

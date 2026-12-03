@@ -1,12 +1,13 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { Info, RefreshCw, Check, LoaderCircle } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import type { Agent, AgentToolAccess, AgentToolAccessPatch } from "@/lib/types";
 import { useSettingsPanelActive } from "@/components/system-settings/panel-scope";
-import { openSystemSettings } from "@/lib/system-settings";
+import { openSystemSettings, SYSTEM_PAGE_PATHS } from "@/lib/system-settings";
 import { Accordion, AccordionItem, AccordionTrigger, AccordionContent } from "@/components/ui/accordion";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -249,10 +250,10 @@ export default function ToolAccessPanel({ initialAgentKey }: { initialAgentKey?:
           </Field>
           {!server.enabled && <FieldDescription>服务已停用，授权配置仍会保存。</FieldDescription>}
           {!server.tools.length && (
-            <FieldDescription>尚无工具目录。可先开启自动授权，或到 MCP 设置刷新目录。</FieldDescription>
+            <FieldDescription>尚无可授权的工具。可先开启自动授权，或到 MCP 页面刷新列表。</FieldDescription>
           )}
-          <Button variant="link" size="sm" className="self-start" onClick={() => openSystemSettings("mcp")}>
-            管理服务与刷新目录
+          <Button asChild variant="link" size="sm" className="self-start">
+            <Link href={SYSTEM_PAGE_PATHS.mcp}>管理服务与刷新目录</Link>
           </Button>
         </FieldGroup>
       ),

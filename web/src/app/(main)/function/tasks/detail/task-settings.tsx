@@ -1,6 +1,7 @@
 "use client";
 import * as React from "react";
-import { openSystemSettings, type SystemSettingKey } from "@/lib/system-settings";
+import Link from "next/link";
+import { openSystemSettings, SYSTEM_PAGE_PATHS } from "@/lib/system-settings";
 import { BrainIcon, GaugeIcon, PaletteIcon, ArchiveIcon, ArrowUpRightIcon, ChevronDownIcon } from "lucide-react";
 import { toast } from "sonner";
 import { SettingsDialog, SettingsPanel } from "@/components/settings-dialog";
@@ -81,22 +82,23 @@ export function TaskSettings({
       links={
         <>
           <p className="settings-kicker">平台管理</p>
+          <Button variant="ghost" onClick={() => {
+            onClose();
+            openSystemSettings("llm");
+          }}>
+            模型配置
+            <ArrowUpRightIcon data-icon="inline-end" />
+          </Button>
           {[
-            ["LLM 配置", "llm"],
-            ["MCP 服务", "mcp"],
-            ["Skill", "skills"],
-            ["自定义工具", "tools"],
+            ["MCP", SYSTEM_PAGE_PATHS.mcp],
+            ["Skill", SYSTEM_PAGE_PATHS.skills],
+            ["工具", SYSTEM_PAGE_PATHS.tools],
           ].map(([label, path]) => (
-            <Button
-              key={path}
-              variant="ghost"
-              onClick={() => {
-                onClose();
-                openSystemSettings(path as SystemSettingKey);
-              }}
-            >
-              {label}
-              <ArrowUpRightIcon data-icon="inline-end" />
+            <Button key={path} asChild variant="ghost">
+              <Link href={path} onNavigate={onClose}>
+                {label}
+                <ArrowUpRightIcon data-icon="inline-end" />
+              </Link>
             </Button>
           ))}
         </>

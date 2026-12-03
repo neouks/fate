@@ -3,14 +3,24 @@ export const SYSTEM_SETTING_KEYS = [
   "agents",
   "tool-access",
   "web-search",
-  "mcp",
-  "skills",
-  "tools",
   "logs",
   "settings",
   "appearance",
 ] as const;
 export type SystemSettingKey = (typeof SYSTEM_SETTING_KEYS)[number];
+
+export const SYSTEM_PAGE_PATHS = {
+  skills: "/system/skills",
+  tools: "/system/tools",
+  mcp: "/system/mcp",
+} as const;
+
+export function systemPagePath(value: string | null) {
+  if (value && Object.hasOwn(SYSTEM_PAGE_PATHS, value)) {
+    return SYSTEM_PAGE_PATHS[value as keyof typeof SYSTEM_PAGE_PATHS];
+  }
+}
+
 export function settingsSection(value: string | null): SystemSettingKey {
   if (value === "model") return "llm";
   return SYSTEM_SETTING_KEYS.includes(value as SystemSettingKey) ? (value as SystemSettingKey) : "llm";
@@ -36,8 +46,4 @@ export function openSystemSettings(section: SystemSettingKey = "llm", agentKey?:
 }
 export function closeSystemSettings() {
   window.history.replaceState(null, "", systemSettingsURL(window.location.href, null));
-}
-export function legacySettingsSection(path: string): SystemSettingKey | null {
-  const match = path.replace(/\/+$/, "").match(/^\/system\/(llm|agents|tool-access|web-search|mcp|skills|tools|logs|settings)(?:\/detail)?$/);
-  return match ? (match[1] as SystemSettingKey) : null;
 }

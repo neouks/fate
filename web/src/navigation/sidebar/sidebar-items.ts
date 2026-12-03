@@ -2,18 +2,16 @@ import {
   Bot,
   Brain,
   Bug,
-  ClipboardList,
-  FolderOpen,
   Globe,
   LayoutDashboard,
   type LucideIcon,
   MessageSquare,
   Network,
+  Palette,
   Plug,
   Radio,
   ScrollText,
   Settings2,
-  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Target,
@@ -21,77 +19,53 @@ import {
   Wrench,
 } from "lucide-react";
 
-export type NavBadge = "new" | "soon";
+import { SYSTEM_PAGE_PATHS, type SystemSettingKey } from "@/lib/system-settings";
 
-export interface NavSubItem {
-  id: string;
+interface NavItem {
   title: string;
   url: string;
-  icon?: LucideIcon;
-  badge?: NavBadge;
-  disabled?: boolean;
-  newTab?: boolean;
+  icon: LucideIcon;
 }
-
-interface NavItemBase {
-  id: string;
-  title: string;
-  icon?: LucideIcon;
-  badge?: NavBadge;
-  disabled?: boolean;
-  newTab?: boolean;
-}
-
-export interface NavMainLinkItem extends NavItemBase {
-  url: string;
-  subItems?: never;
-}
-
-export interface NavMainParentItem extends NavItemBase {
-  subItems: NavSubItem[];
-}
-
-export type NavMainItem = NavMainLinkItem | NavMainParentItem;
 
 export interface NavGroup {
-  id: number;
-  label?: string;
-  items: NavMainItem[];
+  label: string;
+  items: NavItem[];
 }
 
 export const sidebarItems: NavGroup[] = [
   {
-    id: 1,
     label: "工作区",
     items: [
-      { id: "tasks", title: "任务", url: "/function/tasks", icon: Target },
-      { id: "findings", title: "发现", url: "/function/findings", icon: Bug },
-      { id: "assets", title: "资产", url: "/function/assets", icon: Network },
-      { id: "dashboard", title: "仪表盘", url: "/dashboard", icon: LayoutDashboard },
-      { id: "chat", title: "独立会话", url: "/chat", icon: MessageSquare },
-      { id: "llm-records", title: "LLM 录制", url: "/function/llm-records", icon: Radio },
-      { id: "servers", title: "服务器交互", url: "/function/servers", icon: Terminal },
+      { title: "任务", url: "/function/tasks", icon: Target },
+      { title: "发现", url: "/function/findings", icon: Bug },
+      { title: "资产", url: "/function/assets", icon: Network },
+      { title: "仪表盘", url: "/dashboard", icon: LayoutDashboard },
     ],
   },
   {
-    id: 2,
+    label: "会话与运行",
     items: [
-      {
-        id: "system",
-        title: "系统管理",
-        icon: Settings2,
-        subItems: [
-          { id: "llm", title: "LLM", url: "/system/llm", icon: Brain },
-          { id: "agents", title: "Agent", url: "/system/agents", icon: Bot },
-          { id: "tool-access", title: "工具授权", url: "/system/tool-access", icon: ShieldCheck },
-          { id: "web-search", title: "网络搜索", url: "/system/web-search", icon: Globe },
-          { id: "mcp", title: "MCP", url: "/system/mcp", icon: Plug },
-          { id: "skills", title: "Skill", url: "/system/skills", icon: Sparkles },
-          { id: "tools", title: "工具目录", url: "/system/tools", icon: Wrench },
-          { id: "logs", title: "日志", url: "/system/logs", icon: ScrollText },
-          { id: "settings", title: "系统配置", url: "/system/settings", icon: Settings2 },
-        ],
-      },
+      { title: "独立会话", url: "/chat", icon: MessageSquare },
+      { title: "服务器交互", url: "/function/servers", icon: Terminal },
+      { title: "LLM 录制", url: "/function/llm-records", icon: Radio },
     ],
   },
+  {
+    label: "组件管理",
+    items: [
+      { title: "Skill", url: SYSTEM_PAGE_PATHS.skills, icon: Sparkles },
+      { title: "工具", url: SYSTEM_PAGE_PATHS.tools, icon: Wrench },
+      { title: "MCP", url: SYSTEM_PAGE_PATHS.mcp, icon: Plug },
+    ],
+  },
+];
+
+export const systemSettingsItems: { key: SystemSettingKey; label: string; icon: LucideIcon }[] = [
+  { key: "llm", label: "模型配置", icon: Brain },
+  { key: "agents", label: "Agent", icon: Bot },
+  { key: "tool-access", label: "工具授权", icon: ShieldCheck },
+  { key: "web-search", label: "网络搜索", icon: Globe },
+  { key: "logs", label: "系统日志", icon: ScrollText },
+  { key: "settings", label: "系统配置", icon: Settings2 },
+  { key: "appearance", label: "外观与布局", icon: Palette },
 ];

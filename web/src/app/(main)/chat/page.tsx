@@ -81,7 +81,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useConversationActivity } from "@/hooks/use-conversation-activity";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { api } from "@/lib/api";
-import { openSystemSettings } from "@/lib/system-settings";
+import { openSystemSettings, SYSTEM_PAGE_PATHS } from "@/lib/system-settings";
 import type { Agent, ChatAttachment, Conversation, LLMProfile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -597,9 +597,11 @@ function ChatWorkspace() {
           <Bot />
           模型
         </Button>
-        <Button variant="ghost" size="xs" type="button" onClick={() => openSystemSettings("skills")}>
-          <Sparkles />
-          技能
+        <Button asChild variant="ghost" size="xs">
+          <Link href={SYSTEM_PAGE_PATHS.skills}>
+            <Sparkles data-icon="inline-start" />
+            Skill
+          </Link>
         </Button>
         <Button variant="ghost" size="xs" type="button" onClick={() => openSystemSettings("settings")}>
           <Settings2 />
@@ -737,9 +739,11 @@ function ChatWorkspace() {
               <Bot />
               系统提示
             </Button>
-            <Button variant="ghost" size="sm" onClick={() => openSystemSettings("tools")}>
-              <Wrench />
-              工具
+            <Button asChild variant="ghost" size="sm">
+              <Link href={SYSTEM_PAGE_PATHS.tools}>
+                <Wrench data-icon="inline-start" />
+                工具
+              </Link>
             </Button>
           </nav>
           <SessionUsageButton value={insights} onClick={() => showPanel("usage")} />

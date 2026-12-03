@@ -69,7 +69,7 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
       defaultOpen={defaultOpen}
       style={
         {
-          "--sidebar-width": "280px",
+          "--sidebar-width": "15.5rem",
         } as React.CSSProperties
       }
     >
