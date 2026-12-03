@@ -3,7 +3,7 @@
 import {TOKEN_USAGE_NOTE} from "@/lib/token-usage";
 
 import {processPreview} from '@/lib/process-preview';
-import {toolCallState} from '@/lib/terminal-diagnostic';
+import {hasRejectedToolArguments,toolCallState,toolFailureLabel} from '@/lib/terminal-diagnostic';
 import * as React from "react";
 import {ActivityBody,ActivityContentProvider} from "@/components/activity-body";
 import {
@@ -251,9 +251,9 @@ function ToolBlock({group,showWorker,focused,onLocated,focusLabel="来源调用"
   const stopped=state==='stopped';
   const running=state==='running';
   const raw=use&&use.summary.startsWith(toolName+' ')?use.summary.slice(toolName.length).trimStart():use?.summary??'';
-  const invalidArguments=!!result?.is_error&&(result.detail??result.summary).startsWith(`Invalid arguments for tool "${toolName}":`)&&(result.detail??result.summary).includes('\n\nReceived arguments:\n');
+  const invalidArguments=hasRejectedToolArguments(result, toolName);
   const cmd=toolInputText(toolName,raw);
-  const status={running:'执行中…',unknown:'结果未记录',completed:'已完成',failed:'失败',stopped:'已停止'}[state];
+  const status={running:'执行中…',unknown:'结果未记录',completed:'已完成',failed:toolFailureLabel(result,toolName)??'失败',stopped:'已停止'}[state];
   const statusClass=state==='completed'?'text-[var(--status-success)]':state==='failed'?'text-destructive':'text-muted-foreground';
   const StatusIcon=state==='completed'?CheckIcon:state==='failed'?XIcon:state==='stopped'?CircleStopIcon:CircleHelpIcon;
   const parts=[...(invalidArguments?[{step:result!,label:'工具回报的原始参数',field:'arguments' as const}]:use?[{step:use,label:isTerminal?'命令':'调用参数',field:'detail' as const}]:[]),...(result?[{step:result,field:'detail' as const,label:stopped?'输出（已停止）':result.is_error?'输出 ✕':'输出 ✓'}]:[])];
