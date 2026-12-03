@@ -29,7 +29,7 @@ export async function prepareNativeRollups(db:Database,scope:StreamScope,scopeID
   if(!guard||guard.ready&&String(guard.activity_version)===String(base.activity_version)&&guard.access_version===base.access_version)return;
   await tx.query('DELETE FROM turn_native_responses WHERE scope=$1 AND scope_id=$2 AND turn_id=$3',args);
   await tx.query(`WITH originals AS MATERIALIZED (
-   SELECT g.*,native_response_values(m) values,(m#>>'{response,provider}') IS DISTINCT FROM 'series-router' visible,
+   SELECT g.*,native_response_values(m) values,COALESCE((m#>>'{response,provider}'),'') NOT IN ('fate-router','series-router') visible,
     a.metadata#>>'{response,model}' model FROM turn_activity_groups g JOIN ${table} a ON a.id=g.last_id
     CROSS JOIN LATERAL (SELECT activity_presentation_metadata(a.metadata) m OFFSET 0) projected
     WHERE g.scope=$1 AND g.scope_id=$2 AND g.turn_id=$3 AND g.category='response'

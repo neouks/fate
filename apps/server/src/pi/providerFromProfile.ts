@@ -119,7 +119,7 @@ export function buildModelSource(profile: ProfileLike): Promise<ModelSource> {
   validateProfilePolicy(profile);
   const policy=profilePolicy(profile);
   const thinkingLevel=policy.level;
-  const providerId = `series-p${profile.id}`;
+  const providerId = `fate-p${profile.id}`;
   const contextWindow = policy.contextWindow;
   const model = {
     id: profile.model,
@@ -143,7 +143,7 @@ export function buildModelSource(profile: ProfileLike): Promise<ModelSource> {
     baseUrl: profile.baseURL,
     auth: {
       apiKey: {
-        name: `SERIES_PROFILE_${profile.id}_KEY`,
+        name: `FATE_PROFILE_${profile.id}_KEY`,
         resolve: async () => ({ auth: { apiKey: profile.apiKey } }),
       },
     },

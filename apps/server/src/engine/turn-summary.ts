@@ -37,7 +37,7 @@ export function projectTurn(rows:Row[],attempts:Row[],runtime?:Row,facts?:TurnPr
  const now=facts?Date.parse(facts.observedAt):Date.now();
  const expired=runtime&&(runtime.stop_reason==='executor_expired'||!runtime.finished_at&&new Date(runtime.expires_at).getTime()<=now||runtime.finished_at&&now-new Date(runtime.finished_at).getTime()>12000);
  const status=statusOverride??terminal?.metadata.status??(expired?'interrupted':runtime?.finished_at?'awaiting_confirmation':start?'running':'unknown');
- const models=attempts.length?attempts.map(a=>a.model):responseRows.map(r=>r.metadata.response).filter(r=>r.provider!=='series-router').map(r=>r.model);
+ const models=attempts.length?attempts.map(a=>a.model):responseRows.map(r=>r.metadata.response).filter(r=>r.provider!=='fate-router'&&r.provider!=='series-router').map(r=>r.model);
  const modelSequence=models.filter((m,i)=>m&&m!==models[i-1]);
  const nativeUsage=responseRows.map(r=>r.metadata.response.usage).filter(Boolean);
  const covered=new Set(attempts.map(a=>a.runtime_id).filter(Boolean));

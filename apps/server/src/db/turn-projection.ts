@@ -41,7 +41,7 @@ function modelProjectionCTEs(table:string,native:boolean){return `model_rows AS 
   SELECT owner_turn turn_id,model,row_number() OVER(PARTITION BY owner_turn ORDER BY created_at,request_id) position FROM attempts
   ${native?`  UNION ALL
   SELECT r.turn_id,a.metadata#>>'{response,model}',row_number() OVER(PARTITION BY r.turn_id ORDER BY first_id)
-  FROM responses r JOIN ${table} a ON a.id=r.id WHERE r.metadata->'response'->>'provider' IS DISTINCT FROM 'series-router'
+  FROM responses r JOIN ${table} a ON a.id=r.id WHERE COALESCE(r.metadata->'response'->>'provider','') NOT IN ('fate-router','series-router')
    AND NOT EXISTS(SELECT 1 FROM attempts a WHERE a.owner_turn=r.turn_id)`:""}
  ), model_changes AS (
   SELECT *,lag(model) OVER(PARTITION BY turn_id ORDER BY position) previous FROM model_rows

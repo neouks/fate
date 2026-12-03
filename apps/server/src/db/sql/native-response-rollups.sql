@@ -108,7 +108,7 @@ BEGIN
  IF m IS NOT NULL THEN
   v:=native_response_values(m);
   IF v IS NULL THEN UPDATE turn_native_rollups SET ready=false WHERE scope=sc AND scope_id=sid AND turn_id=tr;RETURN;END IF;
-  visible:=(m#>>'{response,provider}') IS DISTINCT FROM 'series-router';new_first:=g.first_id;
+  visible:=COALESCE((m#>>'{response,provider}'),'') NOT IN ('fate-router','series-router');new_first:=g.first_id;
  END IF;
  IF old_group IS NOT NULL THEN DELETE FROM turn_native_responses WHERE group_id=old_group;delta:=-oldrow.transition::int;END IF;
  IF m IS NOT NULL THEN

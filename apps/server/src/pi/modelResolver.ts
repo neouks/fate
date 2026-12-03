@@ -98,7 +98,7 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
     const retryRaw=await db.platform().getSetting('llm_retry_policy');
     let retryPolicy:Record<string,{attempts?:number;interval_ms?:number}>={};
     try{retryPolicy=retryRaw?JSON.parse(retryRaw) as typeof retryPolicy:{}}catch{/* invalid saved setting uses sdk defaults */}
-    runtime.registerVirtualModel({provider:'series-router',id:`task-${taskID}-${role}`,name:`任务 ${taskID} / ${role}`,input:sources.every(s=>s.model.input.includes('image'))?['text','image']:['text'],
+    runtime.registerVirtualModel({provider:'fate-router',id:`task-${taskID}-${role}`,name:`任务 ${taskID} / ${role}`,input:sources.every(s=>s.model.input.includes('image'))?['text','image']:['text'],
       contextWindow:Math.min(...sources.map(s=>s.model.contextWindow)),maxTokens:Math.min(...sources.map(s=>s.model.maxTokens)),
       route:async request=>{
         request.signal?.throwIfAborted();
@@ -110,7 +110,7 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
         // thinking and return no summary. Preserve chat settings separately.
         return {model:source.model,thinkingLevel:purpose==='compaction'?'off':source.thinkingLevel??'off'};
       }});
-    return {modelRuntime:runtime,model:runtime.getModel('series-router',`task-${taskID}-${role}`)!,streaming:profiles[0]?.streaming!==false,modelPolicy:{
+    return {modelRuntime:runtime,model:runtime.getModel('fate-router',`task-${taskID}-${role}`)!,streaming:profiles[0]?.streaming!==false,modelPolicy:{
       isStreaming(){return profiles[index]?.streaming!==false;},
       cacheEconomyModel(){
         const profile=profiles[index]!, model=sources[index]!.model;
