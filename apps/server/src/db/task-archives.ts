@@ -1,16 +1,18 @@
 import type { Database } from "./index.js";
 import { lockTaskWorkspace, taskWorkspaceBusy } from "./task-workspace-lock.js";
-import { compressWorkspace, pruneWorkspace, removeWorkspacePackage, stageWorkspaceRestore } from "./workspace-archive.js";
+import { compressWorkspace, pruneWorkspace, removeArchivedWorkspace, removeWorkspacePackage, stageWorkspaceRestore } from "./workspace-archive.js";
 
 const RETAINED = "a.format_version=0 AND a.phase='retained' AND a.archive_path=''";
 const COMPRESSED = "a.format_version=4 AND a.phase IN ('workspace_pending_cleanup','workspace_compressed') AND a.archive_path<>''";
+const DELETABLE = "a.state IN ('ready','delete_queued','deleting','delete_failed') AND t.archived_at IS NOT NULL AND t.deleted_at IS NULL";
 const LOCK = "SELECT pg_advisory_xact_lock(42000, 5)";
 const ARCHIVE_COLUMNS = `a.id, a.task_id, a.state, a.phase, a.progress, a.error, a.warnings,
   a.format_version, a.sha256, a.original_size, a.compressed_size, a.task_name,
   a.task_description, a.task_goal, a.original_status, a.category_id_snapshot AS category_id,
   a.category_name_snapshot AS category_name, a.source_task_ids, a.remaining_timeout_seconds,
   a.data_counts, a.aggregate_stats, a.requested_at, a.archived_at, a.created_at, a.updated_at,
-  ((${RETAINED} OR ${COMPRESSED}) AND a.state='ready' AND t.archived_at IS NOT NULL AND t.deleted_at IS NULL) AS restorable`;
+  ((${RETAINED} OR ${COMPRESSED}) AND a.state='ready' AND t.archived_at IS NOT NULL AND t.deleted_at IS NULL) AS restorable,
+  (${DELETABLE}) AS deletable`;
 
 export class TaskArchiveError extends Error {
   constructor(message: string, readonly statusCode: 404 | 409) {
@@ -66,6 +68,51 @@ export async function getTaskArchive(db: Database, id: number) {
     JOIN tasks t ON t.id=a.task_id WHERE a.id=$1`, [id]);
   if (!rows[0]) throw new TaskArchiveError("归档不存在", 404);
   return archiveDTO(rows[0]);
+}
+
+export async function deleteTaskArchive(db: Database, id: number, dataDir: string) {
+  // Commit the deletion intent before removing files so a partial cleanup cannot be restored.
+  const taskID = await db.transaction(async tx => {
+    await tx.query(LOCK);
+    const { rows: [archive] } = await tx.query<{
+      task_id: string; archive_path: string; format_version: number; deletable: boolean;
+    }>(`SELECT a.task_id,a.archive_path,a.format_version,(${DELETABLE}) AS deletable
+      FROM task_archives a JOIN tasks t ON t.id=a.task_id WHERE a.id=$1`, [id]);
+    if (!archive) throw new TaskArchiveError("归档不存在", 404);
+    if (!archive.deletable) throw new TaskArchiveError("当前归档状态不可删除", 409);
+    if (archive.archive_path && archive.format_version !== 4) {
+      throw new TaskArchiveError("当前版本无法清理该旧格式归档包", 409);
+    }
+    const taskID = Number(archive.task_id);
+    await lockTaskWorkspace(tx, taskID);
+    const { rows: [dependent] } = await tx.query(`SELECT t.id FROM task_relations r JOIN tasks t ON t.id=r.task_id
+      WHERE r.source_task_id=$1 AND t.deleted_at IS NULL ORDER BY t.id LIMIT 1`, [taskID]);
+    if (dependent) throw new TaskArchiveError(`仍有任务 #${dependent.id} 继承此归档任务，无法删除`, 409);
+    if (await taskWorkspaceBusy(tx, taskID)) throw new TaskArchiveError("任务工作区仍在使用", 409);
+    await tx.query(`UPDATE task_archives SET state='deleting',phase='delete_cleanup',progress=0,error='' WHERE id=$1`, [id]);
+    return taskID;
+  });
+
+  const cleanupError = await db.transaction(async tx => {
+    await tx.query(LOCK);
+    await lockTaskWorkspace(tx, taskID);
+    const { rows: [archive] } = await tx.query<{ archive_path: string }>(
+      "SELECT archive_path FROM task_archives WHERE id=$1", [id],
+    );
+    if (!archive) return;
+    try {
+      await removeArchivedWorkspace(dataDir, taskID, archive.archive_path);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      await tx.query("UPDATE task_archives SET state='delete_failed',error=$2 WHERE id=$1", [id, message]);
+      return message;
+    }
+    await tx.query("UPDATE tasks SET deleted_at=now() WHERE id=$1", [taskID]);
+    await tx.query("DELETE FROM settings WHERE key='active_task' AND value=$1", [String(taskID)]);
+    await tx.query("DELETE FROM task_archives WHERE id=$1", [id]);
+  });
+  if (cleanupError !== undefined) throw new TaskArchiveError(`文件清理失败：${cleanupError}`, 409);
+  return { deleted: true, archive_id: id, task_id: taskID };
 }
 
 export async function archiveTasks(db: Database, ids: number[], dataDir: string) {

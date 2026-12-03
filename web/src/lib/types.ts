@@ -114,6 +114,7 @@ export interface TaskArchive {
   id: number;
   task_id: number;
   restorable?: boolean;
+  deletable?: boolean;
   state: TaskArchiveState;
   phase: string;
   progress: number;

@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { archiveTasks, finishWorkspaceArchiveCleanup, getTaskArchive, listTaskArchives, restoreTaskArchives } from "../../db/task-archives.js";
+import { archiveTasks, deleteTaskArchive, finishWorkspaceArchiveCleanup, getTaskArchive, listTaskArchives, restoreTaskArchives } from "../../db/task-archives.js";
 
 function parseID(value: unknown): number {
   if (typeof value !== "number" && (typeof value !== "string" || !/^\d+$/.test(value))) {
@@ -29,6 +29,10 @@ export function registerTaskArchiveRoutes(app: FastifyInstance) {
 
   app.get<{ Params: { id: string } }>("/api/task-archives/:id", (req) =>
     getTaskArchive(app.db, parseID(req.params.id)),
+  );
+
+  app.delete<{ Params: { id: string } }>("/api/task-archives/:id", (req) =>
+    deleteTaskArchive(app.db, parseID(req.params.id), app.dataDir),
   );
 
   app.post<{ Params: { id: string } }>("/api/tasks/:id/archive", async (req) =>

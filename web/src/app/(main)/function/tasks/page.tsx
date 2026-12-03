@@ -1643,6 +1643,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
   const [error, setError] = React.useState("");
   const [restoring, setRestoring] = React.useState(false);
   const [cleaningID, setCleaningID] = React.useState<number>();
+  const [deletingID, setDeletingID] = React.useState<number>();
   const [revision, setRevision] = React.useState(0);
 
   React.useEffect(() => {
@@ -1670,9 +1671,10 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
   const restorable = archives.filter((archive) => archive.restorable);
   const selectedIDs = restorable.filter((archive) => selected.has(archive.id)).map((archive) => archive.id);
   const selectedAll = restorable.length > 0 && selectedIDs.length === restorable.length;
+  const busy = restoring || cleaningID !== undefined || deletingID !== undefined;
 
   async function restore(ids: number[]) {
-    if (restoring || ids.length === 0) return;
+    if (busy || ids.length === 0) return;
     setRestoring(true);
     try {
       let count = 1;
@@ -1698,6 +1700,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
   }
 
   async function retryCleanup(id: number) {
+    if (busy) return;
     setCleaningID(id);
     try {
       const archive = await api.retryTaskArchiveCleanup(id);
@@ -1707,6 +1710,23 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
       toast.error(`清理失败：${(failure as Error).message}`);
     } finally {
       setCleaningID(undefined);
+    }
+  }
+
+  async function deleteArchive(archive: TaskArchive) {
+    if (busy) return false;
+    setDeletingID(archive.id);
+    try {
+      await api.deleteTaskArchive(archive.id);
+      toast.success(`任务 #${archive.task_id} 已删除`);
+      onChanged();
+      return true;
+    } catch (failure) {
+      toast.error(`删除失败：${(failure as Error).message}`);
+      return false;
+    } finally {
+      setRevision((current) => current + 1);
+      setDeletingID(undefined);
     }
   }
 
@@ -1731,7 +1751,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
             刷新
           </Button>
           {selectedIDs.length > 0 && !loading && !error && (
-            <Button size="sm" variant="outline" disabled={restoring} onClick={() => void restore(selectedIDs)}>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => void restore(selectedIDs)}>
               <Undo2Icon data-icon="inline-start" />
               还原 {selectedIDs.length} 个任务
             </Button>
@@ -1755,7 +1775,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                 <TableHead className="w-10">
                   <Checkbox
                     checked={selectedAll || (selectedIDs.length > 0 ? "indeterminate" : false)}
-                    disabled={restoring || restorable.length === 0}
+                    disabled={busy || restorable.length === 0}
                     onCheckedChange={(checked) =>
                       setSelected(checked === true ? new Set(restorable.map((archive) => archive.id)) : new Set())
                     }
@@ -1776,7 +1796,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                   <TableCell>
                     <Checkbox
                       checked={selected.has(archive.id)}
-                      disabled={restoring || !archive.restorable}
+                      disabled={busy || !archive.restorable}
                       onCheckedChange={(checked) => setSelected((current) => {
                         const next = new Set(current);
                         if (checked === true) next.add(archive.id);
@@ -1815,32 +1835,45 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                         <Button
                           size="sm"
                           variant="outline"
-                          disabled={restoring || cleaningID !== undefined}
+                          disabled={busy}
                           onClick={() => void retryCleanup(archive.id)}
                         >
                           {cleaningID === archive.id && <Spinner data-icon="inline-start" />}
                           重试清理
                         </Button>
                       </div>
+                    ) : archive.state === "delete_failed" ? (
+                      <span className="text-destructive">{archive.error || "文件清理失败"}</span>
                     ) : (
                       <span className="text-muted-foreground">{archive.restorable ? "未压缩" : "—"}</span>
                     )}
                   </TableCell>
-                  <TableCell className="text-right">
-                    {archive.restorable ? (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={restoring}
-                        onClick={() => void restore([archive.id])}
-                        aria-label={`还原任务 #${archive.task_id}`}
-                      >
-                        <Undo2Icon data-icon="inline-start" />
-                        还原
-                      </Button>
-                    ) : (
-                      <span className="text-xs text-muted-foreground">无法原位还原</span>
-                    )}
+                  <TableCell>
+                    <div className="flex items-center justify-end gap-2 whitespace-nowrap">
+                      {archive.restorable && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() => void restore([archive.id])}
+                          aria-label={`还原任务 #${archive.task_id}`}
+                        >
+                          <Undo2Icon data-icon="inline-start" />
+                          还原
+                        </Button>
+                      )}
+                      {archive.deletable && (
+                        <DeleteTaskArchiveDialog
+                          archive={archive}
+                          disabled={busy}
+                          deleting={deletingID === archive.id}
+                          onDelete={deleteArchive}
+                        />
+                      )}
+                      {!archive.restorable && !archive.deletable && (
+                        <span className="text-xs text-muted-foreground">无法原位还原</span>
+                      )}
+                    </div>
                   </TableCell>
                 </TableRow>
               ))}
@@ -1861,6 +1894,45 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
         )}
       </CardContent>
     </Card>
+  );
+}
+
+function DeleteTaskArchiveDialog({ archive, disabled, deleting, onDelete }: {
+  archive: TaskArchive;
+  disabled: boolean;
+  deleting: boolean;
+  onDelete: (archive: TaskArchive) => Promise<boolean>;
+}) {
+  const [open, setOpen] = React.useState(false);
+  return (
+    <AlertDialog open={open} onOpenChange={(next) => { if (!deleting) setOpen(next); }}>
+      <AlertDialogTrigger asChild>
+        <Button size="sm" variant="outline" disabled={disabled} aria-label={`删除归档任务 #${archive.task_id}`}>
+          <Trash2Icon data-icon="inline-start" className="text-destructive" />
+          {archive.state === "ready" ? "删除" : "继续删除"}
+        </Button>
+      </AlertDialogTrigger>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>删除归档任务 #{archive.task_id}？</AlertDialogTitle>
+          <AlertDialogDescription>归档包和任务工作目录会一并删除。删除后无法从归档还原。</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={deleting}>取消</AlertDialogCancel>
+          <AlertDialogAction
+            variant="destructive"
+            disabled={disabled}
+            onClick={async (event) => {
+              event.preventDefault();
+              if (await onDelete(archive)) setOpen(false);
+            }}
+          >
+            {deleting && <Spinner data-icon="inline-start" />}
+            {deleting ? "删除中" : "确认删除"}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }
 

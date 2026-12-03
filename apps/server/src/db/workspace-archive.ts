@@ -223,3 +223,19 @@ export async function stageWorkspaceRestore(dataDir: string, taskID: number, bun
 export async function removeWorkspacePackage(dataDir: string, bundle: string) {
   await rm(await bundleDirectory(dataDir, bundle), { recursive: true });
 }
+
+export async function removeArchivedWorkspace(dataDir: string, taskID: number, bundle: string) {
+  const tasks = join(dataDir, "tasks");
+  if (!await directory(tasks)) return;
+  const workspace = join(tasks, String(taskID));
+  const hasWorkspace = await directory(workspace);
+  const archiveRoot = join(tasks, ".fate-archives");
+  if (bundle) {
+    if (!BUNDLE_NAME.test(bundle)) throw new Error("归档包引用无效");
+    if (await directory(archiveRoot)) {
+      const packagePath = join(archiveRoot, bundle);
+      if (await directory(packagePath)) await rm(packagePath, { recursive: true, force: true });
+    }
+  }
+  if (hasWorkspace) await rm(workspace, { recursive: true, force: true });
+}

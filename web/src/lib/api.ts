@@ -301,6 +301,7 @@ export const api = {
     }));
   },
   taskArchive: (id: number) => get<TaskArchive>(`/task-archives/${id}`),
+  deleteTaskArchive: (id: number) => del<{ deleted: boolean; archive_id: number; task_id: number }>(`/task-archives/${id}`),
   retryTaskArchiveCleanup: (id: number) => post<TaskArchive>(`/task-archives/${id}/cleanup`),
   archiveTask: (id: string) => post<TaskArchive>(`/tasks/${id}/archive`),
   archiveTasks: (taskIds: string[]) =>

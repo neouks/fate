@@ -233,9 +233,11 @@ function mockTaskAssetSourceKey(taskID: string, assetID: number): string {
   return JSON.stringify([taskID, assetID]);
 }
 
+const deletableArchiveStates = new Set(["ready", "delete_queued", "deleting", "delete_failed"]);
+
 function publicMockTaskArchive(archive: MockTaskArchive): TaskArchive {
   const { snapshot: _snapshot, ...item } = archive;
-  return { ...structuredClone(item), restorable: item.state === "ready" };
+  return { ...structuredClone(item), restorable: item.state === "ready", deletable: deletableArchiveStates.has(item.state) };
 }
 
 function mockArchiveTaskID(taskID: string): number {
@@ -359,26 +361,12 @@ function mockRestoreArchive(archive: MockTaskArchive): void {
 }
 
 function mockDeleteArchive(archive: MockTaskArchive): void {
-  if (archive.state !== "ready" && archive.state !== "delete_failed") throw new Error("当前归档状态不可永久删除");
-  const dependent = mockTaskArchives.find(
+  if (!deletableArchiveStates.has(archive.state)) throw new Error("当前归档状态不可删除");
+  const dependent = mockTaskArchiveBlocker(archive.snapshot.task.id) ?? mockTaskArchives.find(
     (candidate) => candidate.id !== archive.id && candidate.source_task_ids.includes(archive.task_id),
-  );
-  if (dependent) throw new Error(`归档仍被任务 #${dependent.task_id} 依赖，无法永久删除`);
-  archive.state = "delete_queued";
-  archive.phase = "等待永久删除";
-  archive.progress = 0;
-  archive.error = undefined;
-  archive.updated_at = new Date().toISOString();
-  setTimeout(() => {
-    if (archive.state !== "delete_queued") return;
-    archive.state = "deleting";
-    archive.phase = "删除归档包";
-    archive.progress = 70;
-  }, 100);
-  setTimeout(() => {
-    const index = mockTaskArchives.indexOf(archive);
-    if (index >= 0) mockTaskArchives.splice(index, 1);
-  }, 450);
+  )?.task_id;
+  if (dependent) throw new Error(`仍有任务 #${dependent} 继承此归档任务，无法删除`);
+  mockTaskArchives.splice(mockTaskArchives.indexOf(archive), 1);
 }
 
 function setMockTaskAssetSource(taskID: string, assetID: number, source: MockTaskAssetSource) {
@@ -1239,7 +1227,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
 
   // ── task cold archives ──
   if (path === "/task-archives" && m === "GET") {
-    const page = Math.max(1, Number(q.get("page")) || 1);
+    const requestedPage = Math.max(1, Number(q.get("page")) || 1);
     const size = Math.min(100, Math.max(1, Number(q.get("size")) || 20));
     const query = (q.get("q") ?? "").trim().toLowerCase();
     const state = (q.get("state") ?? "").trim();
@@ -1252,6 +1240,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
           .includes(query),
       );
     });
+    const page = Math.min(requestedPage, Math.max(1, Math.ceil(filtered.length / size)));
     const offset = (page - 1) * size;
     return {
       items: filtered.slice(offset, offset + size).map(publicMockTaskArchive),
@@ -1275,7 +1264,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const archive = mockTaskArchives.find((item) => item.id === Number(seg[1]));
     if (!archive) throw new Error("归档不存在");
     mockDeleteArchive(archive);
-    return publicMockTaskArchive(archive);
+    return { deleted: true, archive_id: archive.id, task_id: archive.task_id };
   }
   if (path === "/task-archives/restore/batch" && m === "POST") {
     const ids = bodyIDs(b.archive_ids).map(Number);
@@ -1298,7 +1287,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       if (!archive) return { id: String(id), archive_id: id, ok: false, queued: false, error: "归档不存在" };
       try {
         mockDeleteArchive(archive);
-        return { id: String(id), archive_id: id, ok: true, queued: true };
+        return { id: String(id), archive_id: id, ok: true, queued: false };
       } catch (error) {
         return { id: String(id), archive_id: id, ok: false, queued: false, error: (error as Error).message };
       }
