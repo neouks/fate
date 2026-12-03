@@ -30,7 +30,7 @@ export function journalTools(journal:WorkerOperationJournal,ctx:ToolRunContext,e
         await journal.finish(receipt.id,saved,result.isError===true);
         return result;
       }catch(error){
-        const detail=interruption(error,phase,ctx.signal?.aborted?ctx.signal:args[2]);
+        const detail=interruption(error,phase,ctx.signal?.aborted?ctx.signal:args[2],tool.name);
         let persistenceError='';
         try{await journal.uncertain(receipt.id,detail);}catch(failure){persistenceError=`\n中断说明保存失败：${failure instanceof Error?failure.message:String(failure)}`;}
         throw new Error(interruptionText(receipt.id,detail,false)+persistenceError,{cause:error});
