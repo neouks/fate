@@ -12,7 +12,9 @@ export function setLocalStorageValue(key: string, value: string) {
 
 export function getLocalStorageValue(key: string): string | null {
   try {
-    return window.localStorage.getItem(key);
+    const value = window.localStorage.getItem(key);
+    if (value !== null || !/^fate[:_]/.test(key)) return value;
+    return window.localStorage.getItem(key.replace(/^fate/, "series"));
   } catch {
     return null;
   }

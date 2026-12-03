@@ -254,8 +254,8 @@ function taskControlAction(status: TaskStatus): "pause" | "resume" | null {
 type TaskSortField = "id" | "created" | "duration" | "status";
 
 const TASK_SORT_FIELDS: readonly TaskSortField[] = ["id", "created", "duration", "status"];
-const TASK_SORT_PREFERENCE_KEY = "series_task_list_sort";
-const TASK_FILTER_PREFERENCE_KEY = "series_task_list_filters";
+const TASK_SORT_PREFERENCE_KEY = "fate_task_list_sort";
+const TASK_FILTER_PREFERENCE_KEY = "fate_task_list_filters";
 
 const TASK_STATUS_RANK = new Map(STATUS_OPTIONS.map((option, index) => [option.value, index]));
 
@@ -301,7 +301,7 @@ function compareTasks(left: Task, right: Task, field: TaskSortField, direction: 
 
 export default function TasksPage() {
   const router=useRouter();
-  React.useEffect(()=>{const go=()=>router.push('/function/tasks/new');if(new URL(window.location.href).searchParams.get('create')==='1')router.replace('/function/tasks/new');window.addEventListener('series:create-task',go);return()=>window.removeEventListener('series:create-task',go);},[router]);
+  React.useEffect(()=>{const go=()=>router.push('/function/tasks/new');if(new URL(window.location.href).searchParams.get('create')==='1')router.replace('/function/tasks/new');window.addEventListener('fate:create-task',go);return()=>window.removeEventListener('fate:create-task',go);},[router]);
   const [activeTab, setActiveTab] = React.useState("current");
   React.useEffect(() => {
     if (new URLSearchParams(window.location.search).get("tab") === "archived") setActiveTab("archived");

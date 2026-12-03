@@ -18,10 +18,10 @@ export function useTurnSummaries(taskId:string|undefined,conversationId:number|u
   const delivered=new Set<string>();
   const merge=(batch:TurnSummaryBatch,rest=false)=>{if(!alive)return;setState(old=>({scope,items:mergeTurnSummaries(old.scope===scope?old.items:{},batch,rest?delivered:undefined)}));};
   const event=(e:Event)=>{const data=(e as CustomEvent<TurnSummaryBatch&{scope:string}>).detail;if(data.scope===scope){for(const id of data.requested_ids)delivered.add(id);for(const item of data.items)delivered.add(item.turn_id);merge(data);}};
-  window.addEventListener('series:turn-summary',event);
+  window.addEventListener('fate:turn-summary',event);
   const all=key.split(',').filter(Boolean);
   if(scope)for(let at=0;at<all.length;at+=100){const ids=all.slice(at,at+100);void api.turnSummaries(taskId,conversationId,ids).then(r=>merge({...r,requested_ids:ids},true)).catch(()=>{if(alive)setFailedScope(scope);});}
-  return()=>{alive=false;window.removeEventListener('series:turn-summary',event);};
+  return()=>{alive=false;window.removeEventListener('fate:turn-summary',event);};
  },[scope,key,taskId,conversationId,attempt]);
  return {items:state.scope===scope?state.items:{},error:failedScope===scope,retry};
 }

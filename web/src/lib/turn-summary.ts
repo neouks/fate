@@ -32,7 +32,7 @@ export function mergeTurnSummaries(old:Record<string,TurnSummary>,batch:TurnSumm
  for(const id of batch.requested_ids)if(!skip.has(id)&&!batch.items.some(v=>v.turn_id===id))delete items[id];
  return items;
 }
-export function notifyTurnSummaries(scope:string,batch:TurnSummaryBatch){window.dispatchEvent(new CustomEvent('series:turn-summary',{detail:{scope,...batch}}));}
+export function notifyTurnSummaries(scope:string,batch:TurnSummaryBatch){window.dispatchEvent(new CustomEvent('fate:turn-summary',{detail:{scope,...batch}}));}
 export function turnParts(steps:Activity[],summary?:TurnSummary){
  // Older recovery rows added a display prefix even to an empty native response.
  // Keep that audit row stored, but do not present it as recovered prose.

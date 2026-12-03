@@ -1,5 +1,7 @@
 "use client";
 
+import { getLocalStorageValue } from "@/lib/local-storage.client";
+
 import * as React from "react";
 
 import { Lightbulb, Loader2, Minimize2, RefreshCw, Square, Volume2, VolumeX } from "lucide-react";
@@ -38,7 +40,7 @@ function useCompletionSound({ running, scope }: { running: boolean; scope: strin
   React.useEffect(() => {
     const activate = () => {
       try {
-        if (localStorage.getItem("series:completion-sound") === "true") {
+        if (getLocalStorageValue("fate:completion-sound") === "true") {
           context.current ??= new AudioContext();
           void context.current.resume().catch(() => {
             /* Retry on the next user gesture. */
@@ -51,7 +53,7 @@ function useCompletionSound({ running, scope }: { running: boolean; scope: strin
     document.addEventListener("pointerdown", activate);
     document.addEventListener("keydown", activate);
     try {
-      setEnabled(localStorage.getItem("series:completion-sound") === "true");
+      setEnabled(getLocalStorageValue("fate:completion-sound") === "true");
     } catch {
       /* Optional preference. */
     }
@@ -94,7 +96,7 @@ function useCompletionSound({ running, scope }: { running: boolean; scope: strin
     }
     setEnabled(next);
     try {
-      localStorage.setItem("series:completion-sound", String(next));
+      localStorage.setItem("fate:completion-sound", String(next));
     } catch {
       /* Keep current tab preference. */
     }

@@ -1,5 +1,7 @@
 "use client";
 
+import { getLocalStorageValue } from "@/lib/local-storage.client";
+
 import * as React from "react";
 
 import { Check, Cpu, Star } from "lucide-react";
@@ -40,7 +42,7 @@ export function ModelPicker({
   const [favorites, setFavorites] = React.useState<string[]>([]);
   React.useEffect(() => {
     try {
-      const saved: unknown = JSON.parse(localStorage.getItem("series:favorite-models") ?? "[]");
+      const saved: unknown = JSON.parse(getLocalStorageValue("fate:favorite-models") ?? "[]");
       if (Array.isArray(saved)) setFavorites(saved.filter((v): v is string => typeof v === "string"));
     } catch {
       /* Favorites are optional. */
@@ -50,7 +52,7 @@ export function ModelPicker({
     const next = favorites.includes(id) ? favorites.filter((v) => v !== id) : [...favorites, id];
     setFavorites(next);
     try {
-      localStorage.setItem("series:favorite-models", JSON.stringify(next));
+      localStorage.setItem("fate:favorite-models", JSON.stringify(next));
     } catch {
       /* Keep in memory. */
     }

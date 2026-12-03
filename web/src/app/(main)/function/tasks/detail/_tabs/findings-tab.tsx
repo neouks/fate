@@ -117,7 +117,7 @@ export function FindingsTab(props: TaskFindingsProps) {
 }
 
 function TaskFindings({ taskId, findingRef, active, search }: TaskFindingsProps) {
-  const [sort, setSort] = useStoredSortPreference("series_task_findings_sort", SORT_FIELDS, "time", "desc");
+  const [sort, setSort] = useStoredSortPreference("fate_task_findings_sort", SORT_FIELDS, "time", "desc");
   const [query, setQuery] = useWorkspaceState(`task:${taskId}`, "finding-query", "");
   const [severity, setSeverity] = useWorkspaceState<Severity | "all">(`task:${taskId}`, "finding-severity", "all");
   const [status, setStatus] = useWorkspaceState<FindingStatus | "all">(`task:${taskId}`, "finding-status", "all");

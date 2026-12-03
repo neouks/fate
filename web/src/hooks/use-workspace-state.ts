@@ -3,13 +3,13 @@ import * as React from "react";
 
 /** Session-local UI preferences are isolated by task; they never submit domain changes. */
 export function useWorkspaceState<T>(scope: string, name: string, initial: T) {
-  const storageKey = `series:workspace:${scope}:${name}`;
+  const storageKey = `fate:workspace:${scope}:${name}`;
   const initialRef = React.useRef(initial);
   const [state, setState] = React.useState({ key: storageKey, value: initial, ready: false });
   React.useEffect(() => {
     let value = initialRef.current;
     try {
-      const raw = sessionStorage.getItem(storageKey);
+      const raw = sessionStorage.getItem(storageKey) ?? sessionStorage.getItem(storageKey.replace(/^fate:/, "series:"));
       if (raw !== null) {
         const parsed = JSON.parse(raw);
         if (typeof parsed === typeof value) value = parsed;

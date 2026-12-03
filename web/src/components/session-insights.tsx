@@ -1,5 +1,7 @@
 "use client";
 
+import { getLocalStorageValue } from "@/lib/local-storage.client";
+
 import * as React from "react";
 
 import { ArrowDown, ArrowUp, Calculator, Gauge, RefreshCw, X } from "lucide-react";
@@ -48,7 +50,7 @@ export function useSessionInsights(
   const [storageError, setStorageError] = React.useState("");
   React.useEffect(() => {
     try {
-      const saved: unknown = JSON.parse(localStorage.getItem("series:model-rates:v1") ?? "{}");
+      const saved: unknown = JSON.parse(getLocalStorageValue("fate:model-rates:v1") ?? "{}");
       if (saved && typeof saved === "object" && !Array.isArray(saved)) {
         const valid = Object.fromEntries(
           Object.entries(saved).filter(
@@ -125,7 +127,7 @@ export function useSessionInsights(
     const next = { ...rates, [model]: value };
     setRates(next);
     try {
-      localStorage.setItem("series:model-rates:v1", JSON.stringify(next));
+      localStorage.setItem("fate:model-rates:v1", JSON.stringify(next));
       setStorageError("");
     } catch {
       setStorageError("本次单价仅在当前页面生效，浏览器未允许保存。");
