@@ -200,6 +200,11 @@ export const api = {
   runTaskFileCleanup:(task:string,snapshot:string)=>post<import('./types').TaskFileCleanupResult>(`/tasks/${task}/files/cleanup`,{snapshot}),
   taskTraffic:(task:string,filters:Record<string,string>)=>get<TrafficResp>(`/traffic?${new URLSearchParams({...filters,task})}`),
   trafficBody:(task:string,id:string,side:'request'|'response',offset=0)=>get<import('./types').EvidenceContentPage>(`/traffic/exchange/${encodeURIComponent(id)}/body?${new URLSearchParams({task,side,offset:String(offset)})}`),
+  trafficPacket:(task:string|undefined,id:string,side:'request'|'response',offset:number,signal:AbortSignal)=>{
+    const query=new URLSearchParams({side,format:'packet',offset:String(offset)});
+    if(task)query.set('task',task);
+    return get<import('./types').EvidenceContentPage>(`/traffic/exchange/${encodeURIComponent(id)}/body?${query}`,{signal});
+  },
   // 后端应用版本号（release 时由 ldflags 注入，默认 "dev"）。
   health: () => get<{ ok: boolean; service: string; version: string }>("/health"),
 

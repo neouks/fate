@@ -36,7 +36,7 @@ export function FindingReproductionPanel({finding,contextTask,readOnly,onChanged
  {error&&<Alert><AlertDescription>{error}<Button variant="ghost" onClick={()=>void act(load)}>重试</Button></AlertDescription></Alert>}
  {data?.job&&<Alert><AlertDescription>{({queued:"排队等待 Reporter",running:"Reporter 正在读取证据、整理报告并保存",completed:"完整报告已保存",incomplete:"已保存待补证稿",stale:"报告依据已更新",failed:"报告整理失败，请查看原因后重新生成",stopped:"报告整理已停止"} as Record<string,string>)[jobStatus??""]??"正在准备报告"}{data.job.error&&`：${data.job.error}`}</AlertDescription></Alert>}
  {stepIssues.has(null)&&<Alert><AlertDescription>{stepIssues.get(null)}</AlertDescription></Alert>}
- {data&&<FindingTraffic key={base+q} base={base} contextTask={contextTask} bindings={traffic}
+ {data&&<FindingTraffic key={base+q} base={base} contextTask={contextTask} task={finding.source_task_id??finding.task_id??contextTask} bindings={traffic}
   used={new Set(repro?.steps.flatMap(step=>step.traffic_id?[step.traffic_id]:[])??[])}
   version={data.evidence_version} readOnly={readOnly} busy={busy||running} mutate={act}/>}
  {!workspace&&<><Markdown text={descriptionText}/>{discovery}</>}
