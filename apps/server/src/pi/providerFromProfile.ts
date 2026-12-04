@@ -1,10 +1,10 @@
-import {applyDeepSeekThinking,profilePolicy,validateProfilePolicy} from './profile-policy.js';
+import {applyDeepSeekThinking,normalizeProfileProxy,profilePolicy,validateProfilePolicy} from './profile-policy.js';
 import type {Database} from '../db/index.js';
 import {meterProvider} from './usage-meter.js';
 // LLM profile → pi-ai provider/model 构造（index.ts 的模型解析器与 /api/llm/test 共享）。
 
 import { createProvider } from "@earendil-works/pi-ai";
-import { ProxyAgent, fetch as undiciFetch } from "undici";
+import { ProxyAgent, Socks5ProxyAgent, fetch as undiciFetch, type Dispatcher } from "undici";
 import * as anthropic from "@earendil-works/pi-ai/api/anthropic-messages";
 import * as openaiResponses from "@earendil-works/pi-ai/api/openai-responses";
 import * as openaiCompletions from "@earendil-works/pi-ai/api/openai-completions";
@@ -33,14 +33,14 @@ export interface ProfileLike {
   sessionHeaderValue?: string;
 }
 
-const proxyAgents=new Map<string,ProxyAgent>();
+const proxyAgents=new Map<string,Dispatcher>();
 /** Catalogue requests and PI calls must use the same configured transport. */
 export function profileFetch(proxy?: string, fallback: typeof fetch = globalThis.fetch): typeof fetch {
-  const address = proxy?.trim();
+  const address = normalizeProfileProxy(proxy ?? '');
   if (!address) return fallback;
   let dispatcher = proxyAgents.get(address);
   if (!dispatcher) {
-    dispatcher = new ProxyAgent(address);
+    dispatcher = address.startsWith('socks5:') ? new Socks5ProxyAgent(address) : new ProxyAgent(address);
     proxyAgents.set(address, dispatcher);
   }
   const agent = dispatcher;

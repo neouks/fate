@@ -6,6 +6,25 @@ export interface ProfilePolicyInput {
 }
 export const isDeepSeekHybrid = (model: string) => /^deepseek-(?:flash|v4(?:\.1)?-(?:flash|pro))$/i.test(model.trim());
 const efforts = ['', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+export function normalizeProfileProxy(input: string): string {
+  const address = input.trim();
+  if (!address) return '';
+  if (/[\u0000-\u0020\u007f]/u.test(address)) throw new Error('代理地址不能包含空白或控制字符');
+  let url: URL;
+  try { url = new URL(address); }
+  catch { throw new Error('代理地址无效，请填写完整的协议和主机'); }
+  if (!['http:', 'https:', 'socks5:', 'socks5h:'].includes(url.protocol)) {
+    throw new Error('代理协议仅支持 HTTP、HTTPS、SOCKS5 和 SOCKS5H');
+  }
+  if (!url.hostname || url.search || url.hash || (url.pathname && url.pathname !== '/')) {
+    throw new Error('代理地址应仅包含主机、端口及可选的账号密码');
+  }
+  if (url.port === '0') throw new Error('代理端口必须在 1–65535 之间');
+  try { decodeURIComponent(url.username); decodeURIComponent(url.password); }
+  catch { throw new Error('代理账号或密码的 URL 编码无效'); }
+  if (url.protocol === 'socks5h:') url.protocol = 'socks5:';
+  return url.href;
+}
 export function profilePolicy(p: ProfilePolicyInput) {
   const deepseek = isDeepSeekHybrid(p.model);
   const legacy = efforts.includes(p.thinkingType ?? '') && !!p.thinkingType && !['off'].includes(p.thinkingType);
@@ -33,7 +52,10 @@ export function validateProfilePolicy(p: ProfilePolicyInput) {
   if (p.maxTokensField && (p.format !== 'openai' || !['max_tokens','max_completion_tokens'].includes(p.maxTokensField))) bad('输出字段覆盖仅支持 OpenAI 的 max_tokens/max_completion_tokens');
   const header=p.sessionHeaderKey?.trim();
   if(header && (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(header) || /^(authorization|proxy-authorization|x-api-key|api-key|host|content-type|content-length|connection|transfer-encoding|cookie)$/i.test(header))) bad('会话请求头无效或与认证/传输请求头冲突');
-  if(p.proxy) {try{const u=new URL(p.proxy);if(!['http:','https:'].includes(u.protocol))bad('代理只支持 HTTP/HTTPS 地址');}catch{bad('代理只支持有效 HTTP/HTTPS 地址');}}
+  if(p.proxy) {
+    try { normalizeProfileProxy(p.proxy); }
+    catch(error) { bad(error instanceof Error ? error.message : '代理地址无效'); }
+  }
 }
 
 /** Apply provider fields after pi builds its native request. Request-level off
