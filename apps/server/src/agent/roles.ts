@@ -484,6 +484,7 @@ async function runPlannerSession(input:PlannerRoundInput,history?:PlannerHistory
     cwd: workDir,
     extensionFactories:execution.extensions,
     guard:async g=>{await active?.flush();return (await constraints.guard(g.toolName))??await executionGuard(g);},
+    stopWhen:async()=>(await db.query('SELECT task_goals_satisfied($1) AS satisfied',[expID])).rows[0]?.satisfied===true,
     settlementTools:[...GUARD_SKIP_TOOLS,"read","read_tool_output","read_attachment","traffic_body","shell_read","shell_list","shell_close"],
     contextPrefix:()=>constraints.context(),
     boundaryContext:async()=>{

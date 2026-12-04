@@ -64,6 +64,8 @@ export function defaultEngineConfig(): EngineConfig {
 export type AbortCause = "pause" | "cancel" | "kill" | "task-timeout" | "stop" | "lease-lost" | "task-completed" | "task-ended" | "shutdown";
 
 type SteeringRunner = {readonly phase?:'running'|'closing'|'completed';steer(message:string):Promise<'queued'|'handled'>};
+const GOALS_SATISFIED = '目标完成条件已满足（有效证据验收通过）';
+
 interface WorkHandle {
   turnID: string;
   abort: (cause: AbortCause, detail?:string) => Promise<void>;
@@ -414,7 +416,10 @@ export class Engine {
     if(rt.stopped||!rt.lease||this.maintaining.has(rt.taskID))return;
     this.maintaining.add(rt.taskID);
     try{
-      const task=(await this.db.control().query('SELECT status,paused,queued FROM tasks WHERE id=$1 AND deleted_at IS NULL',[rt.taskID])).rows[0];
+      const task=(await this.db.control().query(`SELECT status,paused,queued,
+        CASE WHEN status='running' AND NOT paused AND NOT queued AND execution_mode='managed' AND goal_operator='OR'
+             THEN task_goals_satisfied(exploration_id) ELSE false END AS stop_on_goal
+        FROM tasks WHERE id=$1 AND deleted_at IS NULL`,[rt.taskID])).rows[0];
       if(!task||['done','failed','timeout'].includes(String(task.status))){
         rt.stopped=true;rt.plannerAbort?.abort('stop');await this.cancelAllWorks(rt,task?.status==='done'?'task-completed':task?.status==='timeout'?'task-timeout':'task-ended');
         await this.coordinator.release(rt.taskID,rt.lease);return;
@@ -432,6 +437,11 @@ export class Engine {
         if(!(await this.hasActiveMainSession(rt.taskID))){await this.acknowledgePendingPauses(rt.taskID,this.coordinator.owner,'task workers and sessions stopped');rt.started=false;rt.stopped=true;await this.coordinator.release(rt.taskID,rt.lease);this.notify(rt.taskID);return;}
       }
       else if(rt.paused){rt.paused=false;this.notify(rt.taskID);}
+      if(task.stop_on_goal){
+        // A proof or policy edit can arrive while the planner is waiting for capacity.
+        await this.finishTask(rt, 'done', GOALS_SATISFIED);
+        return;
+      }
       const running=[...rt.work];
       const states=running.length?new Map((await this.db.control().query("SELECT id,state,payload ? 'execution_result' legacy_result FROM exploration_nodes WHERE exploration_id=$1 AND id=ANY($2::bigint[])",[rt.expID,running.map(([id])=>id)])).rows.map(row=>[Number(row.id),row])):new Map();
       for(const [id,handle] of running){
@@ -532,9 +542,7 @@ export class Engine {
       // Proofs are durable. A crash after prove_goal must not require another
       // model response (or an available model profile) just to commit task done.
       if (counts.goalsSatisfied) {
-        // Preserve B's direct-dispatch semantics: work explicitly queued after
-        // proof (or still being recovered) drains before the task closes.
-        if (await this.finishTask(rt, "done", "目标完成条件已满足（有效证据验收通过）")) break;
+        if (await this.finishTask(rt, 'done', GOALS_SATISFIED)) break;
         continue;
       }
 
@@ -575,6 +583,7 @@ export class Engine {
       const task = await this.db.tasks().getTask(rt.taskID);
       if(!task||task.status!=='running'||task.paused||task.queued||task.execution_mode==='manual'||
         (task.deadline_at&&Date.now()>=new Date(task.deadline_at).getTime()))continue;
+      if((await s.executionCounts()).goalsSatisfied)continue;
       const goal = task?.goal ?? task?.description ?? "";
 
       await this.db.query('UPDATE explorations SET round_no=round_no+1 WHERE id=$1',[rt.expID]);
@@ -646,7 +655,7 @@ export class Engine {
       // 收官检查：按任务 AND/OR 规则验收，已有工作完成写回后结束。
       const after = await s.executionCounts();
       if (after.goalsSatisfied) {
-        if (await this.finishTask(rt, "done", "目标完成条件已满足（有效证据验收通过）")) break;
+        if (await this.finishTask(rt, 'done', GOALS_SATISFIED)) break;
       }
     }
   }
@@ -697,7 +706,12 @@ export class Engine {
           claimed=true;rt.workerNames.add(name);
           const execution=(async()=>{
             try{
-              if(rt.stopped||rt.paused||rt.settling){await this.db.exploration(rt.expID).compareAndSetIntentState(claim.intent.id,'running','open');return;}
+              if(rt.stopped||rt.paused||rt.settling){
+                const task=await this.db.tasks().getTask(rt.taskID);
+                await this.db.exploration(rt.expID).compareAndSetIntentState(claim.intent.id,'running',
+                  task?.status==='done'&&task.goal_operator==='OR'?'stopped':'open');
+                return;
+              }
               await this.runOneIntent(rt,claim.intent,name);
             }finally{
               rt.workerNames.delete(name);
@@ -1169,11 +1183,13 @@ export class Engine {
     const inserted=await this.db.control().transaction(async db=>{
       if(!await this.coordinator.lockWorkerCapacity(db))return false;
       await this.coordinator.assert(rt.taskID,rt.lease!,db);
-      const task=(await db.query('SELECT status,paused,queued FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR SHARE',[rt.taskID])).rows[0];
+      const task=(await db.query('SELECT status,paused,queued,goal_operator,execution_mode FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR SHARE',[rt.taskID])).rows[0];
       if(!task||task.paused||task.queued||task.status!=='running')return false;
       await db.query('SELECT pg_advisory_xact_lock($1)',[-rt.expID]);
       const request=(await db.query("SELECT status FROM runtime_worker_resumes WHERE id=$1 AND task_id=$2 AND intent_id=$3 FOR UPDATE",[commandID,rt.taskID,intentID])).rows[0];
       if(request?.status!=='pending')return false;
+      if(task.execution_mode==='managed'&&task.goal_operator==='OR'&&
+         (await db.query('SELECT task_goals_satisfied($1) AS satisfied',[rt.expID])).rows[0]?.satisfied===true)return false;
       const node=await db.exploration(rt.expID).getNode(intentID);
       if(!node||node.kind!=='intent'||node.state!=='paused'||node.payload.cancelled_by_user===true){
         await db.query("UPDATE runtime_worker_resumes SET status='superseded',settled_at=now(),detail='intent no longer paused' WHERE id=$1",[commandID]);return false;
@@ -1293,20 +1309,29 @@ export class Engine {
         const graph = db.exploration(rt.expID);
         const counts = await graph.executionCounts();
         if (!counts.goalsSatisfied) return null;
-        if(rt.work.size || (await db.query("SELECT 1 FROM engine_worker_slots WHERE task_id=$1 AND phase='running'",[rt.taskID])).rowCount)return null;
-        if((await db.query("SELECT 1 FROM exploration_nodes WHERE exploration_id=$1 AND kind='intent' AND state='open' AND payload->>'dispatch_requested'='true' AND origin<>'planner'",[rt.expID])).rowCount)return null;
+        if(counts.goalOperator==='AND'){
+          if(rt.work.size || (await db.query("SELECT 1 FROM engine_worker_slots WHERE task_id=$1 AND phase='running'",[rt.taskID])).rowCount)return null;
+          if((await db.query("SELECT 1 FROM exploration_nodes WHERE exploration_id=$1 AND kind='intent' AND state='open' AND payload->>'dispatch_requested'='true' AND origin<>'planner'",[rt.expID])).rowCount)return null;
+        }else{
+          await db.query("UPDATE runtime_worker_resumes SET status='superseded',settled_at=now(),detail='goal_satisfied' WHERE task_id=$1 AND status='pending'",[rt.taskID]);
+        }
         await db.query("UPDATE exploration_nodes SET state='stopped',completed_at=now(),payload=payload||'{\"close_reason\":\"goal_satisfied\"}'::jsonb WHERE exploration_id=$1 AND kind='intent' AND state='open'",[rt.expID]);
       }
       const won = await db.tasks().setTaskStatusGuarded(rt.taskID, status);
       return won ? {won} : null;
     });
     if (!committed) return false;
+    if(rt.stopped)return true;
     // 注意：本函数可能从 plannerLoop/deadlineLoop 内部调用——绝不能 await rt.loops
     // （自等待死锁）。置停 + 唤醒 + 摘除任务即可，循环见 stopped 自行退出。
     rt.stopped = true;
     this.graphMaintenance.cancel(rt.taskID);
+    this.plannerQueue.get(rt.taskID)?.resolve(false);
+    this.plannerQueue.delete(rt.taskID);
+    const cause = status==='done'?'task-completed':'task-timeout';
+    rt.plannerAbort?.abort(cause);
     if (committed.won) this.emitActivity(rt.taskID, { kind: "result", worker: "system", summary: note });
-    await this.cancelAllWorks(rt, status==='done'?'task-completed':'task-timeout');
+    await Promise.all([this.cancelAllWorks(rt, cause),rt.plannerBusy?.catch(()=>undefined)]);
     this.notify(rt.taskID);
     this.wakeWorkers(rt);
     // Keep chat state available; run() can restart the drained scheduler explicitly.
@@ -1350,6 +1375,8 @@ export class Engine {
 
     // 终局 planner 轮：只判目标、不派意图（任务超时词注入）。
     const s = this.db.exploration(rt.expID);
+    const beforeWrapup = await s.executionCounts();
+    if(beforeWrapup.goalOperator==='OR'&&beforeWrapup.goalsSatisfied&&await this.finishTask(rt, 'done', GOALS_SATISFIED))return;
     if(!await this.acquirePlanner(rt,true))return;
     const plannerController=new AbortController();rt.plannerAbort=plannerController;
     let resourceLease:RuntimeResourceLease|undefined;

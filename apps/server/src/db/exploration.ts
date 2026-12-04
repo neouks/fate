@@ -321,11 +321,16 @@ export class ExplorationStore {
     const { tx, release } = await this.beginQueue();
     try {
       if (requireManaged) {
-        const modeRes = await tx.query<{ mode: string }>(
-          `SELECT COALESCE((SELECT execution_mode FROM tasks WHERE exploration_id=$1 AND deleted_at IS NULL), 'managed') AS mode`,
+        const modeRes = await tx.query<{ mode: string; satisfied: boolean }>(
+          `SELECT execution_mode AS mode, task_goals_satisfied(exploration_id) AS satisfied
+           FROM tasks WHERE exploration_id=$1 AND deleted_at IS NULL`,
           [this.expID],
         );
         if (modeRes.rows[0]?.mode === EXECUTION_MANUAL) throw new PlannerManualModeError();
+        if (modeRes.rows[0]?.satisfied) throw new ToolResultError(
+          '任务目标完成条件已满足，不能再下发意图',
+          { error_code: 'TASK_GOALS_SATISFIED' },
+        );
       }
       for(const ref of contract.basis){
         const basis=await tx.query<{kind:string;state:string;content_version:number;report_revision:number}>(`SELECT n.kind,n.state,n.content_version,n.report_revision FROM exploration_nodes n WHERE n.id=$2
@@ -746,11 +751,12 @@ export class ExplorationStore {
   async claimNextWorker(owner: string, eligible?: (n: Node) => boolean): Promise<Node | null> {
     const { tx, release } = await this.beginQueue();
     try {
-      const meta=(await tx.query<{manual:boolean;mode:string;met:boolean}>(`SELECT e.worker_queue_manual manual,
-        task_goals_satisfied(e.id) met,
-        COALESCE((SELECT execution_mode FROM tasks WHERE exploration_id=e.id AND deleted_at IS NULL),'managed') mode
-        FROM explorations e WHERE e.id=$1`,[this.expID])).rows[0];
+      const meta=(await tx.query<{manual:boolean;mode:string;met:boolean;goal_operator:string|null}>(`SELECT e.worker_queue_manual manual,
+        task_goals_satisfied(e.id) met, COALESCE(t.execution_mode,'managed') mode,t.goal_operator
+        FROM explorations e LEFT JOIN tasks t ON t.exploration_id=e.id AND t.deleted_at IS NULL
+        WHERE e.id=$1`,[this.expID])).rows[0];
       if(!meta){await tx.commit();return null;}
+      if(meta.mode!==EXECUTION_MANUAL&&meta.goal_operator==='OR'&&meta.met){await tx.commit();return null;}
       const q={executionMode:meta.mode};
       // Keep UI reordering's complete snapshot separate from execution. Keyset
       // pages cap decoded payloads; all eligibility/fencing predicates still run
