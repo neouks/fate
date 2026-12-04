@@ -9,6 +9,44 @@ export function toolCallState(use: Activity | undefined, result: Activity | unde
   return use?.metadata?.status === "running" ? "running" : "unknown";
 }
 
+const initializationFailures: Record<string, Record<string, string>> = {
+  set_constraints: {
+    '约束缺少当前用户原文依据；source_quote 必须逐字来自当前用户输入，包含适用条件与例外，不能引用图谱或工具输出': '约束原文校验拦截',
+  },
+  set_goals: {
+    '约束或资产保存错误尚未解决，不能提交目标并启动执行': '初始化前置校验未通过',
+  },
+  register_user_target: {
+    'evidence 须引用目标或描述中的完整原句或独立目标地址行，保留条件和例外；原文的目标标题与地址相邻时也可一起引用': '目标原文校验拦截',
+    'value 必须对应 evidence 中明确出现的精确主机、CIDR 或通配根域': '目标与原文不匹配',
+  },
+};
+
+function toolDomainFailureLabel(toolName: string, text: string) {
+  const initializationLabels = Object.hasOwn(initializationFailures, toolName) ? initializationFailures[toolName] : undefined;
+  if (!initializationLabels && toolName !== 'context_get') return undefined;
+
+  let result: { error?: string; items?: { error?: string; error_code?: string }[] } | undefined;
+  try {
+    result = JSON.parse(text);
+  } catch {
+    // Preview text can end mid-JSON. Leave classification to the generic label.
+    return undefined;
+  }
+  if (typeof result?.error !== 'string') return undefined;
+  if (initializationLabels) {
+    return Object.hasOwn(initializationLabels, result.error) ? initializationLabels[result.error] : undefined;
+  }
+  if (!Array.isArray(result.items) || !result.items.length) return undefined;
+  const failures = result.items.filter((item) => typeof item?.error === 'string');
+  if (!failures.length) return undefined;
+  if (failures.length < result.items.length) return `部分读取失败（${failures.length}/${result.items.length}）`;
+  if (failures.every(({ error_code }) => error_code === 'READ_VIEW_UNAVAILABLE')) return '读取视图不适用';
+  if (failures.every(({ error_code }) => error_code === 'READ_SELECTION_REQUIRED')) return '读取字段或坐标不匹配';
+  if (failures.every(({ error }) => error === '节点不存在或不属于当前授权范围')) return '引用不存在或不可读';
+  return '读取失败';
+}
+
 /** Classify known receipts without interpreting command stdout as host status. */
 export function toolFailureLabel(result: Activity | undefined, toolName: string) {
   if (!result?.is_error) return undefined;
@@ -37,7 +75,7 @@ export function toolFailureLabel(result: Activity | undefined, toolName: string)
   if (toolName === 'report_finding' && text.startsWith('Worker 创建漏洞不接收 reproduction。')) return '参数与操作不匹配';
   if (toolName === 'report_finding' && text === '{"error":"流量不存在或不属于当前任务"}') return '证据引用无效';
   if (toolName === 'bash' && /(?:^|\n)Command exited with code -?\d+\s*$/.test(text)) return '命令非零退出';
-  return undefined;
+  return toolDomainFailureLabel(toolName, text);
 }
 
 export function hasRejectedToolArguments(result: Activity | undefined, toolName: string) {
