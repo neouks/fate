@@ -31,41 +31,20 @@ AI 自主渗透测试系统 —— TypeScript / Node 22 + [pi SDK](https://githu
 ./fate.sh       # macOS / Linux
 ```
 
-Windows 双击 `fate.bat`，或在终端运行它。按菜单依次选择：
+Windows 双击 `fate.bat`，或在终端运行它。两个入口都使用 Python 3。回车采用默认选项，菜单输入 `0` 退出。
 
-1. **部署方式**：本地部署 / Docker 部署。
-2. **操作**：仅编译 / 仅打包 release。
-3. 打包时选择目标系统与架构。
+- **本地部署**。准备 PostgreSQL 16+，按提示选择服务端口并配置数据库，或使用 `FATE_PG_DSN`。配置保存在 `config.json`。脚本自动准备 Node.js、npm、pnpm 和前后端依赖，优先使用国内镜像，然后启动服务。按 Ctrl+C 停止。
+- **Docker 部署**。需要 Docker 和 Compose v2。脚本从镜像仓库拉取 Fate 和 PostgreSQL，在 `.env` 中保存随机数据库密码，并在后台启动。默认 Fate 镜像为 `ghcr.io/neouks/fate:latest`，可通过 `FATE_IMAGE` 指定其他镜像。可用 `FATE_PORT` 修改访问端口，默认 `8787`。运行 `docker compose logs -f fate` 查看日志，`docker compose down` 停止服务。
 
-回车采用默认选项，菜单输入 `0` 退出。只编译或打包时不询问端口，也不启动服务。
-内部出口代理由程序管理，无需配置代理端口；Docker 只映射页面访问端口。
+推送 `main` 或 `v*` 标签后，GitHub Actions 将发布对应的 GHCR 镜像。首次发布后需将 GHCR 包的可见性设为公开，其他机器才能直接拉取。
 
-源码构建需要 Python 3。选择本地编译时，脚本自动补齐 Node.js 和 npm，再安装 pnpm 及前后端依赖，并优先使用国内镜像。Docker 编译需要 Docker 和 Compose v2。编译完成后退出。
-
-本地可执行包首次启动填写数据库配置和页面访问端口，密码正常显示，保存到 `config.json`。
-之后运行 `./fate --configure`（Windows 为 `fate.exe --configure`）修改端口，重新启动生效。
-PostgreSQL 16+ 需手动准备，也可使用 `FATE_PG_DSN`；`FATE_PORT` 环境变量可覆盖配置中的端口。
-
-Docker 运行包的启动脚本询问并保存页面端口到 `.env`，自动导入应用镜像并拉取 PostgreSQL；已有数据库配置保留。
-再次运行启动脚本即可修改端口。`docker compose logs -f fate` 查看日志，`docker compose down` 停止服务。
-升级时保留 `.env`、`data/` 和 PostgreSQL 数据卷。
-
-release 输出到 `artifacts/`，文件名带目标架构：
-
-- **本地可执行版**：提供 `fate.exe`（Windows）或 `fate`（macOS / Linux），内置 Node.js、原生依赖和前端；目标机器无需安装 Python、Node.js 或 npm。整个目录一起迁移，运行后填写数据库配置。Linux x64 / ARM64 使用 Docker 构建；Windows / macOS 在对应系统和工具链中构建，详见 [可执行包说明](packaging/native/README.md)。
-- **Docker 版**：可选 Linux amd64、arm64；通过 Buildx 构建并打包对应架构的应用镜像，启动时自动导入镜像并拉取 PostgreSQL，无需在部署机器重新编译。跨架构打包需要构建器支持目标平台。
-
-本地包解压后运行 `fate` / `fate.exe`，Docker 包运行 `start.sh` / `start.cmd`。打包不包含本机配置、数据库或运行数据。
+升级时保留配置、`data/` 和 PostgreSQL 数据。
 
 正式版本使用 `主版本.次版本.修订号`（当前为 `0.7.1`），Git 标签使用 `v0.7.1` 格式。
 后端默认读取 `apps/server/package.json` 的版本；发布日期与 Git 提交号单独保存在发布记录中，不拼接到页面版本号。
 
 ```bash
-# 1) 打包 Docker 运行包
-./fate.sh                  # 菜单选择 Docker → 仅打包 release
-# 解压生成的 ZIP 后运行其中的 start.sh，按提示填写部署端口。
-
-# 2) 本地开发
+# 本地开发
 pnpm install
 docker run -d --name fate-pg -e POSTGRES_USER=fate -e POSTGRES_PASSWORD=fate \
   -e POSTGRES_DB=fate -p 127.0.0.1:5433:5432 postgres:16-alpine

@@ -1,4 +1,4 @@
-"""Interactive native/Docker builds and release ZIPs."""
+"""Run Fate from source or Docker."""
 
 import os
 from pathlib import Path
@@ -6,9 +6,11 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
+DEFAULT_IMAGE = "ghcr.io/neouks/fate:latest"
 
 
 def choose(title, options):
@@ -25,51 +27,79 @@ def choose(title, options):
         print("请输入菜单中的编号。")
 
 
+def ensure_postgres_password(env):
+    if env.get("POSTGRES_PASSWORD"):
+        return
+    dotenv = ROOT / ".env"
+    try:
+        with os.fdopen(os.open(dotenv, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as file:
+            file.write(f"POSTGRES_PASSWORD={secrets.token_hex(24)}\n")
+        print("已在 .env 保存随机 PostgreSQL 密码。", flush=True)
+        return
+    except FileExistsError:
+        pass
+
+    lines = dotenv.read_text(encoding="utf-8").splitlines(keepends=True)
+    entries = [index for index, line in enumerate(lines) if line.strip().startswith("POSTGRES_PASSWORD=")]
+    if entries and lines[entries[-1]].partition("=")[2].strip().strip("\"'"):
+        return
+    value = f"POSTGRES_PASSWORD={secrets.token_hex(24)}\n"
+    if entries:
+        lines[entries[-1]] = value
+    else:
+        if lines and not lines[-1].endswith("\n"):
+            lines[-1] += "\n"
+        lines.append(value)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=ROOT,
+                                         prefix=".fate-env-", delete=False) as file:
+            temporary = Path(file.name)
+            os.chmod(temporary, 0o600)
+            file.writelines(lines)
+        os.replace(temporary, dotenv)
+    finally:
+        if temporary:
+            temporary.unlink(missing_ok=True)
+    print("已在现有 .env 中补充 PostgreSQL 密码。", flush=True)
+
+
 def main():
     if len(sys.argv) > 1:
         raise ValueError("请直接运行 fate.sh 或 fate.bat，通过菜单选择，无需命令行参数。")
-    print("Fate 编译与打包")
+    print("Fate 服务启动")
     mode = choose("部署方式", [("本地部署", "local"), ("Docker 部署", "docker")])
-    action = choose("操作", [("仅编译", "build"), ("仅打包 release", "release")])
     env = os.environ.copy()
 
-    def run(*command):
-        subprocess.run([str(part) for part in command], cwd=ROOT, env=env, check=True)
-
-    if action == "release":
-        package = "native" if mode == "local" else "full"
-        if mode == "local":
-            print("可执行包内置运行时；Linux 通过 Docker 构建，Windows/macOS 需在对应系统打包。")
-            target = choose("目标平台与架构", [("Linux x64 可执行包", "linux-x64"), ("Linux ARM64 可执行包", "linux-arm64"),
-                ("macOS Apple Silicon", "darwin-arm64"), ("macOS Intel", "darwin-x64"),
-                ("Windows x64", "win32-x64"), ("Windows ARM64", "win32-arm64")])
-            target_args = ("--target", target)
-        else:
-            target = choose("目标架构（Linux 容器）", [("x64 / AMD64", "amd64"), ("ARM64", "arm64")])
-            target_args = ("--platform", f"linux/{target}")
-        output = Path("artifacts") / f"fate-{package}-{target}.zip"
-        print(f"将生成目标运行包：{output}", flush=True)
-        run(sys.executable, ROOT / "packaging" / package / "build.py", "--source", ROOT,
-            "--output", output, *target_args)
-        return
+    def run(*command, **options):
+        return subprocess.run([str(part) for part in command], cwd=ROOT, env=env, check=True, **options)
 
     if mode == "local":
-        sys.path.insert(0, str(ROOT / "packaging" / "native"))
-        from executable import ensure_build_node
+        sys.path.insert(0, str(ROOT / "packaging" / "local"))
+        from database import configure_database
+        from node_runtime import ensure_node
 
-        node = ensure_build_node(ROOT / "artifacts" / "node-runtime", env)
+        env = configure_database(ROOT, env)
+        node = ensure_node(ROOT / "artifacts" / "node-runtime", env)
         env["FATE_ROOT"] = str(ROOT)
-        launcher = ROOT / "packaging/native/launcher.mjs"
-        run(node, launcher, "build")
+        run(node, ROOT / "packaging/local/launcher.mjs")
         return
 
     if not shutil.which("docker"):
         raise ValueError("请先安装 Docker 和 Compose v2。")
     compose = ("docker", "compose", "--project-directory", ROOT, "-f", ROOT / "docker-compose.yml")
     run(*compose, "version")
-    # Compose interpolates the database password even when only building.
-    env.setdefault("POSTGRES_PASSWORD", secrets.token_hex(24))
-    run(*compose, "build", "fate")
+    ensure_postgres_password(env)
+    run(*compose, "config", "--quiet")
+    print("正在拉取 Fate 和 PostgreSQL 镜像…", flush=True)
+    try:
+        run(*compose, "pull")
+    except subprocess.CalledProcessError as error:
+        image = env.get("FATE_IMAGE", DEFAULT_IMAGE)
+        raise RuntimeError(f"镜像拉取失败（{image}）。请确认镜像已发布且可访问，或设置 FATE_IMAGE。") from error
+    run(*compose, "up", "--no-build", "-d", "--wait")
+    endpoint = run(*compose, "port", "fate", "8787", capture_output=True, text=True).stdout.strip()
+    print(f"Fate 已启动：http://{endpoint}/")
 
 
 if __name__ == "__main__":

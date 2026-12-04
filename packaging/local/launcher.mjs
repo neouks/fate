@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const root = path.resolve(process.env.FATE_ROOT || path.dirname(fileURLToPath(import.meta.url)));
+const root = path.resolve(process.env.FATE_ROOT || fileURLToPath(new URL('../../', import.meta.url)));
 const configPath = path.resolve(root, (process.env.FATE_CONFIG ?? process.env.SERIES_CONFIG) || 'config.json');
 const minimumNode = [22, 19, 0];
 
@@ -38,7 +38,7 @@ async function run(command, args, cwd, extraEnv, waitLabel) {
 function packageManager(name, args, cwd, extraEnv, waitLabel) {
   if (process.platform !== 'win32') return run(name, args, cwd, extraEnv, waitLabel);
   const cli = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', `${name}-cli.js`);
-  if (!existsSync(cli)) throw new Error(`Bundled Node.js is missing npm CLI: ${cli}`);
+  if (!existsSync(cli)) throw new Error(`Node.js is missing npm CLI: ${cli}`);
   return run(process.execPath, [cli, ...args], cwd, extraEnv, waitLabel);
 }
 
@@ -71,10 +71,9 @@ async function installDependencies(name, args, cwd, options = {}) {
   }
 }
 
-function installServer(release = false) {
+function installServer() {
   return installDependencies('npx', ['--yes', 'pnpm@12.14.0', 'install', '--frozen-lockfile',
-    '--reporter=append-only', ...(release ? ['--prod', '--node-linker=hoisted'] : []),
-    '--filter', '@fate/server...'], root);
+    '--reporter=append-only', '--filter', '@fate/server...'], root);
 }
 
 async function build() {
@@ -88,7 +87,6 @@ async function build() {
   await packageManager('npm', ['run', 'build'], path.join(root, 'web'), {
     NEXT_EXPORT: '1',
     NEXT_TELEMETRY_DISABLED: '1',
-    NEXT_PUBLIC_MOCK: '0',
   }, '前端编译进行中');
   if (!existsSync(path.join(root, 'apps/server/dist/index.js')) ||
       !existsSync(path.join(root, 'web/out/index.html'))) {
@@ -105,13 +103,6 @@ function port(value, name) {
 }
 
 function readConfig() {
-  if (!existsSync(configPath)) {
-    if (configPath === path.join(root, 'config.json')) {
-      copyFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'config.example.json'), configPath);
-      console.error(`Created ${configPath}. Set its PostgreSQL credentials, then run the launcher again.`);
-    }
-    if (!(process.env.FATE_PG_DSN ?? process.env.SERIES_PG_DSN)) process.exit(2);
-  }
   const config = existsSync(configPath) ? JSON.parse(readFileSync(configPath, 'utf8')) : {};
   if (!(process.env.FATE_PG_DSN ?? process.env.SERIES_PG_DSN) && config.database?.password === 'replace-with-your-password') {
     throw new Error(`Set database.password in ${configPath}, or set FATE_PG_DSN`);
@@ -127,12 +118,8 @@ function readConfig() {
   };
 }
 
-async function start(config = readConfig()) {
-  if (!existsSync(path.join(root, 'apps/server/dist/index.js')) ||
-      !existsSync(path.join(root, 'web/out/index.html'))) {
-    throw new Error('Build output is missing. Run the build script first.');
-  }
-  await installServer();
+async function start(config) {
+  await build();
   const data = path.join(root, 'data');
   mkdirSync(data, { recursive: true });
   const child = spawn(process.execPath, [
@@ -158,17 +145,7 @@ async function start(config = readConfig()) {
 
 try {
   if (!nodeSupported()) throw new Error('Node.js 22.19.0 or newer is required');
-  const manifest = path.join(root, 'release.json');
-  if (existsSync(manifest)) {
-    const target = JSON.parse(readFileSync(manifest, 'utf8')).target;
-    if (target && target !== `${process.platform}-${process.arch}`)
-      throw new Error(`This package targets ${target}; current Node.js is ${process.platform}-${process.arch}. Use the matching package and Node.js architecture.`);
-  }
-  const command = process.argv[2] || 'start';
-  if (command === 'build') await build();
-  else if (command === 'install-release') await installServer(true);
-  else if (command === 'start') await start();
-  else throw new Error('Usage: node launcher.mjs [start|build]');
+  await start(readConfig());
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);
   process.exitCode = 1;

@@ -15,11 +15,7 @@ services:
     restart: unless-stopped
 
   fate:
-    image: fate:${FATE_TAG:-${SERIES_TAG:-local}}
-    build:
-      context: .
-      dockerfile: packaging/full/Dockerfile
-    pull_policy: never
+    image: ${FATE_IMAGE:-ghcr.io/neouks/fate:latest}
     depends_on:
       postgres:
         condition: service_healthy

@@ -5,7 +5,9 @@ on:
     paths:
       - .github/workflows/windows-compat.yml
       - apps/server/**
-      - packaging/native/**
+      - fate.py
+      - fate.bat
+      - packaging/local/**
       - package.json
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
@@ -13,7 +15,9 @@ on:
     paths:
       - .github/workflows/windows-compat.yml
       - apps/server/**
-      - packaging/native/**
+      - fate.py
+      - fate.bat
+      - packaging/local/**
       - package.json
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
@@ -37,5 +41,5 @@ jobs:
         run: npx tsx --test src/agent/resources.test.ts src/config/execution.test.ts src/http/static-pages.test.ts src/path-identity.test.ts src/tools/custom.test.ts
       - name: Check launchers
         run: |
-          node --check packaging/native/launcher.mjs
-          python -c "import ast, pathlib; ast.parse(pathlib.Path('packaging/native/executable.py').read_text(encoding='utf-8'))"
+          node --check packaging/local/launcher.mjs
+          python -m py_compile fate.py packaging/local/database.py packaging/local/node_runtime.py
