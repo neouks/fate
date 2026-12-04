@@ -1,0 +1,11 @@
+node https://mirrors.aliyun.com/nodejs-release
+node https://mirrors.cloud.tencent.com/nodejs-release
+node https://mirrors.huaweicloud.com/nodejs
+node https://npmmirror.com/mirrors/node
+node https://mirrors.ustc.edu.cn/node
+node https://nodejs.org/dist
+npm https://registry.npmmirror.com/
+npm https://mirrors.cloud.tencent.com/npm/
+npm https://mirrors.huaweicloud.com/repository/npm/
+npm https://npm.aliyun.com/
+npm https://registry.npmjs.org/

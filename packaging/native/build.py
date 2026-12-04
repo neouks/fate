@@ -36,6 +36,9 @@ TARGETS = ("linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win32-x64"
 def stage_source(source: Path, target: Path) -> None:
     for name in ROOT_FILES:
         shutil.copy2(source / name, target / name)
+    (target / "packaging").mkdir()
+    for name in ("mirrors.txt", "npm-mirrors.mjs"):
+        shutil.copy2(source / "packaging" / name, target / "packaging" / name)
     for base, names in (("apps/server", SERVER_FILES), ("web", WEB_FILES)):
         (target / base).mkdir(parents=True, exist_ok=True)
         for name in names:

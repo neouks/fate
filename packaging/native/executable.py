@@ -40,7 +40,7 @@ def download_archive(url, archive):
     digest = hashlib.sha256()
     received = 0
     started = last_update = time.monotonic()
-    with urllib.request.urlopen(url, timeout=25) as response, archive.open("wb") as output:
+    with urllib.request.urlopen(url, timeout=12) as response, archive.open("wb") as output:
         size = response.headers.get("Content-Length", "")
         total = int(size) if size.isascii() and size.isdigit() else 0
 
@@ -74,14 +74,14 @@ def download_runtime(target, directory):
     if not expected:
         raise RuntimeError(f"Node.js 校验文件中缺少 {filename}")
     archive = directory / filename
-    sources = dict.fromkeys((
-        os.environ.get("FATE_NODE_MIRROR") or "https://npmmirror.com/mirrors/node",
-        "https://nodejs.org/dist",
-    ))
-    for source in sources:
+    sources = [line[5:] for line in (HERE.parent / "mirrors.txt").read_text().splitlines() if line.startswith("node ")]
+    preferred = os.environ.get("FATE_NODE_MIRROR", "").strip()
+    if preferred:
+        sources.insert(0, preferred)
+    for source in dict.fromkeys(url.rstrip("/") for url in sources):
         try:
             print(f"正在下载 Node.js {NODE_VERSION}（{source}）…", flush=True)
-            actual = download_archive(f"{source.rstrip('/')}/v{NODE_VERSION}/{filename}", archive)
+            actual = download_archive(f"{source}/v{NODE_VERSION}/{filename}", archive)
             print("正在校验 Node.js 安装包…", flush=True)
             if actual != expected:
                 raise ValueError("SHA-256 校验失败")

@@ -52,7 +52,8 @@ def main():
             bundle = Path(archive_dir) / output.name
             with ZipFile(bundle, 'w', compression=ZIP_DEFLATED) as archive:
                 add_file(archive, web / 'LICENSE', f'{BUNDLE}/LICENSE')
-                add_file(archive, scripts.parent / 'node-checksums.txt', f'{BUNDLE}/node-checksums.txt')
+                for name in ('node-checksums.txt', 'mirrors.txt'):
+                    add_file(archive, scripts.parent / name, f'{BUNDLE}/{name}')
                 for name in RUNTIME_FILES:
                     mode = 0o755 if name in ('start.sh', 'start.command') else 0o644
                     add_file(archive, scripts / name, f'{BUNDLE}/{name}', mode)

@@ -30,10 +30,11 @@ if [ -z "$node_bin" ] || ! node_ready "$node_bin" || \
     x86_64|amd64) node_arch=x64 ;;
     *) echo "此架构不支持自动安装 Node.js。" >&2; exit 1 ;;
   esac
-  manifest="$script_dir/node-checksums.txt"
+  assets="$script_dir"
   if [ "$entry" = npm-preview.mjs ]; then
-    manifest="$script_dir/../node-checksums.txt"
+    assets="$script_dir/.."
   fi
+  manifest="$assets/node-checksums.txt"
   filename=$(awk -v suffix="-$node_os-$node_arch.tar.xz" 'substr($2, length($2)-length(suffix)+1)==suffix {print $2; exit}' "$manifest")
   checksum=$(awk -v filename="$filename" '$2==filename {print $1; exit}' "$manifest")
   if [ -z "$filename" ] || [ -z "$checksum" ]; then
@@ -50,9 +51,10 @@ if [ -z "$node_bin" ] || ! node_ready "$node_bin" || \
     work=$(mktemp -d "$cache/.download.XXXXXX")
     trap 'rm -r "$work"' 0
     downloaded=false
-    for source in "${FATE_NODE_MIRROR:-https://npmmirror.com/mirrors/node}" https://nodejs.org/dist; do
+    while IFS= read -r source; do
       printf '正在下载 Node.js %s（%s）…\n' "$version" "$source" >&2
       if ! curl --fail --show-error --location --connect-timeout 8 --max-time 180 \
+        --speed-limit 1024 --speed-time 12 \
         "${source%/}/$version/$filename" --output "$work/$filename"; then
         printf '%s\n' '下载失败，尝试下一来源。' >&2
         continue
@@ -68,7 +70,12 @@ if [ -z "$node_bin" ] || ! node_ready "$node_bin" || \
         break
       fi
       printf '%s\n' 'Node.js SHA-256 校验失败，尝试下一来源。' >&2
-    done
+    done <<EOF_MIRRORS
+$(awk -v preferred="${FATE_NODE_MIRROR:-}" '
+      BEGIN { sub(/\/+$/, "", preferred); if (length(preferred)) { seen[preferred] = 1; print preferred } }
+      $1 == "node" && !seen[$2]++ { print $2 }
+    ' "$assets/mirrors.txt")
+EOF_MIRRORS
     if [ "$downloaded" != true ]; then
       printf '%s\n' '无法下载并校验 Node.js 运行时。' >&2
       exit 1

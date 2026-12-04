@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(process.env.FATE_ROOT || path.dirname(fileURLToPath(import.meta.url)));
 const configPath = path.resolve(root, (process.env.FATE_CONFIG ?? process.env.SERIES_CONFIG) || 'config.json');
@@ -43,9 +43,9 @@ function packageManager(name, args, cwd, extraEnv, waitLabel) {
 }
 
 async function installDependencies(name, args, cwd, options = {}) {
-  const official = 'https://registry.npmjs.org/';
-  const preferred = new URL(process.env.FATE_NPM_REGISTRY?.trim() || 'https://registry.npmmirror.com/').href;
-  for (const registry of new Set([preferred, official])) {
+  const { installFromRegistry, npmRegistries } = await import(pathToFileURL(path.join(root, 'packaging', 'npm-mirrors.mjs')).href);
+  const sources = await npmRegistries();
+  for (const [index, registry] of sources.entries()) {
     const env = {
       ...options,
       npm_config_registry: registry,
@@ -54,13 +54,19 @@ async function installDependencies(name, args, cwd, options = {}) {
       npm_config_fetch_timeout: '15000',
       npm_config_loglevel: 'http',
     };
-    console.log(`正在安装依赖（${new URL(registry).host}）…`);
+    const source = new URL(registry);
+    console.log(`正在安装依赖（${source.host}${source.pathname}）…`);
     try {
-      await packageManager(name, args, cwd, env, '依赖安装进行中');
+      if (name === 'npm') {
+        await installFromRegistry(cwd, registry, (installDir, replaceHost) =>
+          packageManager(name, args, installDir, { ...env, npm_config_replace_registry_host: replaceHost }, '依赖安装进行中'));
+      } else {
+        await packageManager(name, args, cwd, env, '依赖安装进行中');
+      }
       return env;
     } catch (error) {
-      if (registry === official) throw error;
-      console.error('当前 npm 源安装失败，尝试官方源。');
+      if (index === sources.length - 1) throw error;
+      console.error('当前 npm 源安装失败，尝试下一来源。');
     }
   }
 }

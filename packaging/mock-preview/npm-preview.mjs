@@ -6,6 +6,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { servePreview, validPort } from './serve.mjs';
+import { installFromRegistry, npmRegistries } from '../npm-mirrors.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const web = join(root, 'web');
@@ -54,19 +55,19 @@ function npmCommand() {
 
 async function installDependencies(cwd, env) {
   const [npm, ...entry] = npmCommand();
-  const official = 'https://registry.npmjs.org/';
-  const preferred = process.env.FATE_NPM_REGISTRY?.trim() || 'https://registry.npmmirror.com/';
-  const sources = new Set([new URL(preferred).href, official]);
-  for (const registry of sources) {
-    console.log(`正在安装前端依赖（${new URL(registry).host}）…`);
+  const sources = await npmRegistries();
+  for (const [index, registry] of sources.entries()) {
+    const source = new URL(registry);
+    console.log(`正在安装前端依赖（${source.host}${source.pathname}）…`);
     try {
-      await run(npm, [...entry, 'ci', '--include=dev', '--prefer-offline', '--no-audit', '--no-fund',
-        '--registry', registry, '--replace-registry-host', 'always', '--fetch-retries', '1', '--fetch-timeout', '15000',
-        '--loglevel', 'http', '--foreground-scripts'], cwd, env, '前端依赖安装进行中');
+      await installFromRegistry(cwd, registry, (installDir, replaceHost) =>
+        run(npm, [...entry, 'ci', '--include=dev', '--prefer-offline', '--no-audit', '--no-fund',
+          '--registry', registry, '--replace-registry-host', replaceHost, '--fetch-retries', '1', '--fetch-timeout', '15000',
+          '--loglevel', 'http', '--foreground-scripts'], installDir, env, '前端依赖安装进行中'));
       return;
     } catch (error) {
-      if (registry === official) throw error;
-      console.error('当前 npm 源安装失败，尝试官方源。');
+      if (index === sources.length - 1) throw error;
+      console.error('当前 npm 源安装失败，尝试下一来源。');
     }
   }
 }

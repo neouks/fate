@@ -28,7 +28,8 @@ try {
             'ARM64' { 'arm64' }
             default { throw "Unsupported Windows architecture: $architecture" }
         }
-        $manifest = if ($sourceCheckout) { '..\node-checksums.txt' } else { 'node-checksums.txt' }
+        $assets = if ($sourceCheckout) { '..' } else { '.' }
+        $manifest = Join-Path $assets 'node-checksums.txt'
         $match = Select-String -LiteralPath $manifest -Pattern "^([a-f0-9]{64})\s+(node-(v[\d.]+)-win-$arch\.zip)$"
         if (-not $match) { throw 'Missing Node.js archive checksum.' }
         $groups = $match.Matches[0].Groups
@@ -45,14 +46,18 @@ try {
             try {
                 $archive = Join-Path $work $filename
                 $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
-                $mirror = if ($env:FATE_NODE_MIRROR) { $env:FATE_NODE_MIRROR } else { 'https://npmmirror.com/mirrors/node' }
+                $mirrors = @(Get-Content -LiteralPath (Join-Path $assets 'mirrors.txt') |
+                    Where-Object { $_ -match '^node\s+' } | ForEach-Object { ($_ -split '\s+')[1] })
+                if ($env:FATE_NODE_MIRROR) {
+                    $mirrors = @($env:FATE_NODE_MIRROR.Trim().TrimEnd('/')) + $mirrors
+                }
                 $downloaded = $false
-                foreach ($source in @($mirror, 'https://nodejs.org/dist')) {
+                foreach ($source in ($mirrors | Select-Object -Unique)) {
                     Write-Host "Downloading Node.js $version ($source)..."
                     try {
                         $url = "$($source.TrimEnd('/'))/$version/$filename"
                         if ($curl) {
-                            & $curl.Source --fail --show-error --location --connect-timeout 8 --max-time 180 --output $archive $url
+                            & $curl.Source --fail --show-error --location --connect-timeout 8 --max-time 180 --speed-limit 1024 --speed-time 12 --output $archive $url
                             if ($LASTEXITCODE -ne 0) { throw "Node.js download failed (curl exit code $LASTEXITCODE)." }
                         } else {
                             Invoke-WebRequest -UseBasicParsing -TimeoutSec 180 -Uri $url -OutFile $archive
