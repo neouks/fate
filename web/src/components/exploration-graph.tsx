@@ -2,15 +2,14 @@
 "use no memo";
 
 import * as React from "react";
+
 import Link from "next/link";
-import { api } from "@/lib/api";
-import {GraphNodeReader} from '@/components/graph-node-reader';
-import type { Asset } from "@/lib/types";
 
 import {
-  Background,
-  BackgroundVariant,
-  Controls,
+  BaseEdge,
+  type EdgeProps,
+  getBezierPath,
+  getSmoothStepPath,
   Handle,
   MarkerType,
   MiniMap,
@@ -21,21 +20,41 @@ import {
   ReactFlowProvider,
   type Edge as RFEdge,
   type Node as RFNode,
-  useEdgesState,
   useNodesState,
+  useReactFlow,
 } from "@xyflow/react";
+
+import { GraphNodeReader } from "@/components/graph-node-reader";
+import { api } from "@/lib/api";
+import type { Asset } from "@/lib/types";
 import "@xyflow/react/dist/style.css";
 
-import { Bug, Compass, Flag, FlaskConical, Layers, Lightbulb, type LucideIcon, Target } from "lucide-react";
+import {
+  Bug,
+  Compass,
+  Copy,
+  Flag,
+  FlaskConical,
+  Layers,
+  Lightbulb,
+  type LucideIcon,
+  Maximize2,
+  Network,
+  Target,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
 
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { type Tone, toneClasses } from "@/lib/status";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { graphBackboneEdges } from "@/lib/graph-backbone";
+import { statusMeta } from "@/lib/status";
 import type { Edge, ExploreKind, TaskNode } from "@/lib/types";
-import { collapseDigestGraph } from "@/lib/exploration-graph";
 import { cn } from "@/lib/utils";
 
 export const relLabel: Record<string, string> = {
@@ -43,20 +62,19 @@ export const relLabel: Record<string, string> = {
   derived_from: "意图链",
   yields: "产出",
   proves: "证明",
+  covers: "压缩覆盖",
 };
 
 export const relColor: Record<string, string> = {
-  spawns: "#10b981",
-  derived_from: "#6366f1",
-  yields: "#f59e0b",
-  proves: "#ef4444",
+  spawns: "var(--graph-goal)",
+  derived_from: "var(--graph-intent)",
+  yields: "var(--graph-fact)",
+  proves: "var(--graph-finding)",
 };
 
 type TypeMeta = {
   label: string;
   icon: LucideIcon;
-  iconBg: string;
-  chip: string;
   hex: string;
 };
 
@@ -64,68 +82,48 @@ const typeMeta: Record<ExploreKind, TypeMeta> = {
   task: {
     label: "根任务",
     icon: Flag,
-    iconBg: "bg-slate-500",
-    chip: "bg-slate-500/15 text-slate-600 dark:text-slate-300",
-    hex: "#64748b",
+    hex: "var(--foreground)",
   },
   begin: {
     label: "起点",
     icon: Flag,
-    iconBg: "bg-slate-500",
-    chip: "bg-slate-500/15 text-slate-600 dark:text-slate-300",
-    hex: "#64748b",
+    hex: "var(--foreground)",
   },
   goal: {
     label: "目标",
     icon: Target,
-    iconBg: "bg-emerald-500",
-    chip: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
-    hex: "#10b981",
+    hex: "var(--graph-goal)",
   },
   hint: {
     label: "提示",
     icon: Lightbulb,
-    iconBg: "bg-violet-500",
-    chip: "bg-violet-500/15 text-violet-600 dark:text-violet-400",
-    hex: "#8b5cf6",
+    hex: "color-mix(in oklch, var(--chart-4) 60%, var(--foreground))",
   },
   intent: {
     label: "意图",
     icon: Compass,
-    iconBg: "bg-blue-500",
-    chip: "bg-blue-500/15 text-blue-600 dark:text-blue-400",
-    hex: "#3b82f6",
+    hex: "var(--graph-intent)",
   },
   fact: {
     label: "事实",
     icon: FlaskConical,
-    iconBg: "bg-amber-500",
-    chip: "bg-amber-500/15 text-amber-600 dark:text-amber-400",
-    hex: "#f59e0b",
+    hex: "var(--graph-fact)",
   },
   finding: {
     label: "漏洞",
     icon: Bug,
-    iconBg: "bg-rose-500",
-    chip: "bg-rose-500/15 text-rose-600 dark:text-rose-400",
-    hex: "#f43f5e",
+    hex: "var(--graph-finding)",
   },
   digest: {
     label: "压缩",
     icon: Layers,
-    iconBg: "bg-teal-500",
-    chip: "bg-teal-500/15 text-teal-600 dark:text-teal-400",
-    hex: "#14b8a6",
+    hex: "color-mix(in oklch, var(--chart-5) 60%, var(--foreground))",
   },
 };
 
 // The task root is an origin fact (kind='fact', state='origin'); render it as "起点".
 function viewKind(n: TaskNode): ExploreKind {
   return n.type === "fact" && n.state === "origin" ? "begin" : n.type;
-}
-
-function prioTone(p: number): Tone {
-  return p >= 8 ? "red" : p >= 5 ? "amber" : "slate";
 }
 
 const summaryFields: Record<ExploreKind, string[]> = {
@@ -140,7 +138,7 @@ const summaryFields: Record<ExploreKind, string[]> = {
 };
 
 function nodeSummary(n: TaskNode): string {
-  if(n.summary!==undefined)return n.summary;
+  if (n.summary !== undefined) return n.summary;
   const raw = n.payload ?? "";
   const fields = summaryFields[viewKind(n)] ?? [];
   if (fields.length && raw.trim()) {
@@ -173,11 +171,28 @@ function digestMemberIds(n: TaskNode): string[] {
   }
 }
 
-const COL_W = 360;
-const ROW_H = 140;
+const NODE_WIDTH = 280;
+const NODE_HEIGHT = 76;
+const COL_W = NODE_WIDTH + 128;
+const ROW_H = NODE_HEIGHT + 38;
+const AUXILIARY_GAP = ROW_H * 3;
+const EDGE_OPACITY = 0.58;
+const DIM_EDGE_OPACITY = 0.07;
 
-type ExploreNodeData = { node: TaskNode };
+type ExploreNodeData = { node: TaskNode; focus?: "active" | "related" | "dimmed" };
 type ExploreRFNode = RFNode<ExploreNodeData, "explore">;
+type ExploreRFEdge = RFEdge<
+  { sourceOffset?: number; flowing: boolean; color: string; relationLabel?: string },
+  "explore"
+>;
+
+function intentStateColor(state: string): string {
+  if (state === "done") return "var(--status-success)";
+  if (state === "running") return "var(--status-info)";
+  if (state === "blocked") return "var(--destructive)";
+  if (state === "paused" || state === "exhausted") return "var(--status-warning)";
+  return "var(--muted-foreground)";
+}
 
 function pushMap(m: Map<string, string[]>, k: string, v: string) {
   const a = m.get(k);
@@ -291,90 +306,208 @@ function computeLayout(nodes: TaskNode[], edges: Edge[]): Map<string, { x: numbe
   return pos;
 }
 
-// Dify-style node card.
 function ExploreNode({ data, selected }: NodeProps<ExploreRFNode>) {
   const n = data.node;
   const kind = viewKind(n);
   const meta = typeMeta[kind] ?? typeMeta.intent;
-  const Icon = meta.icon;
-  const showState = n.type === "goal" || n.type === "intent";
-  const showPriority = (n.type === "goal" || n.type === "intent") && n.priority > 0;
+  const focus = data.focus;
   const isLive = !n.inherited && n.type === "intent" && n.state === "running";
+  const summary = nodeSummary(n) || meta.label;
+  const state = n.type === "intent" ? statusMeta("intent", n.state) : null;
+  let borderColor = `color-mix(in oklch, var(--border) 35%, ${meta.hex} 65%)`;
+  if (isLive) borderColor = "var(--destructive)";
+  if (focus === "active" || focus === "related") borderColor = meta.hex;
+  if (selected) borderColor = "var(--primary)";
+  let fill = 10;
+  if (focus === "related") fill = 22;
+  if (focus === "active") fill = 34;
 
   return (
     <div
       className={cn(
-        "w-[240px] cursor-pointer rounded-2xl border-2 transition-colors",
-        selected ? "border-blue-500" : isLive ? "border-blue-400/70" : "border-transparent",
+        "group relative flex cursor-pointer items-center gap-3 rounded-md border px-3 shadow-sm transition-[border-color,background-color,box-shadow,opacity] duration-200 hover:shadow-md",
+        selected && "ring-2 ring-primary/35",
+        isLive && !selected && "ring-1 ring-destructive/35",
+        focus === "dimmed" && "opacity-30",
       )}
+      data-kind={kind}
+      data-focus={focus}
+      style={{
+        width: NODE_WIDTH,
+        height: NODE_HEIGHT,
+        borderColor,
+        backgroundColor: `color-mix(in oklch, var(--card) ${100 - fill}%, ${meta.hex} ${fill}%)`,
+        boxShadow:
+          focus === "active"
+            ? `0 0 0 2px color-mix(in oklch, ${meta.hex} 35%, transparent), 0 0 18px color-mix(in oklch, ${meta.hex} 30%, transparent)`
+            : undefined,
+      }}
+      title={`${meta.label} #${n.id} · ${summary}`}
     >
-      <div className="group relative rounded-[14px] border border-black/[0.06] bg-white shadow-sm transition-shadow hover:shadow-lg dark:border-white/10 dark:bg-neutral-900">
-        <Handle
-          type="target"
-          position={Position.Left}
-          className="!size-2 !border-2 !border-neutral-300 !bg-white opacity-0 transition-opacity group-hover:opacity-100 dark:!border-neutral-600 dark:!bg-neutral-800"
+      <Handle
+        type="target"
+        position={Position.Left}
+        className="!size-1 !border-0 !bg-muted-foreground opacity-0 group-hover:opacity-100"
+      />
+      <span className="relative flex size-7 shrink-0 items-center justify-center">
+        <span className="absolute size-6 rounded-full border opacity-50" style={{ borderColor: meta.hex }} />
+        <span
+          className={cn("size-2 rounded-full", isLive && "animate-pulse")}
+          style={{ backgroundColor: isLive ? "var(--destructive)" : meta.hex, boxShadow: `0 0 8px ${meta.hex}` }}
         />
-        <div className="flex items-center gap-2 px-3 pt-3 pb-1.5">
-          <span className={cn("flex size-6 shrink-0 items-center justify-center rounded-lg shadow-sm", meta.iconBg)}>
-            <Icon className="size-3.5 text-white" />
-          </span>
-          <span className="grow truncate text-[13px] font-semibold text-neutral-700 dark:text-neutral-100">
-            {meta.label}
-          </span>
-          {isLive && (
-            <span className="relative flex size-2 shrink-0">
-              <span className="absolute inline-flex size-full animate-ping rounded-full bg-blue-400 opacity-70" />
-              <span className="relative inline-flex size-2 rounded-full bg-blue-500" />
-            </span>
-          )}
-          {showPriority && (
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2 text-foreground text-sm leading-5">
+          <span className="font-medium">{meta.label}</span>
+          <span className="font-mono text-muted-foreground text-xs tabular-nums">#{n.id}</span>
+          {state && (
             <span
-              className={cn(
-                "shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold tabular-nums",
-                toneClasses[prioTone(n.priority)],
-              )}
+              className="ml-auto flex shrink-0 items-center gap-1 font-medium text-xs"
+              style={{ color: intentStateColor(n.state) }}
             >
-              P{n.priority}
+              <span className="size-1.5 rounded-full bg-current" />
+              {state.label}
             </span>
           )}
         </div>
-        <div className="line-clamp-3 px-3 pb-2 text-[13px] leading-snug text-neutral-500 dark:text-neutral-400">
-          {nodeSummary(n) || meta.label}
-        </div>
-        <div className="flex items-center justify-between gap-2 px-3 pb-2.5">
-          {n.inherited && n.source_task_id ? (
-            <Badge variant="outline" className="max-w-32 truncate" title={`继承自任务 #${n.source_task_id}，只读`}>
-              来源 #{n.source_task_id}
-            </Badge>
-          ) : showState ? (
-            <StatusBadge
-              domain={n.type === "goal" ? "goal" : "intent"}
-              value={n.state}
-              dot
-              className="px-1.5 py-0 text-[10px]"
-            />
-          ) : (
-            <span className="text-[10px] text-neutral-400 dark:text-neutral-500">{meta.label}</span>
-          )}
-          <span className="shrink-0 font-mono text-[10px] text-neutral-400 dark:text-neutral-500">#{n.id}</span>
-        </div>
-        <Handle
-          type="source"
-          position={Position.Right}
-          className="!size-2 !border-2 !border-neutral-300 !bg-white opacity-0 transition-opacity group-hover:opacity-100 dark:!border-neutral-600 dark:!bg-neutral-800"
-        />
+        <div className="line-clamp-2 break-all text-muted-foreground text-xs leading-4">{summary}</div>
       </div>
+      <Handle type="source" position={Position.Right} className="!size-1 !border-0 opacity-0" />
     </div>
   );
 }
 
 const nodeTypes = { explore: ExploreNode };
 
+function ExploreEdge({
+  id,
+  data,
+  sourceX,
+  sourceY,
+  sourcePosition,
+  targetX,
+  targetY,
+  targetPosition,
+  markerEnd,
+  style,
+}: EdgeProps<ExploreRFEdge>) {
+  const points = { sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition };
+  const gap = targetX - sourceX;
+  const [path, labelX, labelY] =
+    gap > 28 && gap < NODE_WIDTH
+      ? getBezierPath({ ...points, sourceY: sourceY + (data?.sourceOffset ?? 0) })
+      : getSmoothStepPath({ ...points, borderRadius: 10, offset: 14 });
+  return (
+    <>
+      <BaseEdge
+        id={id}
+        path={path}
+        markerEnd={markerEnd}
+        style={style}
+        interactionWidth={12}
+        label={data?.relationLabel}
+        labelX={labelX}
+        labelY={labelY}
+        labelStyle={{ fill: data?.color, fontSize: 12, fontWeight: 600, pointerEvents: "none" }}
+        labelBgStyle={{ fill: "var(--card)", stroke: "var(--border)", pointerEvents: "none" }}
+        labelBgBorderRadius={4}
+      />
+      {data?.flowing && (
+        <path
+          className="graph-edge-flow"
+          d={path}
+          fill="none"
+          stroke={`color-mix(in oklch, ${data.color} 38%, var(--background))`}
+        />
+      )}
+    </>
+  );
+}
+
+const edgeTypes = { explore: ExploreEdge };
+
+// Keep the exits in the same vertical order as their destinations.
+function edgeSourceOffsets(nodes: ExploreRFNode[], edges: Edge[]) {
+  const positions = new Map(nodes.map((node) => [node.id, node.position]));
+  const outgoing = new Map<string, { index: number; targetY: number }[]>();
+  edges.forEach((edge, index) => {
+    const source = positions.get(edge.src);
+    const target = positions.get(edge.dst);
+    if (!source || !target) return;
+    const gap = target.x - source.x - NODE_WIDTH;
+    if (gap <= 32 || gap >= NODE_WIDTH) return;
+    const branch = { index, targetY: target.y };
+    const group = outgoing.get(edge.src);
+    if (group) group.push(branch);
+    else outgoing.set(edge.src, [branch]);
+  });
+
+  const offsets = new Map<number, number>();
+  for (const group of outgoing.values()) {
+    if (group.length < 2) continue;
+    group.sort((a, b) => a.targetY - b.targetY);
+    const span = Math.min(NODE_HEIGHT - 26, (group.length - 1) * 10);
+    group.forEach(({ index }, rank) => {
+      offsets.set(index, span * (rank / (group.length - 1) - 0.5));
+    });
+  }
+  return offsets;
+}
+
+function GraphControls() {
+  const { zoomIn, zoomOut, fitView } = useReactFlow();
+  const actions = [
+    { label: "放大", icon: ZoomIn, run: () => void zoomIn() },
+    { label: "缩小", icon: ZoomOut, run: () => void zoomOut() },
+    { label: "查看全图", icon: Maximize2, run: () => void fitView({ padding: 0.12, duration: 250 }) },
+  ];
+  return (
+    <Panel position="bottom-left" className="!m-3">
+      <TooltipProvider delayDuration={200}>
+        <div className="flex gap-0.5 rounded-md border border-border bg-card/95 p-1 shadow-sm backdrop-blur-sm">
+          {actions.map(({ label, icon: Icon, run }) => (
+            <Tooltip key={label}>
+              <TooltipTrigger asChild>
+                <Button type="button" variant="ghost" size="icon-sm" aria-label={label} onClick={run}>
+                  <Icon className="size-4" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{label}</TooltipContent>
+            </Tooltip>
+          ))}
+        </div>
+      </TooltipProvider>
+    </Panel>
+  );
+}
+
+function traceHoverLinks(nodeId: string, edges: Edge[]) {
+  const nodeIds = new Set([nodeId]);
+  const edgeIndexes = new Set<number>();
+  for (const direction of ["upstream", "downstream"] as const) {
+    let frontier = new Set([nodeId]);
+    const maxDepth = direction === "upstream" ? edges.length : 2;
+    for (let depth = 0; depth < maxDepth && frontier.size; depth++) {
+      const next = new Set<string>();
+      edges.forEach((edge, index) => {
+        const from = direction === "upstream" ? edge.dst : edge.src;
+        const to = direction === "upstream" ? edge.src : edge.dst;
+        if (!frontier.has(from)) return;
+        edgeIndexes.add(index);
+        if (!nodeIds.has(to)) next.add(to);
+        nodeIds.add(to);
+      });
+      frontier = next;
+    }
+  }
+  return { nodeIds, edgeIndexes };
+}
+
 function DetailRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="flex items-start gap-3 py-1.5 text-sm">
-      <span className="text-muted-foreground w-14 shrink-0">{label}</span>
-      <span className="text-foreground min-w-0 flex-1 break-words">{children}</span>
+      <span className="w-14 shrink-0 text-muted-foreground">{label}</span>
+      <span className="min-w-0 flex-1 break-words text-foreground">{children}</span>
     </div>
   );
 }
@@ -383,18 +516,19 @@ function NodeDetailSheet({
   taskId,
   node,
   nodesById,
+  edges,
   onSelect,
   onOpenChange,
-  onExplore,
 }: {
   taskId?: string;
   node: TaskNode | null;
   nodesById: Map<string, TaskNode>;
+  edges: Edge[];
   onSelect: (n: TaskNode) => void;
   onOpenChange: (open: boolean) => void;
-  onExplore?: (id:string,mode:'relations'|'members')=>void;
 }) {
   const [copied, setCopied] = React.useState(false);
+  const [expandedRelationsFor, setExpandedRelationsFor] = React.useState<string | null>(null);
   const [assets, setAssets] = React.useState<Asset[]>([]);
   const [assetsError, setAssetsError] = React.useState("");
   const [assetsTotal, setAssetsTotal] = React.useState(0),
@@ -402,15 +536,17 @@ function NodeDetailSheet({
     [loadingAssets, setLoadingAssets] = React.useState(false);
   const currentNode = React.useRef(node?.id);
   currentNode.current = node?.id;
+  const nodeId = node?.id;
+  const payloadPreview = node?.payload_preview;
   React.useEffect(() => {
     setAssets([]);
     setAssetsError("");
     setAssetsTotal(0);
     setAssetsNext(undefined);
-    if (!taskId || !node || node.payload_preview) return;
+    if (!taskId || !nodeId || payloadPreview) return;
     const abort = new AbortController();
     api
-      .explorationNodeDetail(taskId, node.id, 0, 0, abort.signal)
+      .explorationNodeDetail(taskId, nodeId, 0, 0, abort.signal)
       .then((r) => {
         setAssets(r.assets ?? []);
         setAssetsTotal(r.assets_total ?? 0);
@@ -420,12 +556,15 @@ function NodeDetailSheet({
         if (!abort.signal.aborted) setAssetsError(String(error));
       });
     return () => abort.abort();
-  }, [taskId, node?.id]);
+  }, [taskId, nodeId, payloadPreview]);
   const meta = node ? (typeMeta[viewKind(node)] ?? typeMeta.intent) : null;
   const Icon = meta?.icon;
   const raw = node ? JSON.stringify(node, null, 2) : "";
   const memberIds = node ? digestMemberIds(node) : [];
   const members = memberIds.map((id) => nodesById.get(id)).filter((m): m is TaskNode => !!m);
+  const relations = node ? edges.filter((edge) => edge.src === node.id || edge.dst === node.id) : [];
+  const expandedRelations = expandedRelationsFor === node?.id;
+  const visibleRelations = expandedRelations ? relations : relations.slice(0, 8);
 
   const copy = () => {
     void navigator.clipboard?.writeText(raw).then(() => {
@@ -441,14 +580,12 @@ function NodeDetailSheet({
           <>
             <SheetHeader className="border-b p-4">
               <div className="flex items-center gap-2.5 pr-8">
-                <span
-                  className={cn("flex size-8 shrink-0 items-center justify-center rounded-lg shadow-sm", meta.iconBg)}
-                >
-                  <Icon className="size-4 text-white" />
+                <span className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-muted/40">
+                  <Icon className="size-4" style={{ color: meta.hex }} />
                 </span>
                 <div className="min-w-0">
                   <SheetTitle className="leading-tight">{meta.label}</SheetTitle>
-                  <span className="text-muted-foreground font-mono text-xs">{node.id}</span>
+                  <span className="font-mono text-muted-foreground text-xs">{node.id}</span>
                 </div>
                 {node.inherited && node.source_task_id && (
                   <Badge variant="outline" className="ml-auto shrink-0">
@@ -461,7 +598,7 @@ function NodeDetailSheet({
             <ScrollArea className="min-h-0 flex-1">
               <div className="flex w-full min-w-0 flex-col gap-4 p-4">
                 <section>
-                  <h4 className="text-muted-foreground mb-1 text-xs font-medium">属性</h4>
+                  <h4 className="mb-1 font-medium text-muted-foreground text-xs">属性</h4>
                   <DetailRow label="类型">{meta.label}</DetailRow>
                   <DetailRow label="状态">
                     {node.type === "goal" || node.type === "intent" ? (
@@ -489,6 +626,49 @@ function NodeDetailSheet({
                   <DetailRow label="时间">{new Date(node.ts).toLocaleString("zh-CN")}</DetailRow>
                 </section>
 
+                {relations.length > 0 && (
+                  <section className="border-t pt-3">
+                    <h4 className="mb-1.5 font-medium text-muted-foreground text-xs">直接关系（{relations.length}）</h4>
+                    <div className="flex flex-col">
+                      {visibleRelations.map((edge, index) => {
+                        const outgoing = edge.src === node.id;
+                        const peer = nodesById.get(outgoing ? edge.dst : edge.src);
+                        if (!peer) return null;
+                        return (
+                          <Button
+                            key={`${edge.src}-${edge.dst}-${edge.rel}-${index}`}
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-auto w-full justify-start gap-2 rounded-sm px-1.5 py-1.5 text-left"
+                            onClick={() => onSelect(peer)}
+                          >
+                            <span className="w-14 shrink-0 text-[10px] text-muted-foreground">
+                              {outgoing ? "下游" : "上游"}
+                            </span>
+                            <span className="w-16 shrink-0 text-[10px] text-muted-foreground">
+                              {relLabel[edge.rel] ?? edge.rel}
+                            </span>
+                            <span className="min-w-0 truncate text-xs">
+                              {typeMeta[viewKind(peer)]?.label ?? peer.type} #{peer.id} · {nodeSummary(peer)}
+                            </span>
+                          </Button>
+                        );
+                      })}
+                    </div>
+                    {relations.length > 8 && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => setExpandedRelationsFor(expandedRelations ? null : node.id)}
+                      >
+                        {expandedRelations ? "收起" : `查看全部 ${relations.length} 条`}
+                      </Button>
+                    )}
+                  </section>
+                )}
+
                 {assetsError && (
                   <p role="alert" className="text-destructive text-xs">
                     关联资产读取失败：{assetsError}
@@ -496,14 +676,14 @@ function NodeDetailSheet({
                 )}
                 {taskId && assets.length > 0 && (
                   <section>
-                    <h4 className="text-muted-foreground mb-1.5 text-xs font-medium">
+                    <h4 className="mb-1.5 font-medium text-muted-foreground text-xs">
                       关联资产（{assets.length}/{assetsTotal}）
                     </h4>
                     <div className="flex flex-col gap-1">
                       {assets.map((a) => (
                         <Link
                           key={a.id}
-                          className="rounded border px-2 py-1 text-xs break-all hover:bg-muted"
+                          className="break-all rounded border px-2 py-1 text-xs hover:bg-muted"
                           onNavigate={() => onOpenChange(false)}
                           href={`/function/tasks/detail?${new URLSearchParams({ id: taskId, tab: "graph", explore: "coverage", asset: String(a.id) })}`}
                         >
@@ -543,14 +723,14 @@ function NodeDetailSheet({
                   <>
                     {nodeSummary(node) && (
                       <section className="border-t pt-3">
-                        <h4 className="text-muted-foreground mb-1.5 text-xs font-medium">压缩结论</h4>
-                        <p className="text-foreground text-sm leading-relaxed break-words whitespace-pre-wrap">
+                        <h4 className="mb-1.5 font-medium text-muted-foreground text-xs">压缩结论</h4>
+                        <p className="whitespace-pre-wrap break-words text-foreground text-sm leading-relaxed">
                           {nodeSummary(node)}
                         </p>
                       </section>
                     )}
                     <section className="border-t pt-3">
-                      <h4 className="text-muted-foreground mb-1.5 text-xs font-medium">
+                      <h4 className="mb-1.5 font-medium text-muted-foreground text-xs">
                         压缩的节点（{memberIds.length}）
                       </h4>
                       <div className="flex flex-col gap-1.5">
@@ -558,33 +738,29 @@ function NodeDetailSheet({
                           const mMeta = typeMeta[viewKind(m)] ?? typeMeta.intent;
                           const MIcon = mMeta.icon;
                           return (
-                            <button
+                            <Button
                               key={m.id}
                               type="button"
+                              variant="outline"
                               onClick={() => onSelect(m)}
-                              className="hover:bg-accent flex items-start gap-2 rounded-md border p-2 text-left transition-colors"
+                              className="h-auto w-full items-start justify-start gap-2 p-2 text-left whitespace-normal"
                             >
-                              <span
-                                className={cn(
-                                  "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded",
-                                  mMeta.iconBg,
-                                )}
-                              >
-                                <MIcon className="size-3 text-white" />
+                              <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center">
+                                <MIcon className="size-3" style={{ color: mMeta.hex }} />
                               </span>
                               <span className="min-w-0 flex-1">
-                                <span className="text-foreground line-clamp-2 text-xs leading-snug">
+                                <span className="line-clamp-2 text-foreground text-xs leading-snug">
                                   {nodeSummary(m) || mMeta.label}
                                 </span>
-                                <span className="text-muted-foreground block font-mono text-[10px]">
+                                <span className="block font-mono text-[10px] text-muted-foreground">
                                   {mMeta.label} · #{m.id}
                                 </span>
                               </span>
-                            </button>
+                            </Button>
                           );
                         })}
                         {members.length < memberIds.length && (
-                          <span className="text-muted-foreground text-[10px]">
+                          <span className="text-[10px] text-muted-foreground">
                             另有 {memberIds.length - members.length} 个成员节点未随当前图加载
                           </span>
                         )}
@@ -593,21 +769,22 @@ function NodeDetailSheet({
                   </>
                 )}
 
-                {node.payload_preview&&taskId?<GraphNodeReader key={node.id} taskID={taskId} nodeID={node.id} kind={node.type} onExplore={onExplore}/>:<section className="border-t pt-3">
-                  <div className="mb-1.5 flex items-center justify-between">
-                    <h4 className="text-muted-foreground text-xs font-medium">原始数据</h4>
-                    <button
-                      type="button"
-                      onClick={copy}
-                      className="text-muted-foreground hover:text-foreground text-xs transition-colors"
-                    >
-                      {copied ? "已复制" : "复制"}
-                    </button>
-                  </div>
-                  <pre className="bg-muted/50 text-foreground max-w-full overflow-hidden rounded-md border p-3 font-mono text-xs leading-relaxed break-all whitespace-pre-wrap">
-                    {raw}
-                  </pre>
-                </section>}
+                {node.payload_preview && taskId ? (
+                  <GraphNodeReader key={node.id} taskID={taskId} nodeID={node.id} />
+                ) : (
+                  <section className="border-t pt-3">
+                    <div className="mb-1.5 flex items-center justify-between">
+                      <h4 className="font-medium text-muted-foreground text-xs">原始数据</h4>
+                      <Button type="button" variant="ghost" size="xs" onClick={copy}>
+                        <Copy className="size-3" />
+                        {copied ? "已复制" : "复制"}
+                      </Button>
+                    </div>
+                    <pre className="max-w-full overflow-hidden whitespace-pre-wrap break-all rounded-md border bg-muted/50 p-3 font-mono text-foreground text-xs leading-relaxed">
+                      {raw}
+                    </pre>
+                  </section>
+                )}
               </div>
             </ScrollArea>
           </>
@@ -625,31 +802,109 @@ function ExplorationGraphInner({
   taskId,
   nodes,
   edges,
+  relationMode,
   emptyHint = "暂无探索数据",
-  collapseDigests = true,
-  paged=false,readRevision,onExplore,
 }: {
   taskId?: string;
   focusNodeId?: string | null;
   nodes: TaskNode[];
   edges: Edge[];
+  relationMode: "all" | "backbone";
   emptyHint?: string;
-  collapseDigests?: boolean;
-  paged?:boolean;readRevision?:string;onExplore?:(id:string,mode:'relations'|'members')=>void;
 }) {
   const [rfNodes, setRfNodes, onNodesChange] = useNodesState<ExploreRFNode>([]);
-  const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState<RFEdge>([]);
   const [selected, setSelected] = React.useState<TaskNode | null>(null);
-  // Full node index (incl. folded members) so the digest drawer can resolve
-  // covered members even though they are not rendered on the canvas.
+  const [hoveredNodeId, setHoveredNodeId] = React.useState<string | null>(null);
+  const [hoveredEdgeId, setHoveredEdgeId] = React.useState<string | null>(null);
+  const { setCenter } = useReactFlow();
+  const autoFocused = React.useRef(false);
   const nodesById = React.useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
-  // Collapsed view: folded members removed, their edges rewired onto the digest.
-  const { viewNodes, viewEdges } = React.useMemo(
-    () => paged || !collapseDigests ? { viewNodes: nodes, viewEdges: edges } : collapseDigestGraph(nodes, edges),
-    [nodes, edges, paged, collapseDigests],
+  const viewNodes = nodes;
+  const backboneEdges = React.useMemo(
+    () =>
+      relationMode === "backbone"
+        ? graphBackboneEdges(viewNodes, edges)
+        : edges.filter((edge) => edge.rel !== "covers"),
+    [viewNodes, edges, relationMode],
   );
-  React.useEffect(()=>{if(paged)setSelected(null);},[paged,readRevision]);
   const isEmpty = viewNodes.length === 0;
+  const activeNodeId = hoveredNodeId ?? selected?.id;
+  const hoverTrail = React.useMemo(
+    () => (hoveredNodeId ? traceHoverLinks(hoveredNodeId, backboneEdges) : null),
+    [hoveredNodeId, backboneEdges],
+  );
+  const displayNodes = React.useMemo(
+    () =>
+      hoverTrail
+        ? rfNodes.map((node) => ({
+            ...node,
+            data: {
+              ...node.data,
+              focus:
+                node.id === hoveredNodeId
+                  ? ("active" as const)
+                  : hoverTrail.nodeIds.has(node.id)
+                    ? ("related" as const)
+                    : ("dimmed" as const),
+            },
+          }))
+        : rfNodes,
+    [rfNodes, hoverTrail, hoveredNodeId],
+  );
+  const liveTargets = React.useMemo(
+    () =>
+      new Set(viewNodes.filter((n) => !n.inherited && n.type === "intent" && n.state === "running").map((n) => n.id)),
+    [viewNodes],
+  );
+  const sourceOffsets = React.useMemo(() => edgeSourceOffsets(rfNodes, backboneEdges), [rfNodes, backboneEdges]);
+  const highlightedEdges = React.useMemo(() => {
+    if (hoverTrail) return hoverTrail.edgeIndexes;
+    const indexes = new Set<number>();
+    if (activeNodeId) {
+      backboneEdges.forEach((edge, index) => {
+        if (edge.src === activeNodeId || edge.dst === activeNodeId) indexes.add(index);
+      });
+    }
+    return indexes;
+  }, [hoverTrail, activeNodeId, backboneEdges]);
+  const rfEdges = React.useMemo<ExploreRFEdge[]>(
+    () =>
+      backboneEdges.map((edge, index) => {
+        const color = relColor[edge.rel] ?? "var(--muted-foreground)";
+        const id = `e${index}-${edge.src}-${edge.dst}`;
+        const hovered = hoveredEdgeId === id;
+        const highlighted = hovered || highlightedEdges.has(index);
+        const flowing = hoverTrail?.edgeIndexes.has(index) ?? false;
+        const opacity = activeNodeId ? DIM_EDGE_OPACITY : EDGE_OPACITY;
+        return {
+          id,
+          source: edge.src,
+          target: edge.dst,
+          type: "explore",
+          data: {
+            sourceOffset: sourceOffsets.get(index),
+            flowing,
+            color,
+            relationLabel: hovered ? (relLabel[edge.rel] ?? edge.rel) : undefined,
+          },
+          ariaLabel: `${relLabel[edge.rel] ?? edge.rel}，#${edge.src} 到 #${edge.dst}`,
+          zIndex: highlighted ? 1 : 0,
+          style: {
+            stroke: color,
+            strokeWidth: highlighted ? 3 : 2,
+            strokeOpacity: highlighted ? 1 : opacity,
+          },
+          markerEnd: {
+            type: MarkerType.ArrowClosed,
+            color: highlighted ? color : `color-mix(in oklch, ${color} ${Math.round(opacity * 100)}%, transparent)`,
+            width: 24,
+            height: 24,
+            markerUnits: "userSpaceOnUse",
+          },
+        };
+      }),
+    [backboneEdges, activeNodeId, hoverTrail, sourceOffsets, highlightedEdges, hoveredEdgeId],
+  );
   const nodeFocus = focusNodeId,
     lastFocus = React.useRef("");
   React.useEffect(() => {
@@ -665,16 +920,31 @@ function ExplorationGraphInner({
         lastFocus.current = `${taskId}:${nodeFocus}`;
         setSelected(r.node);
       })
-      .catch(() => {});
+      .catch(() => {
+        // The selected node may disappear while the graph refreshes.
+      });
     return () => abort.abort();
   }, [taskId, nodeFocus]);
 
   React.useEffect(() => {
     setSelected((cur) => (cur ? (nodesById.get(cur.id) ?? cur) : cur));
-    const liveTargets = new Set(
-      viewNodes.filter((n) => !n.inherited && n.type === "intent" && n.state === "running").map((n) => n.id),
+    const linked = new Set(backboneEdges.flatMap((edge) => [edge.src, edge.dst]));
+    const mainNodes = viewNodes.filter(
+      (node) => linked.has(node.id) || (node.type !== "digest" && node.type !== "hint"),
     );
-    const layout = computeLayout(viewNodes, viewEdges);
+    const layout = computeLayout(mainNodes, backboneEdges);
+    const top = Math.min(0, ...Array.from(layout.values(), ({ y }) => y));
+    const bottom = Math.max(0, ...Array.from(layout.values(), ({ y }) => y));
+    viewNodes
+      .filter((node) => node.type === "digest" && !linked.has(node.id))
+      .forEach((node, index) => {
+        layout.set(node.id, { x: index * COL_W, y: top - AUXILIARY_GAP });
+      });
+    viewNodes
+      .filter((node) => node.type === "hint" && !linked.has(node.id))
+      .forEach((node, index) => {
+        layout.set(node.id, { x: index * COL_W, y: bottom + AUXILIARY_GAP });
+      });
     setRfNodes((prev) => {
       const prevPos = new Map(prev.map((p) => [p.id, p.position]));
       return viewNodes.map((n) => ({
@@ -686,100 +956,124 @@ function ExplorationGraphInner({
         targetPosition: Position.Left,
       }));
     });
-    setRfEdges(
-      viewEdges.map((e, i) => {
-        const color = relColor[e.rel] ?? "#94a3b8";
-        const animated = liveTargets.has(e.dst);
-        return {
-          id: `e${i}-${e.src}-${e.dst}`,
-          source: e.src,
-          target: e.dst,
-          label: relLabel[e.rel] ?? e.rel,
-          type: "default",
-          animated,
-          labelShowBg: false,
-          labelStyle: { fontSize: 10, fontWeight: 600, fill: color },
-          style: { stroke: color, strokeWidth: 2, strokeOpacity: animated ? 0.9 : 0.55 },
-          markerEnd: { type: MarkerType.ArrowClosed, color, width: 14, height: 14 },
-        } satisfies RFEdge;
-      }),
-    );
-  }, [viewNodes, viewEdges, nodesById, setRfNodes, setRfEdges]);
+  }, [viewNodes, backboneEdges, nodesById, setRfNodes]);
+
+  React.useEffect(() => {
+    if (autoFocused.current || rfNodes.length <= 12) return;
+    const target =
+      rfNodes.find((node) => node.id === focusNodeId) ??
+      rfNodes.find((node) => liveTargets.has(node.id)) ??
+      rfNodes.find((node) => node.data.node.type === "goal") ??
+      rfNodes.find((node) => node.data.node.type !== "digest");
+    if (!target) return;
+    const frame = requestAnimationFrame(() => {
+      void setCenter(target.position.x + NODE_WIDTH / 2, target.position.y + NODE_HEIGHT / 2, { zoom: 1, duration: 0 });
+      autoFocused.current = true;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [rfNodes, focusNodeId, liveTargets, setCenter]);
 
   return (
     <>
       <ReactFlow
-        nodes={rfNodes}
+        nodes={displayNodes}
         edges={rfEdges}
         onNodesChange={onNodesChange}
-        onEdgesChange={onEdgesChange}
         onNodeClick={(_, node) => setSelected(node.data.node)}
+        onNodeMouseEnter={(_, node) => {
+          const kind = node.data.node.type;
+          if (kind === "intent" || kind === "fact" || kind === "finding") setHoveredNodeId(node.id);
+        }}
+        onNodeMouseLeave={() => setHoveredNodeId(null)}
+        onEdgeMouseEnter={(_, edge) => setHoveredEdgeId(edge.id)}
+        onEdgeMouseLeave={() => setHoveredEdgeId(null)}
         nodeTypes={nodeTypes}
-        fitView
-        fitViewOptions={{ padding: 0.2 }}
+        edgeTypes={edgeTypes}
+        fitView={viewNodes.length <= 12}
+        fitViewOptions={{ padding: 0.12 }}
         proOptions={{ hideAttribution: true }}
         onlyRenderVisibleElements
-        minZoom={0.1}
-        className="!bg-[#f0f2f7] dark:!bg-neutral-950"
+        minZoom={0.03}
+        className="exploration-graph"
+        style={{
+          backgroundColor: "var(--background)",
+          backgroundImage:
+            "linear-gradient(to right, color-mix(in oklch, var(--foreground) 5%, transparent) 1px, transparent 1px), linear-gradient(to bottom, color-mix(in oklch, var(--foreground) 5%, transparent) 1px, transparent 1px)",
+          backgroundSize: "32px 32px",
+        }}
       >
-        <Background
-          variant={BackgroundVariant.Dots}
-          gap={16}
-          size={1}
-          className="text-neutral-400/50 dark:text-neutral-700/60"
-        />
-        <Controls
-          showInteractive={false}
-          className="!rounded-lg !border !shadow-sm [&>button]:!border-border [&>button]:!bg-card [&>button:hover]:!bg-accent [&_svg]:!fill-foreground"
-        />
+        <GraphControls />
         <MiniMap
           pannable
           zoomable
-          className="!bg-card !rounded-lg !border !shadow-sm"
-          maskColor="rgb(148 163 184 / 0.18)"
+          bgColor="var(--card)"
+          className="!m-3 !h-24 !w-36 !overflow-hidden !rounded-md !border !border-border !bg-card !shadow-sm max-sm:!h-16 max-sm:!w-24"
+          maskColor="color-mix(in oklch, var(--foreground) 10%, transparent)"
           nodeColor={(node) => {
             const data = node.data as ExploreNodeData | undefined;
             const k = data?.node ? viewKind(data.node) : "intent";
-            return typeMeta[k]?.hex ?? "#94a3b8";
+            return typeMeta[k]?.hex ?? "var(--muted-foreground)";
           }}
           nodeStrokeWidth={0}
-          nodeBorderRadius={4}
+          nodeBorderRadius={2}
         />
-        <Panel position="top-left">
-          <div className="bg-card/95 flex flex-col gap-2.5 rounded-lg border p-3 text-xs shadow-sm backdrop-blur">
-            {isEmpty && <span className="text-muted-foreground">{emptyHint}</span>}
-            <div className="flex flex-wrap gap-x-3 gap-y-1.5">
-              {(["begin", "goal", "intent", "fact", "finding", "hint", "digest"] as ExploreKind[]).map((k) => {
-                const m = typeMeta[k];
-                const Icon = m.icon;
-                return (
-                  <span key={k} className="text-foreground inline-flex items-center gap-1.5">
-                    <span className={cn("flex size-4 items-center justify-center rounded", m.iconBg)}>
-                      <Icon className="size-2.5 text-white" />
+        <Panel position="top-left" className="!m-3">
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="bg-card/95 shadow-sm backdrop-blur-sm"
+                aria-label="查看图例"
+              >
+                <Network className="size-3.5" />
+                图例
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="start" className="w-56 gap-3 p-3">
+              <div className="font-medium text-muted-foreground text-xs">节点类型</div>
+              <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+                {(["begin", "goal", "intent", "fact", "finding", "hint", "digest"] as ExploreKind[]).map((k) => {
+                  const m = typeMeta[k];
+                  const Icon = m.icon;
+                  return (
+                    <span key={k} className="flex items-center gap-2 text-xs">
+                      <Icon className="size-3.5" style={{ color: m.hex }} />
+                      {m.label}
                     </span>
-                    {m.label}
-                  </span>
-                );
-              })}
-            </div>
-            <div className="border-border/60 text-muted-foreground flex flex-wrap gap-x-3 gap-y-1.5 border-t pt-2">
-              {Object.entries(relLabel).map(([k, v]) => (
-                <span key={k} className="inline-flex items-center gap-1.5">
-                  <span className="h-0.5 w-4 rounded-full" style={{ backgroundColor: relColor[k] }} />
-                  {v}
-                </span>
-              ))}
-            </div>
-          </div>
+                  );
+                })}
+              </div>
+              <div className="border-t pt-3 font-medium text-muted-foreground text-xs">关系</div>
+              <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+                {Object.entries(relLabel)
+                  .filter(([key]) => key !== "covers")
+                  .map(([k, v]) => (
+                    <span key={k} className="flex items-center gap-2 text-xs">
+                      <span className="h-px w-4" style={{ backgroundColor: relColor[k] }} />
+                      {v}
+                    </span>
+                  ))}
+              </div>
+            </PopoverContent>
+          </Popover>
         </Panel>
+        {isEmpty && (
+          <Panel position="top-center">
+            <span className="rounded-md border bg-card px-3 py-2 text-muted-foreground text-xs shadow-sm">
+              {emptyHint}
+            </span>
+          </Panel>
+        )}
       </ReactFlow>
       <NodeDetailSheet
         taskId={taskId}
         node={selected}
         nodesById={nodesById}
+        edges={edges}
         onSelect={setSelected}
         onOpenChange={(o) => !o && setSelected(null)}
-        onExplore={onExplore?(id,mode)=>{setSelected(null);onExplore(id,mode);}:undefined}
       />
     </>
   );
@@ -792,31 +1086,28 @@ export function ExplorationGraph({
   taskId,
   nodes,
   edges,
+  relationMode = "all",
   className,
   emptyHint,
-  collapseDigests,
-  paged,readRevision,onExplore,
 }: {
   nodes: TaskNode[];
   edges: Edge[];
   taskId?: string;
   focusNodeId?: string | null;
+  relationMode?: "all" | "backbone";
   className?: string;
   emptyHint?: string;
-  collapseDigests?: boolean;
-  paged?:boolean;readRevision?:string;onExplore?:(id:string,mode:'relations'|'members')=>void;
 }) {
   return (
-    <div className={cn("w-full overflow-hidden rounded-xl", className)}>
+    <div className={cn("w-full overflow-hidden rounded-md border border-border", className)}>
       <ReactFlowProvider>
         <ExplorationGraphInner
           focusNodeId={focusNodeId}
           taskId={taskId}
           nodes={nodes}
           edges={edges}
+          relationMode={relationMode}
           emptyHint={emptyHint}
-          collapseDigests={collapseDigests}
-          paged={paged} readRevision={readRevision} onExplore={onExplore}
         />
       </ReactFlowProvider>
     </div>

@@ -56,5 +56,5 @@ export function FindingLineageView({ findingId, contextTask, sourceTask }: {
   if (!result.nodes.length) {
     return <p className="text-muted-foreground p-6 text-sm">该漏洞没有关联的探索节点。</p>;
   }
-  return <ExplorationGraph taskId={sourceTask} nodes={result.nodes} edges={result.edges} collapseDigests={false} className="h-[68vh]" />;
+  return <ExplorationGraph taskId={sourceTask} nodes={result.nodes} edges={result.edges} className="h-[68vh]" />;
 }

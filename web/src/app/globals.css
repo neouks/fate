@@ -304,6 +304,19 @@ html {
 /* Workspace design tokens: inherited by every page, including auth and overlays. */
 :root { --status-success: oklch(0.48 0.12 160); --status-warning: oklch(0.55 0.12 65); --status-info: oklch(0.5 0.12 250); --composer-radius: 20px; }
 .dark { --status-success: oklch(0.76 0.12 160); --status-warning: oklch(0.78 0.12 65); --status-info: oklch(0.76 0.12 250); }
+:root { --graph-goal: var(--status-success); --graph-intent: var(--status-info); --graph-fact: var(--status-warning); --graph-finding: var(--destructive); }
+:root[data-theme-preset]:not([data-theme-preset="default"]) { --graph-goal: var(--chart-5); --graph-intent: var(--chart-3); --graph-fact: var(--chart-2); }
+@keyframes graph-link-flow { to { stroke-dashoffset: -20; } }
+.exploration-graph .graph-edge-flow {
+  animation: graph-link-flow .85s linear infinite;
+  pointer-events: none;
+  stroke-dasharray: 4 16;
+  stroke-linecap: round;
+  stroke-width: 1.5;
+}
+@media (prefers-reduced-motion: reduce) {
+  .exploration-graph .graph-edge-flow { display: none; }
+}
 .workspace-page { width: 100%; max-width: 1600px; margin-inline: auto; }
 .workspace-page > :first-child { min-width: 0; }
 .workspace-page h1 { font-size: var(--text-2xl); font-weight: 600; letter-spacing: -.035em; }

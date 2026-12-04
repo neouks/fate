@@ -326,7 +326,7 @@ function BroadcastRow({ node, taskId, now, fresh }: { node: TaskNode; taskId: st
               <span>{Number.isNaN(ts) ? node.ts : new Date(ts).toLocaleString("zh-CN")}</span>
             </div>
             {!!node.fact_count && <IntentFacts taskId={taskId} intentId={node.id} count={node.fact_count} />}
-            <GraphNodeReader taskID={taskId} nodeID={node.id} kind={node.type} />
+            <GraphNodeReader taskID={taskId} nodeID={node.id} />
             <BroadcastRelations taskID={taskId} nodeID={node.id} />
           </div>
         )}

@@ -9,7 +9,7 @@ import {modelTokenUsage} from '../model-token-usage.js';
 import {executionSnapshot} from '../../engine/coordinator.js';
 import { resolveModelProfiles } from "../../pi/modelResolver.js";
 import {authorizedNodes,resolveGraphNode,TASK_GRAPH_CTE} from '../../db/graph_view.js';
-import {readGraphPage,readGraphNodePage,readBroadcastPage,readLegacyNodePage} from '../../db/graph-browse.js';
+import {readGraphFull,readGraphPage,readGraphNodePage,readBroadcastPage,readLegacyNodePage} from '../../db/graph-browse.js';
 // 前端（Go 版契约）兼容层：task 寻址的探索端点 + findings 族 + goals/constraints/
 // coverage-graph + 意图控制别名 + stats/audit。响应形状对齐 web/src/lib/types.ts。
 // 高级端点（findings 分组/资产树/导出、traffic 绑定、retests）返回可渲染的空态。
@@ -123,8 +123,7 @@ export function registerCompatRoutes(app: FastifyInstance): void {
     const q = req.query as Record<string, string>;
     const taskID=q2n(q["task"],0);
     if(q.view==='page')return readGraphPage(db(),taskID,q);
-    const result=await readGraphPage(db(),taskID,q);
-    return {...result,...(!result.unchanged?{has_more:result.has_more||result.edges_has_more}:{}),continuation:'/api/exploration/graph?task='+taskID+'&view=page'};
+    return readGraphFull(db(),taskID,q);
   });
 
   app.get("/api/exploration/nodes", async (req) => {

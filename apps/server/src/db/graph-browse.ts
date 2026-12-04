@@ -41,6 +41,21 @@ const memberCTE=`members AS (
  ) v(value) WHERE n.id=$2 AND value~'^[0-9]{1,18}$'
 )`;
 
+/** The graph canvas reads one consistent snapshot with lightweight node previews. */
+export async function readGraphFull(db:Database,taskID:number,query:Record<string,unknown>){
+ const expID=await taskScope(db,taskID),known=stamp(query.known_revision);
+ const current=await graphProjectionRevision(db,taskID,expID);
+ if(known===current)return {unchanged:true as const,revision:current};
+ return graphProjection(db,taskID,expID,'ui-graph-full',async tx=>{
+  const revision=await graphProjectionRevision(tx,taskID,expID);
+  const nodes=(await tx.query(`WITH ${OWNERS} SELECT ${NODE} FROM exploration_nodes n JOIN owners o USING(exploration_id)
+   WHERE exploration_node_readable(n.exploration_id,n.id) ORDER BY n.id DESC`,[taskID])).rows.map(node);
+  const edges=(await tx.query(`WITH ${OWNERS} SELECT e.id,e.src_id,e.dst_id,e.rel FROM exploration_edges e
+   JOIN visible s ON s.id=e.src_id JOIN visible d ON d.id=e.dst_id ORDER BY e.id DESC`,[taskID])).rows.map(edge);
+  return {unchanged:false as const,revision,nodes,edges,total_nodes:nodes.length,edge_total:edges.length,complete:true as const};
+ });
+}
+
 export async function readGraphPage(db:Database,taskID:number,query:Record<string,unknown>){
  const expID=await taskScope(db,taskID),focus=integer(query.focus),before=integer(query.before),edgeBefore=integer(query.edge_before);
  const mode=query.mode??(focus?'relations':'nodes'),direction=query.direction??'all',kind=query.kind??'';

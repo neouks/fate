@@ -360,7 +360,7 @@ export function PlannerReport({ task, turn, revision }: { task: string; turn?: s
             <DialogTitle>意图 #{nodeID}</DialogTitle>
             <DialogDescription>查看已保存的意图记录。</DialogDescription>
           </DialogHeader>
-          {nodeID && <GraphNodeReader taskID={task} nodeID={nodeID} kind="intent" />}
+          {nodeID && <GraphNodeReader taskID={task} nodeID={nodeID} />}
         </DialogContent>
       </Dialog>
     </Card>

@@ -6,7 +6,7 @@ import { entryAwareFetch } from "@/lib/http-auth";
 import { modelTokenStats } from "@/lib/model-token-stats";
 import { listItems } from "@/lib/api-list";
 import {activityContentQuery,type ActivityContentPage,type ActivityContentOptions} from '@/lib/activity-content';
-import {graphPageQuery,type GraphSelection,type GraphReply,type GraphNodePage} from '@/lib/graph-browse';
+import {graphPageQuery,type GraphSelection,type GraphReply,type GraphFullReply,type GraphNodePage} from '@/lib/graph-browse';
 // Real backend client. /api/* is proxied to the Go backend (next.config rewrites).
 // Returns the domain types in lib/types.ts. Shapes match the backend handlers;
 // a few fields the backend serializes differently (e.g. created_at as a unix int)
@@ -642,6 +642,7 @@ export const api = {
     get<ConvTokenSummary[]>("/tokens/conversations")
       .then(arr),
   explorationGraph: (task?: string) => get<{ nodes: TaskNode[]; edges: Edge[] }>(`/exploration/graph${tq(task)}`),
+  graphFull:(task:string,known?:string,signal?:AbortSignal)=>get<GraphFullReply>(`/exploration/graph?${new URLSearchParams({task,...(known?{known_revision:known}:{})})}`,{signal}),
   graphPage:(task:string,selection:GraphSelection={},known?:string,signal?:AbortSignal)=>get<GraphReply>(`/exploration/graph?${graphPageQuery(task,selection,known)}`,{signal}),
   graphNodePage:(task:string,id:string,offset=0,version?:string,assetOffset=0,signal?:AbortSignal,revision?:string)=>get<GraphNodePage>(`/exploration/nodes/${encodeURIComponent(id)}?${new URLSearchParams({task,view:'page',offset:String(offset),asset_offset:String(assetOffset),...(version?{version}:{}),...(revision?{revision}:{})})}`,{signal}),
   // 播报板:服务端按创建顺序分页的探索节点(默认最新在前)。

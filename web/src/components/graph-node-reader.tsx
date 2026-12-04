@@ -7,7 +7,7 @@ import type {GraphNodePage} from '@/lib/graph-browse';
 
 /** Retain only the current raw/asset page. A copy is explicitly a fragment
  * when any part of the original JSON is outside the current window. */
-export function GraphNodeReader({taskID,nodeID,kind,onExplore}:{taskID:string;nodeID:string;kind:string;onExplore?:(id:string,mode:'relations'|'members')=>void}){
+export function GraphNodeReader({taskID,nodeID}:{taskID:string;nodeID:string}){
  const [page,setPage]=React.useState<GraphNodePage>(),[error,setError]=React.useState(''),[busy,setBusy]=React.useState(false),[copied,setCopied]=React.useState(false);
  const controller=React.useRef<AbortController|null>(null);
  const load=React.useCallback(async(offset=0,version?:string,assetOffset=0,revision?:string)=>{
@@ -19,7 +19,6 @@ export function GraphNodeReader({taskID,nodeID,kind,onExplore}:{taskID:string;no
  React.useEffect(()=>{setPage(undefined);void load();return()=>controller.current?.abort();},[load]);
  const c=page?.content,partial=!!c&&(c.offset>0||c.has_more);
  return <div className="flex flex-col gap-3">
-  {onExplore&&<div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" onClick={()=>onExplore(nodeID,'relations')}>浏览关联关系</Button>{kind==='digest'&&<Button size="sm" variant="outline" onClick={()=>onExplore(nodeID,'members')}>浏览摘要成员</Button>}</div>}
   {page&&<section className="flex flex-col gap-2"><h4 className="text-sm">关联资产：本页 {page.assets.length} / 共 {page.assets_total}</h4>
    {page.assets.map(a=><Link key={a.id} className="text-sm break-all underline" href={`/function/tasks/detail?${new URLSearchParams({id:taskID,tab:'graph',explore:'coverage',asset:String(a.id)})}`}>#{a.id} {a.method} {a.url||a.domain||a.ip||a.app_name}</Link>)}
    <div className="flex gap-2">{page.asset_offset>0&&<Button size="sm" variant="outline" disabled={busy} onClick={()=>void load(c!.offset,c!.version,Math.max(0,page.asset_offset-20),page.revision)}>上一页资产</Button>}{page.assets_next_offset!==null&&<Button size="sm" variant="outline" disabled={busy} onClick={()=>void load(c!.offset,c!.version,page.assets_next_offset!,page.revision)}>下一页资产</Button>}</div>
