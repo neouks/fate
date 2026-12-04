@@ -10,6 +10,52 @@ import type {ToolRunContext} from './context.js';
 import type {Engine} from '../engine/engine.js';
 import {findingEvidence} from '../evidence/store.js';
 import {reporterFindingInput,REPORTER_PAGE_CHARACTERS} from '../evidence/reporter-input.js';
+
+type FindingReadInput = {
+  finding_id: number;
+  id_kind?: 'finding' | 'node';
+  offset?: number;
+  evidence_version?: number;
+  report_revision?: number;
+};
+
+async function readFindingRecord(ctx: ToolRunContext, taskID: number, input: FindingReadInput) {
+  const idKind = input.id_kind ?? 'finding';
+  if (!Number.isSafeInteger(input.finding_id) || input.finding_id < 1 || !['finding', 'node'].includes(idKind)) {
+    throw new ToolResultError('无效的漏洞记录引用', { code: 'INVALID_FINDING_REFERENCE' });
+  }
+  const column = idKind === 'node' ? 'node_id' : 'id';
+  const { rows } = await ctx.db.query(
+    `SELECT * FROM findings WHERE ${column}=$1 AND ($2::bigint=0 OR task_id=$2) AND finding_readable(id) ORDER BY id LIMIT 2 FOR SHARE`,
+    [input.finding_id, taskID],
+  );
+  if (rows.length === 1) return rows[0]!;
+  if (rows.length > 1) {
+    throw new ToolResultError('此节点关联多条可读记录', {
+      code: 'FINDING_REFERENCE_AMBIGUOUS',
+      read_options: rows.map(row => ({ finding_id: Number(row.id) })),
+    });
+  }
+
+  // Resolve a possible namespace mistake only inside the current task. The
+  // caller must select the canonical record explicitly before reading it.
+  const suggestions = idKind === 'finding' && taskID > 0
+    ? (await ctx.db.query(
+        'SELECT id FROM findings WHERE node_id=$1 AND task_id=$2 AND finding_readable(id) ORDER BY id LIMIT 2',
+        [input.finding_id, taskID],
+      )).rows
+    : [];
+  if (suggestions.length) {
+    throw new ToolResultError('此编号对应图谱节点', {
+      code: 'FINDING_REFERENCE_IS_NODE',
+      read_options: suggestions.map(row => ({ finding_id: Number(row.id) })),
+    });
+  }
+  throw new ToolResultError('漏洞不存在或未获当前任务授权', {
+    code: 'FINDING_REFERENCE_UNAVAILABLE', finding_id: input.finding_id,
+  });
+}
+
 export function conversationDomainTools(ctx:ToolRunContext,engine:Pick<Engine,'admitTask'|'pause'|'notify'>|undefined,options:{profileID?:number;reportRunID?:number;pendingReports?:Set<number>;onSaved?:()=>void}={}){
  const tools:ToolDefinition[]=[],role=ctx.role,taskID=ctx.taskID,id=ctx.conversationID??0,profileID=options.profileID??0;
  tools.push(...reporterTrafficTools(ctx));
@@ -32,8 +78,9 @@ export function conversationDomainTools(ctx:ToolRunContext,engine:Pick<Engine,'a
    }
    {
      const reporter=role==='reporter';
-     tools.push(domainTool<{finding_id:number;offset?:number;evidence_version?:number;report_revision?:number}>({name:'get_finding',description:'读取漏洞、证据版本及绑定；报告正文使用 offset 续读。',readOnly:true,parameters:{type:'object',properties:{finding_id:{type:'integer',minimum:1},offset:{type:'integer',minimum:0,description:'Unicode 字符偏移；将返回的 next 原样续读以保留版本'},evidence_version:{type:'integer',minimum:0,description:'续读使用返回的证据版本'},report_revision:{type:'integer',minimum:0,description:'续读使用返回的报告版本'}},required:['finding_id'],dependencies:{evidence_version:['report_revision'],report_revision:['evidence_version']}},async run(a,c){return c.db.transaction(async db=>{c={...c,db};
-     const f=(await c.db.query('SELECT * FROM findings WHERE id=$1 AND ($2::bigint=0 OR task_id=$2) AND finding_readable(id) FOR SHARE',[a.finding_id,taskID])).rows[0];if(!f)throw new Error('漏洞不存在或未获当前任务授权');if(role==='reporter'&&(!f.report||f.report_evidence_version==null||Number(f.report_evidence_version)!==Number(f.evidence_version)))pendingReports.add(Number(f.id));
+     tools.push(domainTool<FindingReadInput>({name:'get_finding',description:'读取漏洞、证据版本及绑定；报告正文使用 offset 续读。',readOnly:true,parameters:{type:'object',properties:{finding_id:{type:'integer',minimum:1},id_kind:{type:'string',enum:['finding','node'],default:'finding'},offset:{type:'integer',minimum:0,description:'Unicode 字符偏移；将返回的 next 原样续读以保留版本'},evidence_version:{type:'integer',minimum:0,description:'续读使用返回的证据版本'},report_revision:{type:'integer',minimum:0,description:'续读使用返回的报告版本'}},required:['finding_id'],dependencies:{evidence_version:['report_revision'],report_revision:['evidence_version']}},async run(a,c){return c.db.transaction(async db=>{c={...c,db};
+     const f=await readFindingRecord(c,taskID,a);
+     if(role==='reporter'&&(!f.report||f.report_evidence_version==null||Number(f.report_evidence_version)!==Number(f.evidence_version)))pendingReports.add(Number(f.id));
      const prior=reads.get(Number(f.id));
      if((a.evidence_version!==undefined&&a.evidence_version!==Number(f.evidence_version))||
        (a.report_revision!==undefined&&a.report_revision!==Number(f.report_revision))||
@@ -43,7 +90,7 @@ export function conversationDomainTools(ctx:ToolRunContext,engine:Pick<Engine,'a
          code:'FINDING_READ_VERSION_CHANGED',read_options:[{finding_id:Number(f.id),offset:0,evidence_version:Number(f.evidence_version),report_revision:Number(f.report_revision)}],
        });
      }
-     const evidence=await findingEvidence(c.db,a.finding_id);
+     const evidence=await findingEvidence(c.db,Number(f.id));
      const pageSize=reporter?REPORTER_PAGE_CHARACTERS:1500;
      const body=Array.from(reporter?reporterFindingInput(f,evidence):JSON.stringify(f)),off=Math.max(0,a.offset??0),end=Math.min(body.length,off+pageSize);
      const read=prior&&prior.evidence===Number(f.evidence_version)&&prior.revision===Number(f.report_revision)&&prior.total===body.length?prior:{evidence:Number(f.evidence_version),revision:Number(f.report_revision),ranges:[] as Array<[number,number]>,total:body.length,complete:false};
