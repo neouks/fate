@@ -1465,7 +1465,11 @@ export function SessionsTab({
     const text = input.trim();
     const atts = attachments;
     if ((!text && atts.length === 0) || !mainLoaded || sending || mainBusy) return;
-    const requestID=crypto.randomUUID();
+    // LAN HTTP origins can use getRandomValues even when randomUUID is unavailable.
+    const requestID = crypto.randomUUID?.() ?? Array.from(
+      crypto.getRandomValues(new Uint8Array(16)),
+      (byte) => byte.toString(16).padStart(2, "0"),
+    ).join("");
     const sentKey=currentMainKey;
     if (focused || invalidFocus) clearFocus();
     setRelatedSession(null);
