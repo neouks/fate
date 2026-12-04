@@ -24,9 +24,9 @@ export function availableDomainTools(ctx: ToolRunContext, conversationOptions: P
   const tools: ToolDefinition[] = [askUserTool(), ...webAccessTools(ctx), contextGetTool(ctx),
     ...conversationDomainTools(ctx, ctx.hooks.platform, conversationOptions)];
   if (ctx.taskID > 0 && ctx.expID > 0) tools.push(
-    hintTool(ctx), trafficSearchTool(ctx), contextSearchTool(ctx), graphOverviewTool(ctx, {forWorker: ctx.role === 'worker'}),
+    ...(!tools.some(tool=>tool.name==='add_hint')?[hintTool(ctx)]:[]),
+    trafficSearchTool(ctx), contextSearchTool(ctx), graphOverviewTool(ctx, {forWorker: ctx.role === 'worker'}),
     httpRequestTool(ctx), recordFactTool(ctx), insertAssetsTool(ctx), reportFindingTool(ctx),
-    {...recordFactTool(ctx), name:'record_conversation_fact'}, {...reportFindingTool(ctx), name:'report_conversation_finding'},
     assetSearchTool(ctx), assetGetTool(ctx), listFindingsTool(ctx), addIntentTool(ctx), proveGoalTool(ctx),
     killWorkTool(ctx), steerWorkTool(ctx), addTaskScopeTool(ctx), todoWriteTool(ctx), dispatchIntentsTool(ctx),
     setGoalsTool(ctx), setConstraintsTool(ctx), registerUserTargetTool(ctx),

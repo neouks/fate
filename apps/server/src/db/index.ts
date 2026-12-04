@@ -1,4 +1,5 @@
 import {migrateExactSeriesPrompts} from '../agent/series-exact-migration.js';
+import {migrateMergedToolPrompt} from '../agent/tool-merge-migration.js';
 import {goalIntegritySQL} from './goal-integrity-migration.js';
 import {migrateReproduction,migrateReporterConcisePrompt,migrateReporterNaturalPrompt,restoreFateReporterPrompt} from '../agent/reproduction-migration.js';
 // PostgreSQL 数据源：连接、幂等 schema 迁移（advisory lock 钉专用连接）、简单查询协议多语句执行。
@@ -248,6 +249,7 @@ export async function openDatabase(): Promise<Database> {
       await migrateReporterNaturalPrompt(db);
       await retireRetester(db);
       await migrateExactSeriesPrompts(db);
+      await migrateMergedToolPrompt(db);
       await restoreFateReporterPrompt(db);
       await backfillUsageLedger(db);
       await backfillIntentWorkIndex(db);

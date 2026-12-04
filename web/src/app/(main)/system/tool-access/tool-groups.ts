@@ -40,7 +40,6 @@ const groups: Array<{ id: string; name: string; capability?: Capability; tools: 
     tools: {
       http_request: "发送 HTTP 请求",
       traffic_search: "搜索网络流量",
-      search_finding_traffic: "查询发现关联流量",
       bind_finding_traffic: "关联发现与流量",
     },
   },
@@ -59,8 +58,6 @@ const groups: Array<{ id: string; name: string; capability?: Capability; tools: 
       list_findings: "列出发现",
       get_finding: "读取发现详情",
       update_finding_report: "更新发现报告",
-      record_conversation_fact: "记录对话事实",
-      report_conversation_finding: "上报对话发现",
     },
   },
   {
@@ -85,7 +82,6 @@ const groups: Array<{ id: string; name: string; capability?: Capability; tools: 
       spawn_task: "创建任务",
       pause_task: "暂停任务",
       resume_task: "恢复任务",
-      add_task_hint: "补充跨任务提示",
     },
   },
   {

@@ -111,7 +111,7 @@ export interface ModelSource {
 
 /** 领域工具豁免 guard 的名单（写工具自行鉴权 / 只读无外联）。 */
 const GUARD_SKIP_TOOLS = new Set([
-  "add_hint", "add_task_hint",
+  "add_hint",
   'context_search','context_get','steer_work','kill_work',
   "insert_assets", "record_fact", "report_finding", "add_intent", "dispatch_intents",
   "prove_goal", "set_goals", "set_constraints", "register_user_target", "add_task_scope",
@@ -452,7 +452,7 @@ async function runPlannerSession(input:PlannerRoundInput,history?:PlannerHistory
   const ctx: ToolRunContext = runContext(db, taskID, expID, "planner", { todos, hooks: input.hooks,planningRoundID });
   const constraints=new ConstraintBoundary(db,expID,text=>input.onActivity?.({kind:'host_status',phase:'constraints',text},{worker:'planner'}),'planner');
   const executionGuard=roleExecutionGuard(ctx,input.extraGuard);
-  const tools = await applyToolBindings(db, "planner", plannerTools(ctx).filter((t) => !input.terminalOnly || !["add_intent", "add_hint", "add_task_hint", "add_task_scope", "steer_work", "kill_work"].includes(t.name)));
+  const tools = await applyToolBindings(db, "planner", plannerTools(ctx).filter((t) => !input.terminalOnly || !["add_intent", "add_hint", "add_task_scope", "steer_work", "kill_work"].includes(t.name)));
   const disabled = await disabledBuiltinTools(db, "planner");
   const prc = await agentRunConfig(db, "planner");
   const plannerBudget = agentBudgets(prc,{maxTurns:input.maxTurns,maxDurationMs:120_000});

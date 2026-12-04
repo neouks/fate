@@ -50,11 +50,10 @@ export const TOOL_DESCRIPTIONS: Record<string, string> = {
 };
 const PREVIOUS_READ_CONTRACT_DESCRIPTIONS:Record<string,string> = {
   ...Object.fromEntries(['asset_get','read_tool_output','search_worker_traces','get_worker_trace','node_detail','get_finding'].map(name=>[name,TOOL_DESCRIPTIONS[name]!])),
-  traffic_search:'按 URL 关键词检索当前任务已保存的 HTTP 流量；返回证据引用，正文用 context_get 读取。不发起网络请求。',
-  search_finding_traffic:'报告前按漏洞所属任务查找已有 HTTP 流量；query 为 URL 关键词。核对内容后才可绑定，不发起网络请求。',
+  traffic_search:'按 URL 关键词检索当前任务已保存的 HTTP 流量；报告时可传 finding_id 校验漏洞归属并获取 evidence_version。返回证据引用，正文用 context_get 读取。不发起网络请求。',
 };
 Object.assign(TOOL_DESCRIPTIONS,{
-  add_hint:HINT_DESCRIPTION,add_task_hint:HINT_DESCRIPTION,
+  add_hint:HINT_DESCRIPTION,
   asset_get:'按 ids 和字段组读取资产；identity/fingerprint 默认返回，dns/params/auth/extra 按需选择。field 必须位于选中的 fields 中。deferred 字段按其 read 原样读取，分页按 next 原样续读；切换字段不能沿用父级 index/offset。任一项失败则调用标为失败，成功项保留，只重试失败项。',
   read_tool_output:'按 output_ref 和 UTF-16 offset 读取工具 JSON 原文；next_offset 为下一页偏移，未读取的内容不能当作已确认信息。',
   search_worker_traces:'按 query 检索 Worker 活动（不含思考），返回命中片段；next_cursor 填入 before_id，或直接使用 next 续页。完整正文用 get_worker_trace 按 step_id 读取。',

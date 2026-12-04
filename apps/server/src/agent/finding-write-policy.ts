@@ -5,7 +5,7 @@ export const FINDING_WRITE_GUIDANCE='新漏洞先 context_search(types=["finding
 export const FINDING_PLANNER_GUIDANCE='已有漏洞缺资产或证据时，先读正式 finding_id 和 evidence_version，优先让原 Worker 在当前意图内补正同一记录；原 Worker 已结束时查重后单独安排一次补正工作。纠偏写明原编号与缺项，不要求重新报洞，不同时指派多个 Worker 补同一缺项。补正和去重回执不是新增漏洞；以 updated/created/duplicate 区分。若用户已配置 report_finding，可按实际证据补正；否则交给已配置该工具的执行者。';
 export function findingRoleProtocol(role:string):string {
   if(role==='planner')return FINDING_PLANNER_GUIDANCE;
-  if(role==='pentest')return FINDING_WRITE_GUIDANCE.replaceAll('report_finding','report_conversation_finding');
+  if(role==='pentest')return FINDING_WRITE_GUIDANCE;
   if(role==='worker')return WORKER_FINDING_BRIEF+'\n'+FINDING_WRITE_GUIDANCE;
   if(role==='mainagent')return FINDING_WRITE_GUIDANCE;
   return '';

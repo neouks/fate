@@ -7,6 +7,7 @@ import {migrateIntentGranularity} from '../agent/intent-granularity-migration.js
 import {migratePlannerStrategy} from '../agent/planner-strategy-migration.js';
 import {migrateWorkerStrategy} from '../agent/worker-strategy-migration.js';
 import { cleanupToolCatalog } from '../agent/tool-catalog-cleanup.js';
+import {migrateMergedTools} from '../agent/tool-merge-migration.js';
 import { toolIdentity } from '../agent/tool-registry.js';
 import {NATIVE_TOOL_CATALOG} from '../agent/native-tools.js';
 import {migrateSeriesGoals} from '../agent/goals-series-migration.js';
@@ -869,9 +870,9 @@ export async function seedBuiltinTools(db: Database): Promise<void> {
     ["node_detail", "钻取节点详情与血缘", SHARED],
     ["search_worker_traces", "检索其他 work 的执行过程观察", SHARED],
     ["get_worker_trace", "读取指定 work 的执行轨迹与结论", SHARED],
-    ["record_fact", "写回探索事实（含负面结论，带证据与置信度）", W],
+    ["record_fact", "写回探索事实（含负面结论，带证据与置信度）", ["worker","pentest"]],
     ["insert_assets", "登记发现的资产（域名/IP/服务/端点/应用）", W],
-    ["report_finding", "报告确认的漏洞（须可复现）", W],
+    ["report_finding", "报告确认的漏洞（须可复现）", ["worker","pentest"]],
     ["list_findings", "查询已报漏洞", ["worker", "planner", "mainagent"]],
     ["list_assets", "查询资产库", SHARED],
     ["list_untested_assets", "列出范围内未测资产", ["planner", "mainagent"]],
@@ -918,23 +919,23 @@ export async function seedBuiltins(db: Database): Promise<void> {
    ['fetch_content','pi-web-access 网页抓取',['worker','planner','mainagent']],
    ['get_search_content','pi-web-access 内容续读',['worker','planner','mainagent']],
    ...['shell_open','shell_send','shell_read','shell_close','shell_list'].map(key=>[key,'当前 PI 执行会话的交互终端',['worker','planner','mainagent']] as [string,string,string[]]),
-   ['add_hint',HINT_DESCRIPTION,['mainagent','planner']],
+   ['add_hint',HINT_DESCRIPTION,['mainagent','planner','auto']],
    ['context_search','检索授权探索节点、执行结果与冷图原文',['worker','planner','mainagent','pentest','auto','goals','reporter']],
    ['context_get','按稳定引用分页读取节点详情与血缘',['worker','planner','mainagent','pentest','auto','goals','reporter']],
    ['read_tool_output','续读完整工具 JSON 原文',['goals','planner','mainagent','worker','auto','pentest','reporter']],
    ['http_request','执行授权 HTTP 请求并保存证据',['worker','pentest']],
    ['traffic_search','检索当前任务已保存的 HTTP 流量',['worker','planner','mainagent','pentest','reporter']],
-   ['search_finding_traffic','报告 Agent 查找已有匹配流量',['reporter']],
    ['bind_finding_traffic','报告 Agent 绑定已核对流量',['reporter']],
    ['traffic_body','分页读取流量证据',['worker','pentest','reporter']],
    ['read_attachment','分页读取当前会话附件',['worker','mainagent','auto','pentest','reporter']],
    ['get_finding','读取漏洞和证据版本',['reporter','auto','pentest']],
    ['update_finding_report','以证据版本更新报告',['reporter','auto']],
    ['list_llm_profiles','列出模型配置',['auto']],['list_tasks','列出平台任务',['auto']],['get_task','查询任务状态',['auto']],
-   ['record_conversation_fact','绑定任务的 Pentest 写回有来源的事实',['pentest']],['report_conversation_finding','绑定任务的 Pentest 原子提交有证据的漏洞',['pentest']],['resume_task','恢复任务并查询准入结果',['auto']],
-   ['spawn_task','创建任务',['auto']],['pause_task','暂停任务',['auto']],['add_task_hint','给任务追加提示',['auto']],
+   ['resume_task','恢复任务并查询准入结果',['auto']],
+   ['spawn_task','创建任务',['auto']],['pause_task','暂停任务',['auto']],
   ];
   for(const [key,description,agents] of extensionTools.filter(([key])=>toolIdentity(key).implementation_status==='active'))await db.query(`INSERT INTO tools(key,system,description,schema,agents,enabled,kind) VALUES($1,true,$2,'{}',$3::jsonb,true,'builtin') ON CONFLICT(key) DO NOTHING`,[key,description,JSON.stringify(agents)]);
+  await migrateMergedTools(db);
   if(await store.getSetting('pi_extra_role_bindings_v1')!=='true'){
     const legacyShared=['planner','worker','mainagent'],legacyAll=[...legacyShared,'goals'];
     const bindings:Array<[string[],string[],string[]]>=[

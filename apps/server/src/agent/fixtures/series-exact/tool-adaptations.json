@@ -175,10 +175,10 @@
     "occurrences": 1
   },
   {
-    "prompt": "pentest",
-    "from": "report_finding",
-    "to": "report_conversation_finding",
-    "reason": "独立会话使用已绑定任务的漏洞写回入口",
+    "prompt": "auto",
+    "from": "add_task_hint",
+    "to": "add_hint",
+    "reason": "任务提示入口合并；Auto 按 schema 提供 task_id",
     "occurrences": 1
   },
   {

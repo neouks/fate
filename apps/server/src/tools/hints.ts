@@ -7,15 +7,16 @@ import {PRIORITY_HINT_KIND} from '../engine/planner-wakeup.js';
 import {HINT_DESCRIPTION} from '../agent/priority-hints.js';
 interface HintArgs {message:string;intent_ids?:number[];task_id?:number;}
 
-export function hintTool(ctx:ToolRunContext,name:'add_hint'|'add_task_hint'='add_hint'){
- return domainTool<HintArgs>({name,description:HINT_DESCRIPTION,transactional:false,parameters:{type:'object',additionalProperties:false,
+export function hintTool(ctx:ToolRunContext){
+ const platform=ctx.role==='auto';
+ return domainTool<HintArgs>({name:'add_hint',description:HINT_DESCRIPTION,transactional:false,parameters:{type:'object',additionalProperties:false,
   properties:{message:{type:'string',pattern:'\\S',maxLength:4000},
    intent_ids:{type:'array',minItems:1,maxItems:50,uniqueItems:true,items:{type:'integer',minimum:1}},
-   ...(name==='add_task_hint'?{task_id:{type:'integer',minimum:1}}:{})},required:name==='add_task_hint'?['task_id','message']:['message']},
+   ...(platform?{task_id:{type:'integer',minimum:1}}:{})},required:platform?['task_id','message']:['message']},
   async run(args,c){
    if(!args.message?.trim()||Array.from(args.message).length>4000)throw new Error('提示需要 1–4000 字符');
-   const taskID=name==='add_task_hint'?args.task_id!:c.taskID;
-   // Bound agents cannot use the platform alias to write another task.
+   const taskID=platform?args.task_id!:c.taskID;
+   // Task-bound agents cannot use a supplied task ID to write another task.
    if(c.role!=='auto'&&taskID!==c.taskID)throw new Error('只能给当前绑定任务发送提示');
    const targets=[...new Set(args.intent_ids??[])].sort((a,b)=>a-b);
    const saved=await c.db.transaction(async db=>{

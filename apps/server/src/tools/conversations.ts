@@ -74,7 +74,7 @@ export function conversationDomainTools(ctx:ToolRunContext,engine:Pick<Engine,'a
      },['description','goal']),
      make('pause_task','暂停指定任务',{task_id:{type:'integer'}},async a=>{const n=Number(a.task_id);await ctx.db.tasks().applyTaskPause(n);const result=await engine.pause(n);return {task_id:n,status:result.status,command_id:result.command_id};},['task_id']),
      make('resume_task','恢复指定任务并返回实际准入状态',{task_id:{type:'integer'}},async a=>{const n=Number(a.task_id);await engine.admitTask(n);return {task:await ctx.db.tasks().getTask(n)};},['task_id']),
-     hintTool({...ctx,hooks:{...ctx.hooks,platform:engine}},'add_task_hint'));
+     hintTool({...ctx,hooks:{...ctx.hooks,platform:engine}}));
    }
    {
      const reporter=role==='reporter';

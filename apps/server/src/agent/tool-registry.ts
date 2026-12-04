@@ -1,22 +1,25 @@
 import {NATIVE_TOOLS,nativeToolRejection} from './native-tools.js';
 export {NATIVE_TOOLS} from './native-tools.js';
 /** Catalog identity and exposure policy. Execution implementations remain native pi/domain tools. */
-export const TOOL_POLICY_VERSION = 'lean-tools-v1';
+export const TOOL_POLICY_VERSION = 'merged-tools-v2';
 export const ACTIVE_ROLES = ['goals','planner','mainagent','worker','auto','pentest','reporter'] as const;
 export const TOOL_ALIASES: Record<string,string> = {
   node_detail:'context_get',search_worker_traces:'context_search',get_worker_trace:'context_get',
   expand_index:'context_search',expand_digest:'context_get',list_facts:'context_search',
   read_tool_output:'context_get',read_attachment:'context_get',traffic_body:'context_get',
   list_assets:'asset_search',list_untested_assets:'asset_search',
+  record_conversation_fact:'record_fact',report_conversation_finding:'report_finding',
+  search_finding_traffic:'traffic_search',
+  add_task_hint:'add_hint',
 };
 export const RETIRED_TOOLS = new Set(['tool_search','web_read','get_finding_retest_context','record_finding_retest_result','checkpoint_intent','complete_intent',...Object.keys(TOOL_ALIASES)]);
 export const DOMAIN_TOOL_NAMES = [
   'ask_user',
-  'traffic_search','search_finding_traffic','bind_finding_traffic','web_search','fetch_content','get_search_content','context_search','context_get','graph_overview','asset_search','asset_get','insert_assets',
+  'traffic_search','bind_finding_traffic','web_search','fetch_content','get_search_content','context_search','context_get','graph_overview','asset_search','asset_get','insert_assets',
   'record_fact','report_finding','list_findings','http_request','add_intent','dispatch_intents',
   'add_hint','prove_goal','kill_work','steer_work','add_task_scope','todo_write','set_goals','set_constraints','register_user_target',
-  'list_tasks','get_task','list_llm_profiles','spawn_task','pause_task','resume_task','add_task_hint',
-  'get_finding','update_finding_report','record_conversation_fact','report_conversation_finding',
+  'list_tasks','get_task','list_llm_profiles','spawn_task','pause_task','resume_task',
+  'get_finding','update_finding_report',
   'shell_open','shell_send','shell_read','shell_close','shell_list',
 ];
 const supported = new Set([...NATIVE_TOOLS,...DOMAIN_TOOL_NAMES,...Object.keys(TOOL_ALIASES),
