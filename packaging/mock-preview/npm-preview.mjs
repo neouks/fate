@@ -1,4 +1,5 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, rename, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -8,7 +9,7 @@ import { servePreview, validPort } from './serve.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const web = join(root, 'web');
-const site = join(root, 'artifacts', 'mock-preview', 'site');
+const site = resolve(process.env.FATE_MOCK_OUTPUT || join(root, 'artifacts', 'mock-preview', 'site'));
 const buildFiles = ['package.json', 'package-lock.json', 'next.config.mjs', 'tsconfig.json', 'postcss.config.mjs'];
 const command = process.argv[2];
 
@@ -19,20 +20,49 @@ function checkNode() {
   }
 }
 
-async function run(script, args, cwd, env) {
+async function run(executable, args, cwd, env) {
   await new Promise((resolveRun, rejectRun) => {
-    const child = spawn(process.execPath, [script, ...args], { cwd, env, stdio: 'inherit' });
+    const child = spawn(executable, args, { cwd, env, stdio: 'inherit' });
     child.once('error', rejectRun);
     child.once('exit', (code, signal) => {
       if (code === 0) resolveRun();
-      else rejectRun(new Error(`${basename(script)} 退出：${signal ?? code}`));
+      else rejectRun(new Error(`${basename(executable)} 退出：${signal ?? code}`));
     });
   });
 }
 
+function npmCommand() {
+  if (process.env.npm_execpath) return [process.execPath, process.env.npm_execpath];
+  if (process.platform !== 'win32') return ['npm'];
+  const nodeDir = dirname(process.execPath);
+  const fromPath = spawnSync('where.exe', ['npm.cmd'], { encoding: 'utf8', windowsHide: true }).stdout?.split(/\r?\n/)[0];
+  const candidates = [nodeDir, ...(fromPath ? [dirname(fromPath)] : [])];
+  for (const folder of candidates) {
+    const cli = join(folder, 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    if (existsSync(cli)) return [process.execPath, cli];
+  }
+  throw new Error('当前 Node.js 安装缺少 npm CLI。');
+}
+
+async function installDependencies(cwd, env) {
+  const [npm, ...entry] = npmCommand();
+  const official = 'https://registry.npmjs.org/';
+  const preferred = process.env.FATE_NPM_REGISTRY?.trim() || 'https://registry.npmmirror.com/';
+  const sources = new Set([new URL(preferred).href, official]);
+  for (const registry of sources) {
+    console.log(`正在安装前端依赖（${new URL(registry).host}）…`);
+    try {
+      await run(npm, [...entry, 'ci', '--include=dev', '--prefer-offline', '--no-audit', '--no-fund',
+        '--registry', registry, '--replace-registry-host', 'always', '--fetch-retries', '1', '--fetch-timeout', '15000'], cwd, env);
+      return;
+    } catch (error) {
+      if (registry === official) throw error;
+      console.error('当前 npm 源安装失败，尝试官方源。');
+    }
+  }
+}
+
 async function build() {
-  const npm = process.env.npm_execpath;
-  if (!npm) throw new Error('请通过 npm run build:mock 或 npm run preview:mock 执行。');
   const temporary = await mkdtemp(join(tmpdir(), 'fate-mock-'));
   const outputDir = dirname(site);
   const incoming = join(outputDir, `.site-new-${process.pid}`);
@@ -45,10 +75,9 @@ async function build() {
     delete env.NEXT_DIST_DIR;
     delete env.NEXT_PUBLIC_SSE_BASE;
     delete env.NODE_ENV;
-    console.log('正在安装前端依赖...');
-    await run(npm, ['ci', '--include=dev', '--no-audit', '--no-fund'], temporary, env);
+    await installDependencies(temporary, env);
     console.log('正在编译 Mock 界面...');
-    await run(join(temporary, 'node_modules', 'next', 'dist', 'bin', 'next'), ['build', '--webpack'], temporary, env);
+    await run(process.execPath, [join(temporary, 'node_modules', 'next', 'dist', 'bin', 'next'), 'build', '--webpack'], temporary, env);
     await stat(join(temporary, 'out', 'dashboard', 'index.html'));
 
     await mkdir(outputDir, { recursive: true });

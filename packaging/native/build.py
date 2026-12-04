@@ -10,7 +10,7 @@ import tempfile
 import uuid
 import sys
 sys.dont_write_bytecode = True
-from executable import download_runtime, desktop
+from executable import download_runtime, desktop, ensure_build_node
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 HERE = Path(__file__).resolve().parent
@@ -100,9 +100,7 @@ def main() -> None:
             runtime = download_runtime(args.target, Path(temporary))
             node_bin = runtime if host_os == "win32" else runtime / "bin"
             env["PATH"] = str(node_bin) + os.pathsep + env.get("PATH", "")
-        node = shutil.which("node", path=env.get("PATH"))
-        if not node:
-            parser.error("构建机需要 Node.js 22.19+（含 npm）。")
+        node = ensure_build_node(source / "artifacts" / "node-runtime", env)
         subprocess.run([node, "launcher.mjs", "build"], cwd=workspace, env=env, check=True)
         if linux:
             native = workspace / "packaging/native"

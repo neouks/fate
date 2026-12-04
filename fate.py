@@ -54,9 +54,10 @@ def main():
         return
 
     if mode == "local":
-        node = shutil.which("node")
-        if not node:
-            raise ValueError("请先安装 Node.js 22.19+（含 npm）。")
+        sys.path.insert(0, str(ROOT / "packaging" / "native"))
+        from executable import ensure_build_node
+
+        node = ensure_build_node(ROOT / "artifacts" / "node-runtime", env)
         env["FATE_ROOT"] = str(ROOT)
         launcher = ROOT / "packaging/native/launcher.mjs"
         run(node, launcher, "build")
@@ -78,6 +79,6 @@ if __name__ == "__main__":
         print("\n已退出。")
     except KeyboardInterrupt:
         sys.exit(130)
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
         print(f"执行失败：{error}", file=sys.stderr)
         sys.exit(error.returncode if isinstance(error, subprocess.CalledProcessError) else 1)

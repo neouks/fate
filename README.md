@@ -16,15 +16,14 @@ AI 自主渗透测试系统 —— TypeScript / Node 22 + [pi SDK](https://githu
 
 ## 快速开始
 
-只需查看界面或在 Windows 上验证前端布局时，可在仓库根目录使用 npm Mock 预览（Node.js 22.19+，首次安装依赖需联网）：
+只需查看界面或在 Windows 上验证前端布局时，运行 Mock 预览脚本：
 
-```sh
-npm run preview:mock                    # 自动安装依赖、编译并运行，启动时选择端口
-npm run build:mock                      # 仅编译
-npm run start:mock -- --port 8090       # 运行已有编译结果，指定端口
-```
+- Windows 双击 `packaging\mock-preview\start.cmd`。
+- macOS / Linux 在仓库根目录运行 `sh packaging/mock-preview/start.sh`。
 
-默认端口为 8789；交互时可输入其他端口。Mock 预览不连接数据库、模型或后端服务；完整平台仍使用下述部署方式。
+脚本会复用本机的 Node.js 22.19+ 和 npm。缺少合适版本时，会下载并校验 Node.js，缓存到 `artifacts/mock-preview/runtime`，再自动安装前端依赖并编译。Node.js 和 npm 依赖优先从 npmmirror 下载，失败时回退官方源。可通过 `FATE_NODE_MIRROR` 和 `FATE_NPM_REGISTRY` 指定首选源。
+
+已有 Node.js 和 npm 时，也可以使用 `npm run build:mock` 仅编译，或用 `npm run start:mock -- --port 8090` 运行现有产物。默认端口为 8789，启动时可选择其他端口。Mock 预览使用内置数据。
 
 直接运行根目录脚本，无需命令行参数：
 
@@ -41,8 +40,7 @@ Windows 双击 `fate.bat`，或在终端运行它。按菜单依次选择：
 回车采用默认选项，菜单输入 `0` 退出。只编译或打包时不询问端口，也不启动服务。
 内部出口代理由程序管理，无需配置代理端口；Docker 只映射页面访问端口。
 
-源码构建需要 Python 3；本地编译还需 Node.js 22.19+（含 npm），Docker 编译需 Docker 和 Compose v2。
-编译脚本自动下载所需依赖，完成后退出，不启动或部署服务。
+源码构建需要 Python 3。选择本地编译时，脚本自动补齐 Node.js 和 npm，再安装 pnpm 及前后端依赖，并优先使用国内镜像。Docker 编译需要 Docker 和 Compose v2。编译完成后退出。
 
 本地可执行包首次启动填写数据库配置和页面访问端口，密码正常显示，保存到 `config.json`。
 之后运行 `./fate --configure`（Windows 为 `fate.exe --configure`）修改端口，重新启动生效。

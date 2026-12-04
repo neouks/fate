@@ -26,11 +26,11 @@ JavaScript source map、类型声明和指定依赖的演示媒体。保留目�
 在源码仓库运行 `fate.sh` / `fate.bat`，选择本地部署 → 打包 release → 目标系统与架构。
 也可使用 `python3 packaging/native/build.py --target linux-x64 --output artifacts/fate-native-linux-x64.zip`。
 
-- Linux x64 / ARM64：构建机需要 Node.js 22.19+、Python 3 和 Docker/Buildx，可跨架构构建。
+- Linux x64 / ARM64：构建机需要 Python 3 和 Docker/Buildx，可跨架构构建。
 - macOS x64 / ARM64：在 macOS 上构建，需 Python 3、Xcode Command Line Tools，并能执行目标架构的 Node.js。Apple Silicon 构建 x64 时需 Rosetta。
 - Windows x64 / ARM64：在 Windows 上构建，需 Python 3，并从目标架构的 MSVC Developer Command Prompt 运行。不要把其他架构的编译器输出当作目标包。
 
-打包时从 Node.js 官方下载固定版本并校验 SHA-256，在目标环境安装原生模块，检查启动器文件架构并执行运行时自检后才输出 ZIP。
+需要下载 Node.js 时，打包脚本优先使用国内镜像，校验 SHA-256，失败时回退官方源。原生依赖在目标环境安装，检查启动器架构并执行运行时自检后输出 ZIP。
 Windows/macOS 不支持在其他操作系统上直接构建原生包；Linux 使用 Docker 中的对应架构工具链。
 Linux 包基于 Debian 12，要求 glibc 2.36+（如 Debian 12、Ubuntu 24.04），不适用于 Alpine/musl；此类环境使用 Docker 版。
 macOS 启动器使用本地 ad-hoc 签名，未做 Apple Developer ID 公证；对外分发可在发布流程中补充签名、公证。Windows 包同样未配置发布者代码签名。

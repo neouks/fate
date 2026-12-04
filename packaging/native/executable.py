@@ -2,13 +2,16 @@
 
 import argparse
 import hashlib
+from http.client import HTTPException
 import json
 import os
+import platform
 from pathlib import Path
 import shutil
 import subprocess
 import struct
 import tarfile
+import tempfile
 import urllib.request
 from zipfile import ZipFile
 
@@ -37,18 +40,33 @@ def download_runtime(target, directory):
     node_os = "win" if os_name == "win32" else os_name
     stem = f"node-v{NODE_VERSION}-{node_os}-{arch}"
     filename = stem + (".zip" if os_name == "win32" else ".tar.xz")
-    base = f"https://nodejs.org/dist/v{NODE_VERSION}/"
-    with urllib.request.urlopen(base + "SHASUMS256.txt", timeout=60) as response:
-        hashes = dict(line.split()[::-1] for line in response.read().decode().splitlines())
+    expected = dict(line.split()[::-1] for line in
+                    (HERE.parent / "node-checksums.txt").read_text().splitlines()).get(filename)
+    if not expected:
+        raise RuntimeError(f"Node.js 校验文件中缺少 {filename}")
     archive = directory / filename
-    with urllib.request.urlopen(base + filename, timeout=120) as response, archive.open("wb") as output:
-        shutil.copyfileobj(response, output)
-    digest = hashlib.sha256()
-    with archive.open("rb") as content:
-        for chunk in iter(lambda: content.read(1024 * 1024), b""):
-            digest.update(chunk)
-    if digest.hexdigest() != hashes.get(filename):
-        raise RuntimeError("Node.js archive checksum mismatch")
+    sources = dict.fromkeys((
+        os.environ.get("FATE_NODE_MIRROR") or "https://npmmirror.com/mirrors/node",
+        "https://nodejs.org/dist",
+    ))
+    for source in sources:
+        try:
+            print(f"正在下载 Node.js {NODE_VERSION}（{source}）…", flush=True)
+            with urllib.request.urlopen(f"{source.rstrip('/')}/v{NODE_VERSION}/{filename}", timeout=25) as response, \
+                    archive.open("wb") as output:
+                shutil.copyfileobj(response, output)
+            digest = hashlib.sha256()
+            with archive.open("rb") as content:
+                for chunk in iter(lambda: content.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            if digest.hexdigest() != expected:
+                raise ValueError("SHA-256 校验失败")
+            break
+        except (HTTPException, OSError, ValueError) as error:
+            archive.unlink(missing_ok=True)
+            print(f"Node.js 下载失败：{error}", flush=True)
+    else:
+        raise RuntimeError(f"无法下载并校验 {filename}")
     if os_name == "win32":
         with ZipFile(archive) as bundle:
             bundle.extractall(directory)
@@ -56,6 +74,43 @@ def download_runtime(target, directory):
         with tarfile.open(archive) as bundle:
             bundle.extractall(directory, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
     return directory / stem
+
+
+def ensure_build_node(cache, env):
+    def supported(binary):
+        try:
+            version = subprocess.check_output([str(binary), "-p", "process.versions.node"], text=True,
+                                              stderr=subprocess.DEVNULL, timeout=8)
+            return tuple(map(int, version.strip().split("."))) >= (22, 19, 0)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+
+    existing = shutil.which("node", path=env.get("PATH"))
+    npm = shutil.which("npm", path=env.get("PATH"))
+    if existing and npm and supported(existing):
+        return existing
+
+    host = {"Darwin": "darwin", "Linux": "linux", "Windows": "win32"}.get(platform.system())
+    arch = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x64", "amd64": "x64"}.get(platform.machine().lower())
+    if not host or not arch:
+        raise ValueError("当前平台不支持自动安装 Node.js，请安装 Node.js 22.19+（含 npm）。")
+    bin_dir = Path(".") if host == "win32" else Path("bin")
+    binary = "node.exe" if host == "win32" else "node"
+    destination = cache / f"node-v{NODE_VERSION}-{host}-{arch}"
+    node = destination / bin_dir / binary
+    if not supported(node):
+        cache.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".node-download-", dir=cache) as work:
+            downloaded = download_runtime(f"{host}-{arch}", Path(work))
+            try:
+                downloaded.rename(destination)
+            except OSError:
+                if not supported(node):
+                    raise
+    if not supported(node):
+        raise RuntimeError("自动安装的 Node.js 无法启动")
+    env["PATH"] = str(node.parent) + os.pathsep + env.get("PATH", "")
+    return str(node)
 
 
 def prune_release(output, target):
@@ -151,14 +206,11 @@ def desktop(source, output, target, runtime):
     if actual != target:
         raise RuntimeError(f"Runtime target mismatch: {actual} != {target}")
     env = {**os.environ, "PATH": str(node_bin) + os.pathsep + os.environ.get("PATH", ""), "CI": "true"}
+    env["FATE_ROOT"] = str(source)
     # Never package the build host's isolated store or native binaries.
     for folder in ("node_modules", "apps/server/node_modules"):
         shutil.rmtree(source / folder, ignore_errors=True)
-    npx = ([str(node), str(node_bin / "node_modules/npm/bin/npx-cli.js")]
-           if target.startswith("win32-") else [str(node_bin / "npx")])
-    subprocess.run([*npx, "--yes", "pnpm@12.14.0", "install", "--frozen-lockfile", "--prod",
-                    "--node-linker=hoisted", "--filter", "@fate/server..."],
-                   cwd=source, env=env, check=True)
+    subprocess.run([str(node), "launcher.mjs", "install-release"], cwd=source, env=env, check=True)
     assemble(source, output, target, runtime)
     entry = output / ("fate.exe" if target.startswith("win32-") else "fate")
     subprocess.run([str(entry), "--check-runtime"], cwd=output.parent, env={**env, "PATH": ""}, check=True)

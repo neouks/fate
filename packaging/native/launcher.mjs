@@ -33,14 +33,37 @@ function packageManager(name, args, cwd, extraEnv = {}) {
   return run(process.execPath, [cli, ...args], cwd, extraEnv);
 }
 
-function installServer() {
-  packageManager('npx', ['--yes', 'pnpm@12.14.0', 'install', '--frozen-lockfile', '--filter', '@fate/server...'], root);
+function installDependencies(name, args, cwd, options = {}) {
+  const official = 'https://registry.npmjs.org/';
+  const preferred = new URL(process.env.FATE_NPM_REGISTRY?.trim() || 'https://registry.npmmirror.com/').href;
+  for (const registry of new Set([preferred, official])) {
+    const env = {
+      ...options,
+      npm_config_registry: registry,
+      npm_config_replace_registry_host: 'always',
+      npm_config_fetch_retries: '1',
+      npm_config_fetch_timeout: '15000',
+    };
+    console.log(`正在安装依赖（${new URL(registry).host}）…`);
+    try {
+      packageManager(name, args, cwd, env);
+      return env;
+    } catch (error) {
+      if (registry === official) throw error;
+      console.error('当前 npm 源安装失败，尝试官方源。');
+    }
+  }
+}
+
+function installServer(release = false) {
+  return installDependencies('npx', ['--yes', 'pnpm@12.14.0', 'install', '--frozen-lockfile',
+    ...(release ? ['--prod', '--node-linker=hoisted'] : []), '--filter', '@fate/server...'], root);
 }
 
 function build() {
-  installServer();
-  packageManager('npx', ['--yes', 'pnpm@12.14.0', '--dir', 'apps/server', 'build'], root);
-  packageManager('npm', ['ci', '--no-audit', '--no-fund'], path.join(root, 'web'), { HUSKY: '0' });
+  const registry = installServer();
+  packageManager('npx', ['--yes', 'pnpm@12.14.0', '--dir', 'apps/server', 'build'], root, registry);
+  installDependencies('npm', ['ci', '--no-audit', '--no-fund'], path.join(root, 'web'), { HUSKY: '0' });
   // Set export mode through the environment: POSIX VAR=value syntax fails in cmd.exe.
   packageManager('npm', ['run', 'build'], path.join(root, 'web'), {
     NEXT_EXPORT: '1',
@@ -123,6 +146,7 @@ try {
   }
   const command = process.argv[2] || 'start';
   if (command === 'build') build();
+  else if (command === 'install-release') installServer(true);
   else if (command === 'start') start();
   else throw new Error('Usage: node launcher.mjs [start|build]');
 } catch (error) {
