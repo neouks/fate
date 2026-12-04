@@ -3,8 +3,7 @@ import type {FastifyInstance} from 'fastify';
 import {cleanupOrphanBlobs,putBlob,readBlob} from '../../evidence/blobs.js';
 import {assembleReport,reportEvidenceIssues,projectReportReproduction,type Reproduction} from '../../evidence/reproduction.js';
 import {reportSectionIssues,REPORTER_SAVE_GUIDANCE} from '../../evidence/report-sections.js';
-import {bindEvidence,findingEvidence,unbindEvidence,type TrafficBindingInput} from '../../evidence/store.js';
-import {searchTraffic} from '../../evidence/search.js';
+import {findingEvidence,unbindEvidence} from '../../evidence/store.js';
 const error=(m:string,statusCode=400)=>Object.assign(new Error(m),{statusCode});
 
 export function reportJobState(job:Record<string,unknown>|undefined,finding:Record<string,unknown>,issues=reportEvidenceIssues(finding.reproduction as Reproduction|null)){
@@ -43,19 +42,6 @@ export function registerFindingReproductionRoutes(app:FastifyInstance){
    FROM finding_report_jobs j LEFT JOIN conversation_runs r ON r.id=j.run_id WHERE j.finding_id=$1 ORDER BY j.id DESC LIMIT 1`,[f.id])).rows[0],f,report_issues);
   return {reproduction,report_sections:f.report_sections,report_revision:Number(f.report_revision),evidence_version:Number(f.evidence_version),images,job,report_issues,traffic:traffic.bindings,
    markdown:assembleReport({...f,reproduction,report_evidence_issues:report_issues},images as never)};
- });
- app.get(base+'/traffic-bindings',async req=>{
-  const {id}=req.params as {id:string},q=req.query as {context_task?:string;query?:string;cursor?:string};
-  const f=await owner(id,q.context_task);
-  return searchTraffic(db,Number(f.task_id),{query:q.query?.slice(0,1000),cursor:q.cursor});
- });
- app.post(base+'/traffic-bindings',async req=>{
-  const {id}=req.params as {id:string};
-  const f=await owner(id,(req.query as {context_task?:string}).context_task,true);
-  const b=(req.body??{}) as TrafficBindingInput&{evidence_version:number};
-  if(typeof b.traffic_id!=='string'||!Number.isSafeInteger(b.evidence_version)||b.evidence_version<0)
-   throw error('需要有效流量 ID 和证据版本');
-  return bindEvidence(db,Number(f.id),[b],Number(f.task_id),{version:b.evidence_version,update:true});
  });
  app.delete(base+'/traffic-bindings/:traffic',async req=>{
   const {id,traffic}=req.params as {id:string;traffic:string};

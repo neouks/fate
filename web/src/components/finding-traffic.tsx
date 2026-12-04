@@ -1,18 +1,13 @@
 "use client";
 
-import * as React from "react";
 import { ChevronRightIcon } from "lucide-react";
 import { FindingTrafficPacket } from "@/components/finding-traffic-packet";
 import { http } from "@/lib/api";
-import type { FindingTrafficBinding, FindingTrafficItem } from "@/lib/types";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import type { FindingTrafficBinding } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 const roles = { supporting: "补充证据", proof: "主要证据", baseline: "对照", verification: "验证" };
 
@@ -37,37 +32,8 @@ export function FindingTraffic({
   busy: boolean;
   mutate: (fn: () => Promise<unknown>) => Promise<void>;
 }) {
-  const queryId = React.useId();
-  const [query, setQuery] = React.useState("");
-  const [cursor, setCursor] = React.useState<string | null>(null);
-  const [searchedQuery, setSearchedQuery] = React.useState("");
-  const [items, setItems] = React.useState<FindingTrafficItem[]>();
-  const [selected, setSelected] = React.useState("");
-  const [role, setRole] = React.useState("supporting");
-  const [loading, setLoading] = React.useState(false);
-  const [error, setError] = React.useState("");
   const route = base + "/traffic-bindings";
   const context = contextTask ? "?context_task=" + encodeURIComponent(contextTask) : "";
-  const item = items?.find((candidate) => candidate.id === selected);
-
-  async function search(value: string, next?: string) {
-    setLoading(true);
-    setError("");
-    try {
-      const params = new URLSearchParams({ query: value });
-      if (contextTask) params.set("context_task", contextTask);
-      if (next) params.set("cursor", next);
-      const data = await http<{ items: FindingTrafficItem[]; next_cursor: string | null }>(route + "?" + params);
-      setItems((current) => (next ? [...(current ?? []), ...data.items] : data.items));
-      if (!next) setSelected("");
-      setSearchedQuery(value);
-      setCursor(data.next_cursor);
-    } catch (error) {
-      setError((error as Error).message);
-    } finally {
-      setLoading(false);
-    }
-  }
 
   return (
     <section className="flex min-w-0 flex-col gap-3">
@@ -150,114 +116,6 @@ export function FindingTraffic({
             <EmptyDescription>暂无绑定流量</EmptyDescription>
           </EmptyHeader>
         </Empty>
-      )}
-      {!readOnly && (
-        <>
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              void search(query);
-            }}
-          >
-            <FieldGroup>
-              <Field>
-                <FieldLabel htmlFor={queryId}>查找本任务已保存的流量</FieldLabel>
-                <div className="flex gap-2">
-                  <Input
-                    id={queryId}
-                    placeholder="URL 关键词"
-                    maxLength={1000}
-                    value={query}
-                    onChange={(event) => setQuery(event.target.value)}
-                  />
-                  <Button type="submit" variant="outline" disabled={busy || loading}>
-                    {loading ? "查询中" : "查询"}
-                  </Button>
-                </div>
-              </Field>
-            </FieldGroup>
-          </form>
-          {error && (
-            <Alert variant="destructive">
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )}
-          {items?.length === 0 && (
-            <Empty>
-              <EmptyHeader>
-                <EmptyDescription>没有匹配的已保存流量</EmptyDescription>
-              </EmptyHeader>
-            </Empty>
-          )}
-          {!!items?.length && (
-            <FieldGroup>
-              <Field>
-                <FieldLabel>流量记录</FieldLabel>
-                <Select value={selected} onValueChange={setSelected}>
-                  <SelectTrigger aria-label="流量记录" className="max-w-full">
-                    <SelectValue placeholder="选择要核对的流量" />
-                  </SelectTrigger>
-                  <SelectContent position="popper">
-                    <SelectGroup>
-                      {items.map((candidate) => (
-                        <SelectItem key={candidate.id} value={candidate.id}>
-                          {candidate.method} {candidate.url} · {candidate.status || "无响应"} ·{" "}
-                          {candidate.capture.complete ? "完整" : "未确认"}
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-              </Field>
-              {cursor && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={loading || busy}
-                  onClick={() => void search(searchedQuery, cursor)}
-                >
-                  加载更多流量
-                </Button>
-              )}
-              {item && (
-                <>
-                  <Field>
-                    <FieldLabel>证据用途</FieldLabel>
-                    <Select value={role} onValueChange={setRole}>
-                      <SelectTrigger aria-label="证据用途">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectGroup>
-                          {Object.entries(roles).map(([value, label]) => (
-                            <SelectItem key={value} value={value}>
-                              {label}
-                            </SelectItem>
-                          ))}
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                  </Field>
-                  <Button
-                    variant="outline"
-                    className="self-start"
-                    disabled={busy}
-                    onClick={() =>
-                      void mutate(() =>
-                        http(route + context, {
-                          method: "POST",
-                          body: JSON.stringify({ evidence_version: version, traffic_id: item.id, role }),
-                        }),
-                      )
-                    }
-                  >
-                    {bindings.some((binding) => binding.snapshot_id === item.id) ? "更新绑定用途" : "绑定到漏洞"}
-                  </Button>
-                </>
-              )}
-            </FieldGroup>
-          )}
-        </>
       )}
     </section>
   );

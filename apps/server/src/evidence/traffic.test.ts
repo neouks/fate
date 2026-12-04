@@ -141,9 +141,8 @@ test('proxy and built-in capture, packet reads, binding and report receipts', {
  const base='/api/exploration/findings/'+finding;
  const edit=await app.inject({method:'PATCH',url:base+'/reproduction',payload:{reproduction:{steps:[]}}});
  assert.equal(edit.statusCode,404);
- const attached=await app.inject({method:'POST',url:base+'/traffic-bindings',payload:{traffic_id:direct.traffic_id,evidence_version:0,role:'proof'}});
- assert.equal(attached.statusCode,200,attached.body);
- assert.equal(attached.json().version,1);
+ const attached=await bindEvidence(db,finding,[{traffic_id:direct.traffic_id,role:'proof'}],task.id,{version:0});
+ assert.equal(attached.version,1);
  const duplicate=await bindEvidence(db,finding,[{traffic_id:direct.traffic_id}],task.id,{version:1});
  assert.equal(duplicate.version,1);
  assert.equal(duplicate.changed,false);
