@@ -363,8 +363,6 @@ body { --font-mono: var(--font-jetbrains-mono), ui-monospace, monospace; }
 .task-composer.chat-composer [data-slot="input-group"] { border-color: var(--border); opacity: 1; }
 .task-composer.chat-composer [data-slot="input-group"]:has(textarea:focus-visible) { border-color: var(--ring); box-shadow: 0 0 0 1px color-mix(in oklch,var(--ring) 18%,transparent); }
 .task-composer.chat-composer textarea { min-height: 64px; padding: 8px 6px; }
-.planner-report-section th, .planner-report-section td { white-space: nowrap; }
-.planner-report-section[data-wrap-summary="true"] td:nth-child(2) { white-space: normal; overflow-wrap: anywhere; }
 .task-findings { min-height: 100%; }
 /* Sidebar reference rhythm: 30px rows, 14/20px text, 16px line icons.
    Scoped to the app navigation; settings and other Sidebar consumers are unaffected. */
@@ -757,6 +755,73 @@ body { --font-mono: var(--font-jetbrains-mono), ui-monospace, monospace; }
   .conversation-phase { animation: none; }
   .conversation-item svg, .fate-chat-chat .conversation-jump { transition: none; }
 }
+
+/* Planner report in the transcript */
+.planner-report[data-slot="card"] {
+  width: 100%;
+  min-width: 0;
+  margin-block: 4px 14px;
+  border: 1px solid var(--conversation-border);
+  border-radius: 10px;
+  background: var(--conversation-bg);
+  color: var(--conversation-text);
+  box-shadow: none;
+  font: 13px/1.5 -apple-system, system-ui, "Segoe UI", Roboto, sans-serif;
+  --card-spacing: 14px;
+}
+.planner-report-title { display: flex; align-items: center; gap: 8px; font-family: inherit; font-size: 14px; font-weight: 600; }
+.planner-report-title svg { width: 15px; height: 15px; flex: none; color: var(--conversation-muted); }
+.planner-report [data-slot="card-description"] { padding-inline-start: 23px; color: var(--conversation-muted); font-size: 12px; }
+.planner-report-content { display: flex; min-width: 0; flex-direction: column; gap: 16px; }
+.planner-report-section { display: flex; min-width: 0; flex-direction: column; gap: 6px; }
+.planner-report-section-header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.planner-report-section-header h4 { font-size: 12px; font-weight: 600; }
+.planner-report-section-header span, .planner-report-note {
+  color: var(--conversation-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.planner-report-list {
+  min-width: 0;
+  border: 1px solid var(--conversation-border);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--conversation-text) 2%, var(--conversation-bg));
+}
+.planner-report-row { min-width: 0; padding: 7px 10px; }
+.planner-report-row + .planner-report-row { border-top: 1px solid var(--conversation-border); }
+.planner-report-row-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 4px 10px; }
+.planner-report-row-heading { display: flex; min-width: 0; min-height: 24px; flex-wrap: wrap; align-items: center; gap: 3px 8px; }
+.planner-report-row-heading [data-slot="badge"] { min-height: 20px; font-size: 11px; }
+.planner-report-source, .planner-report-summary-toggle { flex: none; font-size: 11px; color: var(--conversation-muted); }
+.planner-report-source { margin-inline-end: -4px; }
+.planner-report-intent, .planner-report-action-name {
+  color: var(--conversation-text);
+  font-family: var(--font-mono), monospace;
+  font-size: 12px;
+  font-weight: 600;
+}
+.planner-report-intent { margin-inline-start: -6px; color: var(--conversation-link); }
+.planner-report-summary {
+  padding-block: 4px 2px;
+  color: var(--conversation-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.planner-report-summary-preview {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+.planner-report-summary-toggle { margin-inline-start: -6px; }
+.planner-report-summary-toggle svg { transition: transform .15s; }
+.planner-report-summary-toggle[data-state="open"] svg { transform: rotate(180deg); }
+.planner-report-action-name { min-width: 0; padding-block: 3px; overflow-wrap: anywhere; }
+.planner-report-action-stats { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--conversation-muted); font-size: 11px; }
+.planner-report-action-stats div { display: flex; gap: 4px; }
+.planner-report-action-stats dd { color: var(--conversation-text); font-variant-numeric: tabular-nums; }
 
 /* Shared prose: clear hierarchy without enlarging the application typography. */
 .transcript-markdown { line-height: 1.8; overflow-wrap: anywhere; }
