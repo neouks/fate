@@ -154,10 +154,11 @@ def desktop(source, output, target, runtime):
     # Never package the build host's isolated store or native binaries.
     for folder in ("node_modules", "apps/server/node_modules"):
         shutil.rmtree(source / folder, ignore_errors=True)
-    npx = node_bin / ("npx.cmd" if target.startswith("win32-") else "npx")
-    subprocess.run([str(npx), "--yes", "pnpm@12.14.0", "install", "--frozen-lockfile", "--prod",
+    npx = ([str(node), str(node_bin / "node_modules/npm/bin/npx-cli.js")]
+           if target.startswith("win32-") else [str(node_bin / "npx")])
+    subprocess.run([*npx, "--yes", "pnpm@12.14.0", "install", "--frozen-lockfile", "--prod",
                     "--node-linker=hoisted", "--filter", "@fate/server..."],
-                   cwd=source, env=env, shell=os.name == "nt", check=True)
+                   cwd=source, env=env, check=True)
     assemble(source, output, target, runtime)
     entry = output / ("fate.exe" if target.startswith("win32-") else "fate")
     subprocess.run([str(entry), "--check-runtime"], cwd=output.parent, env={**env, "PATH": ""}, check=True)

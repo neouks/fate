@@ -21,25 +21,28 @@ function run(command, args, cwd, extraEnv = {}) {
     cwd,
     env: { ...process.env, ...extraEnv },
     stdio: 'inherit',
-    shell: process.platform === 'win32',
   });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${command} failed with exit code ${result.status}`);
 }
 
+function packageManager(name, args, cwd, extraEnv = {}) {
+  if (process.platform !== 'win32') return run(name, args, cwd, extraEnv);
+  const cli = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', `${name}-cli.js`);
+  if (!existsSync(cli)) throw new Error(`Bundled Node.js is missing npm CLI: ${cli}`);
+  return run(process.execPath, [cli, ...args], cwd, extraEnv);
+}
+
 function installServer() {
-  const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx';
-  run(npx, ['--yes', 'pnpm@12.14.0', 'install', '--frozen-lockfile', '--filter', '@fate/server...'], root);
+  packageManager('npx', ['--yes', 'pnpm@12.14.0', 'install', '--frozen-lockfile', '--filter', '@fate/server...'], root);
 }
 
 function build() {
-  const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx';
   installServer();
-  run(npx, ['--yes', 'pnpm@12.14.0', '--dir', 'apps/server', 'build'], root);
-  run(npm, ['ci', '--no-audit', '--no-fund'], path.join(root, 'web'), { HUSKY: '0' });
+  packageManager('npx', ['--yes', 'pnpm@12.14.0', '--dir', 'apps/server', 'build'], root);
+  packageManager('npm', ['ci', '--no-audit', '--no-fund'], path.join(root, 'web'), { HUSKY: '0' });
   // Set export mode through the environment: POSIX VAR=value syntax fails in cmd.exe.
-  run(npm, ['run', 'build'], path.join(root, 'web'), {
+  packageManager('npm', ['run', 'build'], path.join(root, 'web'), {
     NEXT_EXPORT: '1',
     NEXT_TELEMETRY_DISABLED: '1',
     NEXT_PUBLIC_MOCK: '0',

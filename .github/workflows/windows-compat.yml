@@ -1,0 +1,41 @@
+name: Windows compatibility
+
+on:
+  push:
+    paths:
+      - .github/workflows/windows-compat.yml
+      - apps/server/**
+      - packaging/native/**
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+  pull_request:
+    paths:
+      - .github/workflows/windows-compat.yml
+      - apps/server/**
+      - packaging/native/**
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+
+jobs:
+  server:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+      - name: Install server dependencies
+        run: npx --yes pnpm@12.14.0 install --frozen-lockfile --filter '@fate/server...'
+      - name: Typecheck and build
+        run: |
+          npm run typecheck --prefix apps/server
+          npm run build --prefix apps/server
+      - name: Windows compatibility regressions
+        working-directory: apps/server
+        run: npx tsx --test src/agent/resources.test.ts src/config/execution.test.ts src/http/static-pages.test.ts src/path-identity.test.ts src/tools/custom.test.ts
+      - name: Check launchers
+        run: |
+          node --check packaging/native/launcher.mjs
+          python -c "import ast, pathlib; ast.parse(pathlib.Path('packaging/native/executable.py').read_text(encoding='utf-8'))"
