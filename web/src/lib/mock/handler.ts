@@ -1994,24 +1994,27 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (seg[0] === "tasks" && seg[2] === "profiles" && m === "GET") {
     const profiles = new Map<string, TaskAssetProfile>();
     for (const asset of mockAssets) {
-      if (!asset.ip || !mockTaskAssetOwner(seg[1], asset)) continue;
+      if (!(asset.ip || asset.domain) || !mockTaskAssetOwner(seg[1], asset)) continue;
       const ports = asset.type === "ip" ? asset.open_ports ?? [] :
         (asset.type === "service" || asset.type === "endpoint") && asset.port ? [{ port: asset.port, service: asset.service_name }] : [];
       for (const { port, service } of ports) {
-        const key = asset.ip + "/" + port;
-        const profile = profiles.get(key) ?? { ip: asset.ip, port, observations: [] } as TaskAssetProfile;
-        profile.observations.push({ asset_id: String(asset.id), domain: asset.domain ?? null, service: service ?? null,
+        const host = asset.domain || asset.ip!;
+        const key = host + "/" + port;
+        const profile = profiles.get(key) ?? { host, ip: asset.ip ?? null, port, observations: [] } as TaskAssetProfile;
+        profile.observations.push({ asset_id: String(asset.id), type: asset.type, domain: asset.domain ?? null, service: service ?? null,
           bound_domains: asset.bound_domains ?? [], technologies: asset.technologies ?? [], title: asset.page_title ?? null,
-          url: asset.url ?? null, method: asset.method ?? null, status_code: asset.status_code ?? null, seen: asset.last_seen, waf: null, source_ip_block: null });
+          url: asset.url ?? null, method: asset.method ?? null, status_code: asset.status_code ?? null,
+          content_length: asset.content_length ?? null, favicon_mmh3: asset.favicon_mmh3 ?? null, ip: asset.ip ?? null,
+          seen: asset.last_seen, waf: null, source_ip_block: null });
         profiles.set(key, profile);
       }
     }
     const page = Number(q.get("page") ?? 1), limit = Number(q.get("limit") ?? 25);
-    const items = [...profiles.values()].sort((a,b) => a.ip.localeCompare(b.ip) || a.port - b.port);
+    const items = [...profiles.values()].sort((a,b) => a.host.localeCompare(b.host) || a.port - b.port);
     for (const p of items) p.observations.sort((a,b) => b.seen.localeCompare(a.seen));
     const revision = String([...JSON.stringify([page, limit, items])].reduce((hash, ch) => Math.imul(hash, 31) + ch.charCodeAt(0) | 0, 0));
     if (q.get("revision") === revision) return { unchanged: true, revision };
-    return { items: items.slice((page - 1) * limit, page * limit), total: items.length, page, revision, components: [], standalone_asset_ids: [] };
+    return { items: items.slice((page - 1) * limit, page * limit), total: items.length, page, revision, components: [], protections: [], findings: [], standalone_asset_ids: [], standalone_assets: [] };
   }
 
   // ── assets ──

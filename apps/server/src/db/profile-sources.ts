@@ -28,6 +28,14 @@ export async function profileSources(db: Database, exp: number) {
     FROM exploration_nodes n WHERE n.exploration_id=$1 AND n.kind='fact' AND n.state='confirmed'
       AND coalesce(n.payload->>'observation_type','unknown') NOT IN ('negative','inferred')
       AND exploration_node_readable($1,n.id)
+    UNION ALL
+    SELECT 'finding',n.id::text,(n.xmin::text||':'||f.xmin::text),f.created_at,
+      coalesce(nullif(f.worker,''),'发现'),NULL,
+      ARRAY(SELECT x.asset_id::text FROM exploration_anchors x WHERE x.node_id=n.id ORDER BY x.asset_id)
+    FROM findings f JOIN exploration_nodes n ON n.id=f.node_id
+    WHERE n.exploration_id=$1 AND n.kind='finding' AND n.state='confirmed'
+      AND f.status NOT IN ('false_positive','duplicate','ignored')
+      AND btrim(f.evidence)<>'' AND exploration_node_readable($1,n.id)
     ORDER BY kind,id`,
     [exp],
   );
@@ -49,7 +57,7 @@ export async function readProfileComponents(
   if (cacheable) caches.set(db.pool, cache);
   const key = (s: SourceRow) => [exp, s.kind, s.id, s.stamp].join(":");
   const parsed = new Map<string, Parsed>();
-  for (const kind of ["fact", "activity"] as const) {
+  for (const kind of ["fact", "activity", "finding"] as const) {
     const missing = sources.filter((s) => {
       if (s.kind !== kind) return false;
       const found = cache.get(key(s));
@@ -58,14 +66,17 @@ export async function readProfileComponents(
     });
     for (let i = 0; i < missing.length; i += 64) {
       const batch = missing.slice(i, i + 64);
-      const body =
-        kind === "activity"
-          ? "coalesce(nullif(detail,''),summary,'')"
-          : "concat_ws(E'\\n',payload->>'summary',payload->>'detail',payload->>'evidence')";
-      const table = kind === "activity" ? "activity" : "exploration_nodes";
+      const body = kind === "activity"
+        ? "coalesce(nullif(detail,''),summary,'')"
+        : kind === "fact"
+          ? "concat_ws(E'\\n',payload->>'summary',payload->>'detail',payload->>'evidence')"
+          : "concat_ws(E'\\n',f.summary,f.evidence)";
+      const table = kind === "activity" ? "activity" : kind === "fact" ? "exploration_nodes" : "exploration_nodes n JOIN findings f ON f.node_id=n.id";
+      const id = kind === "finding" ? "n.id" : "id";
+      const exploration = kind === "finding" ? "n.exploration_id" : "exploration_id";
       const rows = await db.query<{ id: string; body: string }>(
-        `SELECT id::text, ${body} body FROM ${table}
-        WHERE exploration_id=$1 AND id=ANY($2::bigint[])`,
+        `SELECT ${id}::text id, ${body} body FROM ${table}
+        WHERE ${exploration}=$1 AND ${id}=ANY($2::bigint[])`,
         [exp, batch.map((s) => s.id)],
       );
       const byId = new Map(rows.rows.map((r) => [r.id, r.body]));

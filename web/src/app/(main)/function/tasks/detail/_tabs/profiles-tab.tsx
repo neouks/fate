@@ -27,7 +27,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import { Spinner } from "@/components/ui/spinner";
 import { api } from "@/lib/api";
 import { taskViewURL } from "@/lib/task-navigation";
-import type { ProfileComponent, TaskAssetProfile, TaskProfilesPage } from "@/lib/types";
+import type { ProfileComponent, ProfileFinding, ProfileProtection, TaskAssetProfile, TaskProfilesPage } from "@/lib/types";
 
 const observedTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
 const formatTime = (time: string) => observedTime.format(new Date(time));
@@ -64,19 +64,26 @@ function TechnologyStack({
     JSON.stringify([c.category, c.name.toLowerCase(), c.version.toLowerCase(), c.historical]),
   );
   return (
-    <section aria-label="登记技术栈" className="flex min-w-0 flex-col gap-1.5">
+    <section aria-label="技术栈" className="flex min-w-0 flex-col gap-2">
       <h4 className="flex items-center gap-1.5 text-muted-foreground text-xs">
         <LayersIcon className="size-3.5" aria-hidden="true" />
-        登记技术栈
+        技术栈
       </h4>
-      <div className="flex min-w-0 flex-wrap items-start gap-1.5">
-        {registered.map((name) => (
-          <Badge key={name} variant="secondary" className="max-w-full" title={name}>
-            <LayersIcon data-icon="inline-start" />
-            <span className="truncate">{name}</span>
-          </Badge>
-        ))}
-        {Array.from(groups, ([key, entries]) => {
+      {registered.length > 0 && (
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span className="mr-1 text-xs text-muted-foreground">资产指纹</span>
+          {registered.map((name) => (
+            <Badge key={name} variant="secondary" className="max-w-full" title={name}>
+              <FingerprintIcon data-icon="inline-start" />
+              <span className="truncate">{name}</span>
+            </Badge>
+          ))}
+        </div>
+      )}
+      {items.length > 0 && (
+        <div className="flex min-w-0 flex-wrap items-start gap-1.5">
+          <span className="mr-1 self-center text-xs text-muted-foreground">已记录</span>
+          {Array.from(groups, ([key, entries]) => {
           const component = entries[0];
           const { icon: Icon, variant } = componentStyles[component.category as keyof typeof componentStyles] ?? {
             icon: LayersIcon,
@@ -114,13 +121,13 @@ function TechnologyStack({
                         className="break-words underline underline-offset-2"
                         href={taskViewURL(
                           "",
-                          source.kind === "fact"
+                          source.kind !== "activity"
                             ? { id: taskId, tab: "graph", node: source.id }
                             : { id: taskId, tab: "sessions", session: source.session, activity: source.id },
                         )}
                       >
                         {c.asset_id && `资产 #${c.asset_id} · `}
-                        {source.role} · {source.kind === "fact" ? "事实" : "消息"} #{source.id} ·{" "}
+                        {source.role} · {source.kind === "fact" ? "事实" : source.kind === "finding" ? "发现" : "消息"} #{source.id} ·{" "}
                         {formatTime(source.seen)}
                       </Link>
                     </li>
@@ -129,9 +136,10 @@ function TechnologyStack({
               </ul>
             </details>
           );
-        })}
-        {!registered.length && !items.length && <span className="text-muted-foreground text-xs">暂未登记</span>}
-      </div>
+          })}
+        </div>
+      )}
+      {!registered.length && !items.length && <span className="text-muted-foreground text-xs">暂未登记</span>}
     </section>
   );
 }
@@ -141,67 +149,117 @@ function StatusBadge({ code }: { code: number }) {
   return <Badge variant={variants[Math.floor(code / 100)] ?? "secondary"}>{code}</Badge>;
 }
 
+type ProtectionEntry = ProfileProtection | (Omit<ProfileProtection, "fact_id"> & { fact_id: null });
+
+function ProtectionList({ records, taskId }: { records: ProtectionEntry[]; taskId: string }) {
+  const latest = new Map<string, ProtectionEntry>();
+  for (const entry of [...records].sort((a, b) => b.observed_at.localeCompare(a.observed_at))) {
+    const key = JSON.stringify([entry.asset_id, entry.kind, entry.source_ip]);
+    if (!latest.has(key)) latest.set(key, entry);
+  }
+  return (
+    <section aria-label="防护记录" className="flex flex-wrap items-center gap-1.5">
+      {latest.size ? Array.from(latest, ([key, value]) => {
+        const Icon = value.kind === "waf" ? ShieldIcon : BanIcon;
+        const label = value.kind === "waf"
+          ? `WAF ${value.detected ? "已检出" : "未检出"}`
+          : `来源 IP ${value.source_ip} ${value.detected ? "已封禁" : "未封禁"}`;
+        return (
+          <span key={key} className="inline-flex max-w-full items-center gap-1 text-xs" title={`资产 #${value.asset_id} · ${formatTime(value.observed_at)}`}>
+            <Badge variant={value.detected ? "warning" : "outline"} className="max-w-full">
+              <Icon data-icon="inline-start" />
+              <span className="truncate">{label}</span>
+            </Badge>
+            {value.fact_id && <Link prefetch={false} className="text-muted-foreground underline underline-offset-2" href={taskViewURL("", { id: taskId, tab: "graph", node: value.fact_id })}>证据</Link>}
+          </span>
+        );
+      }) : (
+        <span className="flex items-center gap-1.5 text-muted-foreground text-xs">
+          <ShieldIcon className="size-3.5" aria-hidden="true" />
+          防护状态未知
+        </span>
+      )}
+    </section>
+  );
+}
+
+function FindingList({ records, taskId }: { records: ProfileFinding[]; taskId: string }) {
+  const findings = [...new Map(records.map((finding) => [finding.node_id, finding])).values()];
+  if (!findings.length) return null;
+  return (
+    <section aria-label="关联发现" className="flex min-w-0 flex-col gap-1.5">
+      <h4 className="text-xs text-muted-foreground">关联发现 · {findings.length}</h4>
+      {findings.map((finding) => (
+        <div key={finding.node_id} className="flex min-w-0 items-start gap-1.5 text-xs">
+          <Badge variant={finding.severity === "critical" || finding.severity === "high" ? "destructive" : "outline"} className="shrink-0">
+            {({ critical: "严重", high: "高危", medium: "中危", low: "低危" } as Record<string, string>)[finding.severity] ?? "发现"}
+          </Badge>
+          <Link prefetch={false} className="min-w-0 break-words underline underline-offset-2" href={taskViewURL("", { id: taskId, tab: "graph", node: finding.node_id })}>
+            {finding.title}
+          </Link>
+        </div>
+      ))}
+    </section>
+  );
+}
+
 function HostDetails({
   host,
+  showHost,
   ip,
   rows,
   components,
+  factProtections,
+  findings,
   taskId,
 }: {
   host: string;
-  ip: string;
+  showHost: boolean;
+  ip: string | null;
   rows: Observation[];
   components: ProfileComponent[];
+  factProtections: ProfileProtection[];
+  findings: ProfileFinding[];
   taskId: string;
 }) {
   const ids = new Set(rows.map((o) => o.asset_id));
   const responses = Map.groupBy(
-    rows.filter((o) => o.title || o.status_code != null),
-    (o) => JSON.stringify([o.title || "", o.status_code]),
+    rows.filter((o) => o.type !== "ip" && (o.title || o.status_code != null || o.favicon_mmh3 || o.content_length != null)),
+    (o) => JSON.stringify([o.title || "", o.status_code, o.content_length, o.favicon_mmh3]),
   );
-  const protections = new Map(
-    rows
-      .flatMap((o) => [
-        ...(o.waf ? [{ label: `WAF ${o.waf.detected ? "已检出" : "未检出"}`, value: o.waf, icon: ShieldIcon }] : []),
-        ...(o.source_ip_block
-          ? [
-              {
-                label: `来源 IP ${o.source_ip_block.detected ? "已封禁" : "未封禁"}`,
-                value: o.source_ip_block,
-                icon: BanIcon,
-              },
-            ]
-          : []),
-      ])
-      .map((p) => [JSON.stringify([p.label, p.value.source_ip]), p]),
-  );
+  const protectionRecords = [
+    ...rows.flatMap((o) => [
+      ...(o.waf ? [{ asset_id: o.asset_id, kind: "waf" as const, ...o.waf, fact_id: null }] : []),
+      ...(o.source_ip_block ? [{ asset_id: o.asset_id, kind: "source_ip_block" as const, ...o.source_ip_block, fact_id: null }] : []),
+    ]),
+    ...factProtections.filter((p) => ids.has(p.asset_id)),
+  ];
   return (
-    <section className="flex min-w-0 flex-col gap-2.5">
-      {host !== ip && (
-        <h3 className="flex min-w-0 items-center gap-1.5 text-muted-foreground text-xs">
+    <section className="flex min-w-0 flex-col gap-3 border-t pt-3 first:border-t-0 first:pt-0">
+      {showHost && (
+        <h3 className="flex min-w-0 items-center gap-1.5 text-sm font-medium">
           <GlobeIcon className="size-3.5 shrink-0" aria-hidden="true" />
           <span className="truncate" title={host}>
             {host}
           </span>
         </h3>
       )}
-      <section aria-label="资产信息" className="flex min-w-0 flex-col gap-1.5">
+      {ip && host !== ip && <span className="text-xs text-muted-foreground">解析 IP <span className="font-mono">{ip}</span></span>}
+      <section aria-label="响应指纹" className="flex min-w-0 flex-col gap-2">
         {responses.size ? (
           Array.from(responses, ([key, group]) => (
-            <div key={key} className="flex min-w-0 items-center gap-2">
-              <GlobeIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <span className="min-w-0 flex-1 truncate" title={group[0].title || undefined}>
+            <div key={key} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+              <span className="min-w-0 flex-1 basis-full break-words font-medium" title={group[0].title || undefined}>
                 {group[0].title || "未记录标题"}
               </span>
-              {group[0].status_code != null ? (
-                <StatusBadge code={group[0].status_code} />
-              ) : (
-                <Badge variant="outline">状态码未知</Badge>
-              )}
+              {group[0].status_code != null && <StatusBadge code={group[0].status_code} />}
+              {group[0].content_length != null && <span className="text-muted-foreground">响应 {group[0].content_length.toLocaleString()} B</span>}
+              {group[0].favicon_mmh3 && <span className="break-all font-mono text-muted-foreground" title="Favicon MMH3">MMH3 {group[0].favicon_mmh3}</span>}
+              <span className="text-muted-foreground">{formatTime(group[0].seen)}</span>
             </div>
           ))
         ) : (
-          <span className="text-muted-foreground text-xs">标题与状态码未记录</span>
+          <span className="text-muted-foreground text-xs">暂无响应指纹</span>
         )}
       </section>
       <TechnologyStack
@@ -209,25 +267,8 @@ function HostDetails({
         technologies={rows.flatMap((o) => o.technologies)}
         taskId={taskId}
       />
-      <section aria-label="防护记录" className="flex flex-wrap gap-1.5">
-        {protections.size ? (
-          Array.from(protections, ([key, { label, value, icon: Icon }]) => (
-            <Badge
-              key={key}
-              variant={value.detected ? "warning" : "outline"}
-              title={[value.source_ip, formatTime(value.observed_at)].filter(Boolean).join(" · ")}
-            >
-              <Icon data-icon="inline-start" />
-              {label}
-            </Badge>
-          ))
-        ) : (
-          <span className="flex items-center gap-1.5 text-muted-foreground text-xs">
-            <ShieldIcon className="size-3.5" aria-hidden="true" />
-            防护状态未知
-          </span>
-        )}
-      </section>
+      <ProtectionList records={protectionRecords} taskId={taskId} />
+      <FindingList records={findings.filter((finding) => ids.has(finding.asset_id))} taskId={taskId} />
     </section>
   );
 }
@@ -236,22 +277,27 @@ function ProfileRow({
   profile,
   taskId,
   components,
+  protections,
+  findings,
 }: {
   profile: TaskAssetProfile;
   taskId: string;
   components: ProfileComponent[];
+  protections: ProfileProtection[];
+  findings: ProfileFinding[];
 }) {
-  const { ip, port, observations } = profile;
-  const hosts = Map.groupBy(observations, (o) => o.domain?.replace(/^\[|\]$/g, "").toLowerCase() || ip);
+  const { host, ip, port, observations } = profile;
+  const hosts = Map.groupBy(observations, (o) => o.domain?.replace(/^\[|\]$/g, "").toLowerCase() || host);
   const services = [...new Set(observations.flatMap((o) => (o.service ? [o.service.toUpperCase()] : [])))];
   return (
     <Card size="sm" className="min-w-0" data-profile-card>
       <CardHeader>
         <CardTitle className="flex min-w-0 items-center gap-2">
           <ServerIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <span className="min-w-0 flex-1 truncate font-mono" title={`${ip}:${port}`}>
-            {ip.includes(":") ? `[${ip}]` : ip}:{port}
+          <span className="min-w-0 flex-1 truncate font-mono" title={`${host}:${port}`}>
+            {host.includes(":") ? `[${host}]` : host}:{port}
           </span>
+          {!ip && <Badge variant="outline">域名服务</Badge>}
           {services.map((service) => (
             <Badge key={service} variant="outline">
               {service}
@@ -261,7 +307,7 @@ function ProfileRow({
       </CardHeader>
       <CardContent className="flex min-w-0 flex-col gap-3">
         {Array.from(hosts, ([host, rows]) => (
-          <HostDetails key={host} host={host} ip={ip} rows={rows} components={components} taskId={taskId} />
+          <HostDetails key={host} host={host} showHost={host !== profile.host} ip={rows.find((row) => row.ip)?.ip ?? ip} rows={rows} components={components} factProtections={protections} findings={findings} taskId={taskId} />
         ))}
       </CardContent>
     </Card>
@@ -292,7 +338,10 @@ export function ProfilesTab({ taskId }: { taskId: string }) {
             data: {
               ...result,
               components: result.components ?? [],
+              protections: result.protections ?? [],
+              findings: result.findings ?? [],
               standalone_asset_ids: result.standalone_asset_ids ?? [],
+              standalone_assets: result.standalone_assets ?? [],
             },
           });
         setError("");
@@ -347,19 +396,46 @@ export function ProfilesTab({ taskId }: { taskId: string }) {
                 <CardHeader>
                   <CardTitle className="flex items-center gap-2">
                     <ServerIcon className="size-4" />
-                    资产 #{id}
+                    <span className="min-w-0 truncate">{data.standalone_assets.find((asset) => asset.asset_id === id)?.domain || data.standalone_assets.find((asset) => asset.asset_id === id)?.ip || `资产 #${id}`}</span>
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <TechnologyStack items={data.components.filter((c) => c.asset_id === id)} taskId={taskId} />
+                  {(() => {
+                    const asset = data.standalone_assets.find((entry) => entry.asset_id === id);
+                    return asset ? (
+                      <div className="mb-3 flex flex-col gap-1 text-xs text-muted-foreground">
+                        {asset.title && <span className="break-words font-medium text-foreground">{asset.title}</span>}
+                        <div className="flex flex-wrap items-center gap-2">
+                          {asset.status_code != null && <StatusBadge code={asset.status_code} />}
+                          {asset.content_length != null && <span>响应 {asset.content_length.toLocaleString()} B</span>}
+                          {asset.favicon_mmh3 && <span className="break-all font-mono">MMH3 {asset.favicon_mmh3}</span>}
+                        </div>
+                      </div>
+                    ) : null;
+                  })()}
+                  <TechnologyStack items={data.components.filter((c) => c.asset_id === id)} technologies={data.standalone_assets.find((asset) => asset.asset_id === id)?.technologies} taskId={taskId} />
+                  <div className="mt-3">
+                    <ProtectionList records={[
+                      ...data.protections.filter((p) => p.asset_id === id),
+                      ...data.standalone_assets.filter((asset) => asset.asset_id === id).flatMap((asset) => [
+                        ...(asset.waf ? [{ asset_id: id, kind: "waf" as const, ...asset.waf, fact_id: null }] : []),
+                        ...(asset.source_ip_block ? [{ asset_id: id, kind: "source_ip_block" as const, ...asset.source_ip_block, fact_id: null }] : []),
+                      ]),
+                    ]} taskId={taskId} />
+                  </div>
+                  <div className="mt-3">
+                    <FindingList records={data.findings.filter((finding) => finding.asset_id === id)} taskId={taskId} />
+                  </div>
                 </CardContent>
               </Card>
             ))}
             {data.items.map((profile) => (
               <ProfileRow
-                key={`${profile.ip}/${profile.port}`}
+                key={`${profile.host}/${profile.port}`}
                 profile={profile}
                 taskId={taskId}
+                protections={data.protections}
+                findings={data.findings}
                 components={data.components.filter(
                   (c) => c.asset_id && !data.standalone_asset_ids.includes(c.asset_id),
                 )}
@@ -373,7 +449,7 @@ export function ProfilesTab({ taskId }: { taskId: string }) {
                   <ServerIcon />
                 </EmptyMedia>
                 <EmptyTitle>暂无资产画像</EmptyTitle>
-                <EmptyDescription>任务中有明确 IP 和端口的资产会出现在这里。</EmptyDescription>
+                <EmptyDescription>登记服务或端口后，资产画像会显示在这里。</EmptyDescription>
               </EmptyHeader>
             </Empty>
           )}

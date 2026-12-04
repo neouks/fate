@@ -1,3 +1,4 @@
+import {isIP} from 'node:net';
 import {followUpSchema,normalizeFollowUp,type FollowUp} from '../agent/direction-review.js';
 import {writeOrigin,writeAnchors,assertDirectWrite,sourceFields,sameSource} from './write-origin.js';
 import {assertOriginalEvidence} from '../evidence/history-placeholder.js';
@@ -13,7 +14,7 @@ import {normalizeWritebackScope,writebackReceipt,savedWritebackReceipt,writeback
 
 // ─── record_fact：worker 写回事实（intent --yields--> fact）─────────────────
 
-interface FactInput { follow_up?:FollowUp; summary: string; important_reason?: string; evidence?: string; detail?:string; scope?:WritebackScope; observation_type?:'observed'|'inferred'|'negative'|'unknown';confidence?: "low" | "medium" | "high"; asset_ids?: number[]; }
+interface FactInput { follow_up?:FollowUp; summary: string; important_reason?: string; evidence?: string; detail?:string; scope?:WritebackScope; observation_type?:'observed'|'inferred'|'negative'|'unknown';confidence?: "low" | "medium" | "high"; asset_ids?: number[]; protection?:{kind:'waf'|'source_ip_block';detected:boolean;source_ip?:string}; }
 
 interface RecordFactArgs extends Partial<FactInput> { facts?: FactInput[]; }
 
@@ -28,12 +29,15 @@ export function recordFactTool(ctx: ToolRunContext) {
     observation_type: {type:'string', enum:['observed','inferred','negative','unknown'], description:'区分实测、推断、负面或未知'},
     confidence: {type:'string', enum:['low','medium','high'], description:'默认 medium'},
     asset_ids: {type:'array', items:{type:'integer',minimum:1}, description:'本结论实际涉及的资产 ID；缺省不继承意图资产'},
+    protection:{type:'object',additionalProperties:false,properties:{
+      kind:{type:'string',enum:['waf','source_ip_block']},detected:{type:'boolean'},source_ip:{type:'string'},
+    },required:['kind','detected'],description:'可选：已实测的防护状态；必须同时提供真实 evidence、asset_ids 和 observed/negative 类型。来源 IP 封禁需填写 source_ip。'},
   };
   const required = ctx.role === 'worker' ? ['summary', 'evidence'] : ['summary'];
   return domainTool<RecordFactArgs>(
     {
       name: "record_fact",
-      description: "执行中及时保存已形成的新结论，成功立即入图，不等意图结束。相关观察合并，独立结论可分次或用 facts 批量写回；只写增量，细节放 detail，必须附 evidence，核对逐项回执。",
+      description: "执行中及时保存已形成的新结论，成功立即入图，不等意图结束。相关观察合并，独立结论可分次或用 facts 批量写回；只写增量，细节放 detail，必须附 evidence。实测防护状态用 protection 连同 asset_ids 写入画像，核对逐项回执。",
       promptSnippet: "及时写回已形成的结论，合并相关观察，附真实证据",
       parameters: {
         type: 'object',
@@ -64,6 +68,14 @@ export function recordFactTool(ctx: ToolRunContext) {
         const s = c.db.exploration(c.expID);
         const origin = await writeOrigin(c);
         const anchors = await writeAnchors(c,origin,args.asset_ids);
+        if(args.protection){
+          if(!args.evidence?.trim()||!anchors.length||args.observation_type!==(args.protection.detected?'observed':'negative'))
+            throw new Error('防护观察需要真实 evidence、当前资产 ID；已检出使用 observed，未检出使用 negative');
+          if(args.protection.kind==='source_ip_block'&&!isIP(args.protection.source_ip??''))
+            throw new Error('来源 IP 封禁观察需要有效 source_ip');
+          if(args.protection.kind==='waf'&&args.protection.source_ip!==undefined)
+            throw new Error('WAF 观察不需要 source_ip');
+        }
         if (c.toolCallID) {
           const old=(await db.query("SELECT id,payload,content_version FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND tool_call_id=$2",[c.expID,c.toolCallID])).rows[0];
           if (old) {
@@ -85,6 +97,7 @@ export function recordFactTool(ctx: ToolRunContext) {
         const followUp=normalizeFollowUp(args.follow_up);
         if(followUp){if(!args.evidence?.trim())throw new Error("待规划线索需要实际证据");payload.follow_up=followUp;}
         payload.observation_type=args.observation_type??'unknown';
+        if(args.protection)payload.protection=args.protection;
         payload["confidence"] = args.confidence ?? "medium";
         const scope=normalizeWritebackScope(args.scope);
         if(scope)payload.scope=scope;

@@ -1,7 +1,7 @@
 // Presentation-only observations extracted from saved statements. Keep the source
 // even when a component cannot yet be assigned to a particular asset.
 export interface ComponentSource {
-  kind: "activity" | "fact";
+  kind: "activity" | "fact" | "finding";
   id: string;
   role: string;
   session: string | null;

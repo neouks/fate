@@ -284,20 +284,37 @@ export interface ProtectionObservation {
   source_ip: string | null;
 }
 
+export interface ProfileProtection extends ProtectionObservation {
+  asset_id: string;
+  kind: "waf" | "source_ip_block";
+  fact_id: string;
+}
+
+export interface ProfileFinding {
+  asset_id: string;
+  node_id: string;
+  title: string;
+  severity: string;
+  status: string;
+  observed_at: string;
+}
+
 export interface ProfileComponent {
   category: string;
   name: string;
   version: string;
   asset_id: string | null;
   historical: boolean;
-  sources: {kind: "activity" | "fact"; id: string; role: string; seen: string; session: string | null}[];
+  sources: {kind: "activity" | "fact" | "finding"; id: string; role: string; seen: string; session: string | null}[];
 }
 
 export interface TaskAssetProfile {
-  ip: string;
+  host: string;
+  ip: string | null;
   port: number;
   observations: {
     asset_id: string;
+    type: string;
     domain: string | null;
     service: string | null;
     bound_domains: string[];
@@ -306,16 +323,37 @@ export interface TaskAssetProfile {
     url: string | null;
     method: string | null;
     status_code: number | null;
+    content_length: number | null;
+    favicon_mmh3: string | null;
+    ip: string | null;
     seen: string;
     waf: ProtectionObservation | null;
     source_ip_block: ProtectionObservation | null;
   }[];
 }
 
+export interface StandaloneProfileAsset {
+  asset_id: string;
+  type: string;
+  domain: string | null;
+  ip: string | null;
+  technologies: string[];
+  title: string | null;
+  status_code: number | null;
+  content_length: number | null;
+  favicon_mmh3: string | null;
+  seen: string;
+  waf: ProtectionObservation | null;
+  source_ip_block: ProtectionObservation | null;
+}
+
 export interface TaskProfilesPage {
   revision: string;
+  protections: ProfileProtection[];
+  findings: ProfileFinding[];
   components: ProfileComponent[];
   standalone_asset_ids: string[];
+  standalone_assets: StandaloneProfileAsset[];
   items: TaskAssetProfile[];
   page: number;
   total: number;
