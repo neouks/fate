@@ -6,6 +6,7 @@ import path from 'node:path';
 import type {Database} from '../db/index.js';
 import type {Activity} from '../db/exploration.js';
 import {projectActivity,type ActivitySource} from '../db/activity-projection.js';
+import {syncDirectory} from '../durable-fs.js';
 import {streamChanges} from './stream-changes.js';
 
 const PROCESS_ID=randomUUID(),HOST=hostname();
@@ -35,7 +36,6 @@ async function readLine(file:FileHandle,offset:number,maxBytes=Infinity):Promise
   }
 }
 
-async function syncDirectory(dir:string){const h=await open(dir,'r');try{await h.sync();}finally{await h.close();}}
 function ownerDead(h:Header){
   if(h.host!==HOST)return false;
   if(h.process===PROCESS_ID)return true; // Caller additionally excludes active local producers.

@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import type {Database} from '../db/index.js';
 import type {UsageObservation} from './usage-meter.js';
 import type {summarizeResponseShape} from './llm-recording.js';
+import {syncDirectory} from '../durable-fs.js';
 
 export type UsageReceipt={requestID:string;auditID:number;status:string;usage:ReturnType<UsageObservation['result']>&{
  _budget_ceiling?:number;_stop_reason?:string;_response_shape?:ReturnType<typeof summarizeResponseShape>;
@@ -90,7 +91,7 @@ class UsageOutbox {
    if(created){
     // Concurrent writers await the same first-directory durability boundary.
     const stop=path.dirname(created);let parent=path.dirname(this.directory);
-    for(;;){const handle=await open(parent,'r');try{await handle.sync();}finally{await handle.close();}
+    for(;;){await syncDirectory(parent);
      if(parent===stop)break;parent=path.dirname(parent);}
    }
   })();this.preparingDirectory=pending;
@@ -106,7 +107,7 @@ class UsageOutbox {
   try{
    const handle=await open(temp,'wx',0o600);try{await handle.writeFile(data);await handle.sync();}finally{await handle.close();}
    await rename(temp,dest);
-   const parent=await open(this.directory,'r');try{await parent.sync();}finally{await parent.close();}
+   await syncDirectory(this.directory);
   }finally{await unlink(temp).catch(()=>undefined);}
  }
  private async commit(r:UsageReceipt){

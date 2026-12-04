@@ -7,6 +7,7 @@ import {assertPlannerHostState} from '../db/planner-host-state.js';
 import {assertAgentSessionScope} from '../db/agent-history.js';
 import {assertPlannerHistorySnapshot,readPlannerBytes,plannerHistoryLines,type PlannerHistorySnapshot} from '../db/planner-history.js';
 import {PLANNER_RECEIPT_INDEX_VERSION} from '../db/planner-receipts.js';
+import {syncDirectory} from '../durable-fs.js';
 
 interface Journal {version:1;canonical:string;active:string;sessionID:string;ownerPid:number;archiveBytes:number;archiveTail:string;activeBytes:number;activeHash:string;}
 export interface NativeArchiveMetrics {rotations:number;skipped:number;peakEntries:number;lastBefore:number;lastAfter:number;}
@@ -29,7 +30,6 @@ async function ownerRunning(j:Journal){
 }
 async function fileHash(file:string,end:number){const handle=await open(file,'r');try{const h=createHash('sha256');for(let at=0;at<end;at+=64*1024)h.update(await readPlannerBytes(handle,at,Math.min(64*1024,end-at)));return h.digest('hex');}finally{await handle.close();}}
 async function tail(file:string,end:number){const h=await open(file,'r');try{const n=Math.min(end,64*1024);return sha(await readPlannerBytes(h,end-n,n));}finally{await h.close();}}
-async function syncDirectory(dir:string){const h=await open(dir,'r');try{await h.sync();}finally{await h.close();}}
 async function saveAtomic(target:string,value:unknown){const temp=target+'.'+randomUUID()+'.tmp';
  const h=await open(temp,'wx',0o600);try{await h.writeFile(JSON.stringify(value)+'\n');await h.sync();}finally{await h.close();}
  await rename(temp,target);await syncDirectory(path.dirname(target));

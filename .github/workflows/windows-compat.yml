@@ -38,7 +38,7 @@ jobs:
           npm run build --prefix apps/server
       - name: Windows compatibility regressions
         working-directory: apps/server
-        run: npx tsx --test src/agent/resources.test.ts src/config/execution.test.ts src/http/static-pages.test.ts src/path-identity.test.ts src/tools/custom.test.ts
+        run: npx tsx --test src/agent/resources.test.ts src/config/execution.test.ts src/durable-fs.test.ts src/http/static-pages.test.ts src/path-identity.test.ts src/tools/custom.test.ts
       - name: Check launchers
         run: |
           node --check packaging/local/launcher.mjs
