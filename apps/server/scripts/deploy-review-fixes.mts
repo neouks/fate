@@ -1,6 +1,7 @@
 // One controlled replacement of the existing backend; frontend stays available.
 import {createHash} from 'node:crypto';import pg from 'pg';import path from 'node:path';import {mkdirSync,readFileSync,writeFileSync,openSync,closeSync,cpSync,statSync,readdirSync,renameSync} from 'node:fs';import {spawn,execFileSync} from 'node:child_process';
 import {Database,openDatabase} from '../src/db/index.js';import {postgresDSN} from '../src/config/index.js';import {signJWT} from '../src/http/auth.js';import {resolveRolePrompt,migrateSeriesPlannerPrompt} from '../src/agent/prompts.js';
+if (process.platform === 'win32') throw new Error('此历史迁移脚本依赖 Unix 的 lsof 和进程信号。Windows 部署请运行 fate.bat。');
 const cwd=process.cwd(),stamp=new Date().toISOString().replace(/[-:]/g,'').slice(0,15),backup=path.join(process.env.HOME!,'.local/share/fate/backups',`review-fixes-${stamp}`),evidence=path.resolve(process.env.FATE_DEPLOY_EVIDENCE??'../../docs/reviews/evidence/review-fixes-20261019');mkdirSync(backup,{recursive:true,mode:0o700});
 const staged=process.env.FATE_STAGED_DIST?path.resolve(process.env.FATE_STAGED_DIST):undefined;
 if(staged){statSync(path.join(staged,'index.js'));statSync(path.join(staged,'db/sql/schema.sql'));if(staged===path.join(cwd,'dist'))throw new Error('Staging must be separate from the live dist');}

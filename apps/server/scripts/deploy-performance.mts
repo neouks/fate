@@ -6,6 +6,7 @@ import {spawn,execFileSync,spawnSync} from 'node:child_process';
 import {Database,openDatabase} from '../src/db/index.js';
 import {postgresDSN} from '../src/config/index.js';
 import {signJWT} from '../src/http/auth.js';
+if (process.platform === 'win32') throw new Error('此历史迁移脚本依赖 Unix 的 lsof 和进程信号。Windows 部署请运行 fate.bat。');
 const resultFile=process.env.FATE_PERFORMANCE_RESULT;
 if(!resultFile)throw new Error('Provide the reviewed 30 minute performance result');
 const acceptance=JSON.parse(readFileSync(resultFile,'utf8'));
