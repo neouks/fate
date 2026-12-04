@@ -39,7 +39,7 @@ def ensure_postgres_password(env):
     except FileExistsError:
         pass
 
-    lines = dotenv.read_text(encoding="utf-8").splitlines(keepends=True)
+    lines = dotenv.read_text(encoding="utf-8-sig").splitlines(keepends=True)
     entries = [index for index, line in enumerate(lines) if line.strip().startswith("POSTGRES_PASSWORD=")]
     if entries and lines[entries[-1]].partition("=")[2].strip().strip("\"'"):
         return
@@ -92,7 +92,17 @@ def main():
         else:
             print("缺少后端依赖或构建产物，正在安装并编译…", flush=True)
             action = "rebuild"
-        run(node, launcher, action)
+        if os.name == "nt":
+            # The server receives Ctrl+C from the same console and drains its journals.
+            with subprocess.Popen([node, str(launcher), action], cwd=ROOT, env=env) as service:
+                try:
+                    code = service.wait()
+                except KeyboardInterrupt:
+                    code = service.wait()
+            if code:
+                raise subprocess.CalledProcessError(code, service.args)
+        else:
+            run(node, launcher, action)
         return
 
     if not shutil.which("docker"):

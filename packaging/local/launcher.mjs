@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -82,10 +83,8 @@ async function build() {
   await packageManager('npx', ['--yes', 'pnpm@12.14.0', '--dir', 'apps/server', 'build'], root, registry, '后端编译进行中');
   await installDependencies('npm', ['ci', '--no-audit', '--no-fund', '--foreground-scripts'],
     path.join(root, 'web'), { HUSKY: '0' });
-  // Set export mode through the environment: POSIX VAR=value syntax fails in cmd.exe.
   console.log('正在编译前端…');
-  await packageManager('npm', ['run', 'build'], path.join(root, 'web'), {
-    NEXT_EXPORT: '1',
+  await packageManager('npm', ['run', 'build:static'], path.join(root, 'web'), {
     NEXT_TELEMETRY_DISABLED: '1',
   }, '前端编译进行中');
   if (!existsSync(path.join(root, 'apps/server/dist/index.js')) ||
@@ -96,13 +95,28 @@ async function build() {
 
 function readyToRun() {
   const server = path.join(root, 'apps/server');
-  if (!existsSync(path.join(server, 'dist/index.js')) ||
-      !existsSync(path.join(root, 'web/out/index.html'))) {
+  const required = [
+    'apps/server/dist/index.js',
+    'apps/server/dist/db/sql/schema.sql',
+    'apps/server/dist/pi/mcp-fetch-proxy.mjs',
+    'apps/server/dist/search/web-access-worker.mjs',
+    'web/out/index.html',
+    'web/out/_next',
+  ];
+  if (!required.every(file => existsSync(path.join(root, file)))) return false;
+  const manifest = path.join(server, 'package.json');
+  const { dependencies } = JSON.parse(readFileSync(manifest, 'utf8'));
+  if (!Object.keys(dependencies).every(name => existsSync(path.join(server, 'node_modules', name, 'package.json')))) {
     return false;
   }
-  const { dependencies } = JSON.parse(readFileSync(path.join(server, 'package.json'), 'utf8'));
-  return Object.keys(dependencies).every((name) =>
-    existsSync(path.join(server, 'node_modules', name, 'package.json')));
+  try {
+    // A copied or interrupted install can have a manifest but no usable native binding.
+    createRequire(manifest)('node-pty');
+    return true;
+  } catch (error) {
+    console.error(`无法加载终端依赖 node-pty：${error.message}`);
+    return false;
+  }
 }
 
 function port(value, name) {
@@ -114,7 +128,7 @@ function port(value, name) {
 }
 
 function readConfig() {
-  const config = existsSync(configPath) ? JSON.parse(readFileSync(configPath, 'utf8')) : {};
+  const config = existsSync(configPath) ? JSON.parse(readFileSync(configPath, 'utf8').replace(/^\uFEFF/, '')) : {};
   if (!(process.env.FATE_PG_DSN ?? process.env.SERIES_PG_DSN) && config.database?.password === 'replace-with-your-password') {
     throw new Error(`Set database.password in ${configPath}, or set FATE_PG_DSN`);
   }
@@ -136,25 +150,19 @@ async function start(config, rebuild) {
   }
   const data = path.join(root, 'data');
   mkdirSync(data, { recursive: true });
-  const child = spawn(process.execPath, [
-    path.join(root, 'apps/server/dist/index.js'),
+  const entry = path.join(root, 'apps/server/dist/index.js');
+  process.chdir(data);
+  process.env.FATE_CONFIG = configPath;
+  process.env.FATE_STATIC_DIR = path.join(root, 'web/out');
+  process.env.FATE_SKILL_DIR = path.join(root, 'skills');
+  process.argv = [process.execPath, entry,
     '-addr', `${config.host}:${config.httpPort}`,
     '-proxy', '127.0.0.1:0',
     '-data', data,
-  ], {
-    cwd: data,
-    stdio: 'inherit',
-    env: {
-      ...process.env,
-      FATE_CONFIG: configPath,
-      FATE_STATIC_DIR: path.join(root, 'web/out'),
-      FATE_SKILL_DIR: path.join(root, 'skills'),
-    },
-  });
+  ];
   console.log(`Fate starting at http://${config.host}:${config.httpPort}/`);
-  child.on('error', (error) => { console.error(error); process.exitCode = 1; });
-  child.on('exit', (code, signal) => { process.exitCode = code ?? (signal ? 1 : 0); });
-  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill(signal));
+  // Receive console Ctrl+C directly so the server can flush its journals on Windows.
+  await import(pathToFileURL(entry).href);
 }
 
 try {

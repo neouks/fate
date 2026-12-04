@@ -33,7 +33,7 @@ export function configPath(): string {
 /** 读取并解析配置文件。缺失/损坏返回空对象（调用方回退默认值），不抛错。 */
 export function loadConfig(): FateConfig {
   try {
-    return JSON.parse(readFileSync(configPath(), "utf8")) as FateConfig;
+    return JSON.parse(readFileSync(configPath(), "utf8").replace(/^\uFEFF/, "")) as FateConfig;
   } catch {
     return {};
   }

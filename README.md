@@ -22,7 +22,7 @@ AI 自主渗透测试系统 —— TypeScript / Node 22 + [pi SDK](https://githu
 ./fate.sh       # macOS / Linux
 ```
 
-Windows 双击 `fate.bat`，或在终端运行它。两个入口都使用 Python 3。回车采用默认选项，菜单输入 `0` 退出。
+Windows 双击 `fate.bat`，或在终端运行它。两个入口均需要 Python 3.8 或更高版本。回车采用默认选项，菜单输入 `0` 退出。
 
 - **本地部署**。准备 PostgreSQL 16+，按提示选择服务端口并配置数据库，或使用 `FATE_PG_DSN`。配置保存在 `config.json`。首次启动自动准备 Node.js、npm、pnpm 和前后端依赖，并编译后运行。已有后端依赖及前后端构建产物时，可选择直接运行，跳过安装和编译；更新代码后可选择重新安装依赖并编译。按 Ctrl+C 停止。
 - **Docker 部署**。需要 Docker 和 Compose v2。脚本从镜像仓库拉取 Fate 和 PostgreSQL，在 `.env` 中保存随机数据库密码，并在后台启动。默认 Fate 镜像为 `ghcr.io/neouks/fate:latest`，可通过 `FATE_IMAGE` 指定其他镜像。可用 `FATE_PORT` 修改访问端口，默认 `8787`。运行 `docker compose logs -f fate` 查看日志，`docker compose down` 停止服务。

@@ -25,8 +25,9 @@ def save_config(config_path, config):
 
 def configure_database(root, env):
     env = env.copy()
-    config_path = Path(root) / env.get("FATE_CONFIG", env.get("SERIES_CONFIG", "config.json"))
-    config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
+    requested_path = env.get("FATE_CONFIG", env.get("SERIES_CONFIG"))
+    config_path = Path(root) / ((requested_path or "").strip() or "config.json")
+    config = json.loads(config_path.read_text(encoding="utf-8-sig")) if config_path.exists() else {}
     if not isinstance(config, dict):
         raise ValueError("config.json 必须为 JSON 对象。")
     server = config.get("server") or {}
@@ -41,6 +42,7 @@ def configure_database(root, env):
     config["server"] = {**server, "port": int(value)}
     save_config(config_path, config)
     env["FATE_PORT"] = value
+    env["FATE_CONFIG"] = str(config_path.resolve())
 
     if env.get("FATE_PG_DSN", env.get("SERIES_PG_DSN")):
         if input("已设置数据库环境变量，直接使用？[Y/n]：").strip().lower() != "n":
@@ -78,6 +80,5 @@ def configure_database(root, env):
     save_config(config_path, config)
     env.pop("FATE_PG_DSN", None)
     env.pop("SERIES_PG_DSN", None)
-    env["FATE_CONFIG"] = str(config_path.resolve())
     print("数据库配置已保存。")
     return env
