@@ -17,13 +17,19 @@ import {searchPlannerHistory,getPlannerHistory,getPlannerHistoryContent,getPlann
 
 interface Search {source?:'graph'|'planner_session'|'operations'|'needs';q?:string;types?:string[];roles?:string[];include_content?:boolean;state?:string;asset_id?:number;intent_id?:number;task_id?:number;limit?:number;cursor?:string;}
 const graphOnlySearchFields = ['q', 'types', 'state', 'asset_id'] as const;
+const historyExcludedFields = ['types', 'state', 'asset_id', 'intent_id'] as const;
+
+function validateSearchFilters(args: Search) {
+  const excluded = args.source === 'planner_session' ? historyExcludedFields :
+    args.source === 'needs' || args.source === 'operations' ? graphOnlySearchFields : [];
+  const fields = excluded.filter(key => Object.hasOwn(args, key));
+  if (fields.length) throw new ToolResultError(`source=${args.source} 不支持字段：${fields.join('、')}`, {
+    error_code: 'CONTEXT_SEARCH_UNSUPPORTED_FIELDS', fields,
+  });
+}
 
 export async function searchContext(c:ToolRunContext,args:Search) {
-  if (args.source === 'needs' || args.source === 'operations') {
-    const unsupported = graphOnlySearchFields.filter(key => Object.hasOwn(args, key));
-    if (unsupported.length)
-      throw new Error('source=' + args.source + ' 不支持 ' + unsupported.join(', ') + '；只使用 intent_id、task_id、limit 和 cursor');
-  }
+  validateSearchFilters(args);
   await recallPermission(c,'context_search');
   if(args.roles!==undefined&&args.source!=='planner_session')throw new Error('roles 仅适用于 source=planner_session；图节点类型使用 types');
   if(args.include_content!==undefined&&args.source!=='planner_session')throw new Error('include_content 仅适用于 source=planner_session');
@@ -96,8 +102,12 @@ export function contextSearchTool(c:ToolRunContext){return domainTool<Search>({n
     allOf:[
       {not:{required:['source'],properties:{source:{enum:['operations','needs']}},anyOf:graphOnlySearchFields.map(key=>({required:[key]}))}},
       {not:{anyOf:[{required:['roles']},{required:['include_content']}],not:{required:['source'],properties:{source:{const:'planner_session'}}}}},
-      {not:{required:['source'],properties:{source:{const:'planner_session'}},anyOf:[{required:['types']},{required:['state']},{required:['asset_id']},{required:['intent_id']}]}},
+      {not:{required:['source'],properties:{source:{const:'planner_session'}},anyOf:historyExcludedFields.map(key=>({required:[key]}))}},
     ],
+  },prepareArguments(input) {
+    const args = input as Search;
+    if (args && typeof args === 'object') validateSearchFilters(args);
+    return args;
   },run:(args,ctx)=>searchContext(ctx,args)},c);}
 
 function legacyContextGetTool(c:ToolRunContext){return domainTool<{ref:string;version?:number;offset?:number;after_edge?:number;anchor_offset?:number}>({name:'context_get',description:'读取 node:ID 的详情、证据和图关系。超过单页时继续 offset/after_edge/anchor_offset；version 可拒绝读取过程中被修改的节点。',readOnly:true,
