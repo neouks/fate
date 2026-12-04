@@ -94,6 +94,17 @@ async function build() {
   }
 }
 
+function readyToRun() {
+  const server = path.join(root, 'apps/server');
+  if (!existsSync(path.join(server, 'dist/index.js')) ||
+      !existsSync(path.join(root, 'web/out/index.html'))) {
+    return false;
+  }
+  const { dependencies } = JSON.parse(readFileSync(path.join(server, 'package.json'), 'utf8'));
+  return Object.keys(dependencies).every((name) =>
+    existsSync(path.join(server, 'node_modules', name, 'package.json')));
+}
+
 function port(value, name) {
   const result = Number(value);
   if (!Number.isInteger(result) || result < 1 || result > 65535) {
@@ -118,8 +129,11 @@ function readConfig() {
   };
 }
 
-async function start(config) {
-  await build();
+async function start(config, rebuild) {
+  if (rebuild) await build();
+  if (!readyToRun()) {
+    throw new Error('缺少后端依赖或构建产物，请选择重新安装依赖并编译后运行。');
+  }
   const data = path.join(root, 'data');
   mkdirSync(data, { recursive: true });
   const child = spawn(process.execPath, [
@@ -145,7 +159,14 @@ async function start(config) {
 
 try {
   if (!nodeSupported()) throw new Error('Node.js 22.19.0 or newer is required');
-  await start(readConfig());
+  const command = process.argv[2] || 'rebuild';
+  if (command === 'check') {
+    process.exitCode = readyToRun() ? 0 : 1;
+  } else if (command === 'run' || command === 'rebuild') {
+    await start(readConfig(), command === 'rebuild');
+  } else {
+    throw new Error('Usage: node launcher.mjs [check|run|rebuild]');
+  }
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);
   process.exitCode = 1;

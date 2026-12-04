@@ -82,7 +82,17 @@ def main():
         env = configure_database(ROOT, env)
         node = ensure_node(ROOT / "artifacts" / "node-runtime", env)
         env["FATE_ROOT"] = str(ROOT)
-        run(node, ROOT / "packaging/local/launcher.mjs")
+        launcher = ROOT / "packaging/local/launcher.mjs"
+        status = subprocess.run([node, str(launcher), "check"], cwd=ROOT, env=env, check=False)
+        if status.returncode == 0:
+            action = choose("本地服务", [
+                ("直接运行服务", "run"),
+                ("重新安装依赖并编译后运行", "rebuild"),
+            ])
+        else:
+            print("缺少后端依赖或构建产物，正在安装并编译…", flush=True)
+            action = "rebuild"
+        run(node, launcher, action)
         return
 
     if not shutil.which("docker"):
