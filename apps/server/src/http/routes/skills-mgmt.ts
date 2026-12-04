@@ -219,6 +219,7 @@ export function registerSkillMgmtRoutes(app: FastifyInstance): void {
     for (const e of fileEntries) {
       const n = cleanEntryName(e.name);
       if (n === null) return reply.code(400).send({ error: `zip 条目路径非法: ${e.name}` });
+      if (cleaned.has(n)) return reply.code(400).send({ error: `zip 条目路径重复: ${e.name}` });
       cleaned.set(n, e);
     }
     const names = [...cleaned.keys()];
@@ -240,14 +241,26 @@ export function registerSkillMgmtRoutes(app: FastifyInstance): void {
     try{target=skillFilePath(root(),skillName,"",true);}catch(error){return reply.code(400).send({error:String(error)});}
     if (existsSync(target) && !overwrite) return reply.code(409).send({ error: `skill ${skillName} 已存在` });
 
-    let written = 0;
+    const filesToWrite: Array<{ filename: string; data: Buffer }> = [];
+    const archivePaths = new Map<string, { spelling: string; directory: boolean }>();
     let budget = MAX_ZIP_TOTAL_BYTES;
     for (const [n, e] of cleaned) {
       const rel = strip > 0 ? n.split("/").slice(strip).join("/") : n;
       if (rel === "") continue;
       const r = skillPath(skillName, rel);
       if (!r.ok) return reply.code(400).send({ error: `zip 条目路径越界: ${e.name}` });
-      mkdirSync(path.dirname(r.abs), { recursive: true });
+      const parts = rel.split('/');
+      let prefix = '';
+      for (const [i, part] of parts.entries()) {
+        prefix = prefix ? `${prefix}/${part}` : part;
+        const key = process.platform === 'win32' ? prefix.toLowerCase() : prefix;
+        const directory = i < parts.length - 1;
+        const existing = archivePaths.get(key);
+        if (existing && (existing.spelling !== prefix || existing.directory !== directory)) {
+          return reply.code(400).send({ error: `zip 条目路径冲突: ${e.name}` });
+        }
+        archivePaths.set(key, { spelling: prefix, directory });
+      }
       let data: Buffer;
       try {
         data = extractZipEntry(file.data, e, budget + 1);
@@ -256,14 +269,17 @@ export function registerSkillMgmtRoutes(app: FastifyInstance): void {
       }
       budget -= data.length;
       if (budget < 0) return reply.code(400).send({ error: "解压后总体积超限（>20MB）" });
-      writeFileSync(r.abs, data);
-      written += 1;
+      filesToWrite.push({ filename: r.abs, data });
+    }
+    for (const { filename, data } of filesToWrite) {
+      mkdirSync(path.dirname(filename), { recursive: true });
+      writeFileSync(filename, data);
     }
     if (!existsSync(path.join(target, "SKILL.md"))) {
       rmSync(target, { recursive: true, force: true });
       return reply.code(400).send({ error: "缺少 SKILL.md" });
     }
-    return { name: skillName, files: written };
+    return { name: skillName, files: filesToWrite.length };
   });
 
   // ─── 文件树读写 ───────────────────────────────────────────────────────────

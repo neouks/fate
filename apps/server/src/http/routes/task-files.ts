@@ -4,6 +4,7 @@ import { lstat, realpath, readdir, open, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import type { Database } from '../../db/index.js';
+import { isWindowsFileName } from '../../path-identity.js';
 import { lockTaskWorkspace, taskWorkspaceBusy } from '../../db/task-workspace-lock.js';
 
 const fail = (message: string, statusCode = 400): never => { throw Object.assign(new Error(message), { statusCode }); };
@@ -21,7 +22,7 @@ export function fileParts(value: string): string[] {
   if (!value || Buffer.byteLength(value) > 4096 || path.isAbsolute(value)) return fail('无效文件引用');
   const parts = value.split('/');
   if (parts.some(p => !p || p === '.' || p === '..' || /[\x00-\x1f\x7f\\]/.test(p) ||
-    (process.platform === 'win32' && /:|[. ]$/.test(p)))) return fail('无效文件路径');
+    (process.platform === 'win32' && !isWindowsFileName(p)))) return fail('无效文件路径');
   return parts;
 }
 

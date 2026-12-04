@@ -1,13 +1,19 @@
 import {lstatSync, realpathSync, existsSync} from 'node:fs';
 import path from 'node:path';
-import {sameNativePath} from '../path-identity.js';
+import {isWindowsFileName,sameNativePath} from '../path-identity.js';
 import {loadSkillsFromDir, parseFrontmatter} from '@earendil-works/pi-coding-agent';
 
-export function skillNameOK(name:string){return /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name)&&name!=='.'&&name!=='..';}
+export function skillNameOK(name:string){
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name) &&
+    (process.platform!=='win32' || isWindowsFileName(name));
+}
 
 /** The configured root may itself be a deployment symlink; children must not escape it. */
 export function skillFilePath(root:string,name:string,rel:string,allowRoot=false):string {
   if(!skillNameOK(name)||rel.includes('\0')||rel.includes('\\')||path.isAbsolute(rel))throw new Error('非法 Skill 路径');
+  if(process.platform==='win32' && rel.split('/').some(part=>part && !isWindowsFileName(part))) {
+    throw new Error('Skill 路径包含 Windows 不支持的文件名');
+  }
   const base=path.resolve(root),dir=path.join(base,name),file=path.resolve(dir,rel);
   if(file!==dir&&!file.startsWith(dir+path.sep)||file===dir&&!allowRoot)throw new Error('Skill 路径越界');
   let current=base;
