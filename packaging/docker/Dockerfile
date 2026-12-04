@@ -19,8 +19,9 @@ RUN cd web && npm ci --no-audit --no-fund
 COPY web/src ./web/src
 COPY web/public ./web/public
 COPY web/media ./web/media
+COPY web/scripts/build-static.mjs ./web/scripts/
 COPY web/next.config.mjs web/next-env.d.ts web/tsconfig.json web/postcss.config.mjs ./web/
-RUN cd web && NEXT_EXPORT=1 NEXT_TELEMETRY_DISABLED=1 npm run build
+RUN cd web && NEXT_TELEMETRY_DISABLED=1 npm run build:static
 
 # Install native modules for the requested runtime architecture, never copy host modules.
 FROM node:22-alpine AS runtime-deps
