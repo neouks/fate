@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldGroup, FieldLabel, FieldTitle } from "@/components/ui/field";
 import { Textarea } from "@/components/ui/textarea";
 import { Separator } from "@/components/ui/separator";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -22,23 +22,32 @@ import { api } from "@/lib/api";
 import { openSystemSettings } from "@/lib/system-settings";
 import type { CustomToolKind, Tool, RoleToolPreview } from "@/lib/types";
 
-// Show both platform and pi tools; MCP resources remain in MCP settings.
+const WEB_SEARCH_TOOL = "web_search";
+const WEB_SEARCH_COMPANIONS = new Map([
+  ["fetch_content", "获取网页正文"],
+  ["get_search_content", "读取已获取的内容"],
+]);
+
+// MCP resources remain in MCP settings.
 // Older catalogs may omit source.
 const NON_PLATFORM_LEGACY_KEYS = new Set([
   "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource",
 ]);
 const isPlatformTool = (tool: Tool) =>
-  tool.system && (tool.source ? (tool.source === "platform" || tool.source === "pi") : !NON_PLATFORM_LEGACY_KEYS.has(tool.key));
+  tool.system && (tool.source ? ["platform", "pi", "pi-web-access"].includes(tool.source) : !NON_PLATFORM_LEGACY_KEYS.has(tool.key));
+const isActiveTool = (tool: Tool) => !tool.implementation_status || tool.implementation_status === "active";
 
 // ToolEditor is the full edit form for one tool, rendered inside the drawer.
 function ToolEditor({
   tool,
   roles,
+  companions,
   onSaved,
   onClose,
 }: {
   tool: Tool;
   roles: RoleToolPreview[];
+  companions: Tool[];
   onSaved: () => void;
   onClose: () => void;
 }) {
@@ -119,6 +128,26 @@ function ToolEditor({
             </Select>
             <FieldDescription>当前配置的新会话预览，已有会话可能不同。</FieldDescription>
           </Field>}
+          {tool.key === WEB_SEARCH_TOOL && (
+            <Field>
+              <FieldTitle>配套能力</FieldTitle>
+              <dl className="flex flex-col gap-2 text-sm">
+                {[...WEB_SEARCH_COMPANIONS].map(([key, title]) => {
+                  const companion = companions.find((item) => item.key === key);
+                  const state = preview ? companion?.effective?.[preview.role] : undefined;
+                  const status = !companion ? "未登记" : !companion.enabled ? "已停用"
+                    : state?.status === "unavailable" ? state.reason ?? "当前角色不可用"
+                    : state?.status === "resident" ? "当前角色可用" : "已启用";
+                  return (
+                    <div key={key} className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                      <dt>{title} <code className="text-xs text-muted-foreground">{key}</code></dt>
+                      <dd className="text-xs text-muted-foreground">{status}</dd>
+                    </div>
+                  );
+                })}
+              </dl>
+            </Field>
+          )}
           {preview?.descriptions?.[tool.key] && <Field>
             <FieldLabel>角色实际说明</FieldLabel>
             <p className="whitespace-pre-wrap text-sm">{preview.descriptions[tool.key]}</p>
@@ -219,24 +248,18 @@ export default function ToolsPage() {
 
   const [query, setQuery] = React.useState("");
 
-  const platformTools = tools.filter(isPlatformTool);
+  const builtinTools = tools.filter((tool) => isPlatformTool(tool) && isActiveTool(tool));
+  const companions = builtinTools.filter((tool) => WEB_SEARCH_COMPANIONS.has(tool.key));
+  const platformTools = builtinTools.filter((tool) => !WEB_SEARCH_COMPANIONS.has(tool.key));
   const selected = platformTools.find((t) => t.key === selectedKey) ?? null;
-  const matchTool = React.useCallback(
-    (t: Tool) => {
-      const q = query.trim().toLowerCase();
-      if (!q) return true;
-      return (
-        t.key.toLowerCase().includes(q) ||
-        t.description.toLowerCase().includes(q) ||
-        t.agents.some((a) => a.toLowerCase().includes(q))
-      );
-    },
-    [query],
-  );
-  const currentPlatformTools = platformTools.filter((t) => t.implementation_status === "active" || !t.implementation_status);
-  const systemTools = currentPlatformTools.filter(matchTool);
+  const search = query.trim().toLowerCase();
+  const matchTool = (tool: Tool) => [tool.key, tool.description, ...tool.agents]
+    .some((value) => value.toLowerCase().includes(search));
+  const matchesCompanion = companions.some(matchTool) || [...WEB_SEARCH_COMPANIONS]
+    .some(([key, title]) => key.includes(search) || title.includes(search));
+  const systemTools = platformTools.filter((tool) => matchTool(tool) || (tool.key === WEB_SEARCH_TOOL && matchesCompanion));
   const customTools = tools.filter((t) => !t.system && matchTool(t));
-  const allSystemCount = currentPlatformTools.length;
+  const allSystemCount = platformTools.length;
   const allCustomCount = tools.filter((t) => !t.system).length;
   // clicking a built-in tool opens its definition drawer; a custom tool opens its full editor.
   const openTool = (t: Tool) => (t.system ? setSelectedKey(t.key) : setCustomEdit(t));
@@ -340,6 +363,7 @@ export default function ToolsPage() {
                 key={selected.key}
                 tool={selected}
                 roles={roles}
+                companions={companions}
                 onSaved={reload}
                 onClose={() => setSelectedKey(null)}
               />
