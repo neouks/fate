@@ -16,6 +16,16 @@ AI 自主渗透测试系统 —— TypeScript / Node 22 + [pi SDK](https://githu
 
 ## 快速开始
 
+只需查看界面或在 Windows 上验证前端布局时，可在仓库根目录使用 npm Mock 预览（Node.js 22.19+，首次安装依赖需联网）：
+
+```sh
+npm run preview:mock                    # 自动安装依赖、编译并运行，启动时选择端口
+npm run build:mock                      # 仅编译
+npm run start:mock -- --port 8090       # 运行已有编译结果，指定端口
+```
+
+默认端口为 8789；交互时可输入其他端口。Mock 预览不连接数据库、模型或后端服务；完整平台仍使用下述部署方式。
+
 直接运行根目录脚本，无需命令行参数：
 
 ```sh

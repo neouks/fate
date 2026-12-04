@@ -10,6 +10,16 @@
 
 默认打开 <http://127.0.0.1:8789/dashboard/>。在终端按 Ctrl+C 停止预览。需要换端口或关闭自动打开浏览器时，将 `preview.config.example.json` 复制为 `preview.config.json` 后编辑。服务器固定监听本机回环地址。
 
+在 Fate 源码仓库中，也可直接用 npm 构建和运行预览，无需 Python：
+
+```sh
+npm run preview:mock                    # 自动安装依赖并编译，启动时输入端口
+npm run build:mock                      # 只编译，输出 artifacts/mock-preview/site
+npm run start:mock -- --port 8090       # 运行已有编译结果
+```
+
+需要 Node.js 22.19+ 和 npm；首次安装依赖需联网。非交互运行默认使用 8789 端口。
+
 ## 重新构建
 
 构建需要 Fate 源码、Node.js 22 或更新版本、npm 和 Python 3.10 或更新版本。构建脚本读取源码的 Web 目录，启用 Next.js Mock 模式，导出静态文件并写入 ZIP。首次构建需能下载前端依赖。
