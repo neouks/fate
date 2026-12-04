@@ -3348,7 +3348,6 @@ export const skills: SkillItem[] = [
     name: "api-recon",
     description: "对 REST/GraphQL API 做侦察与越权面枚举；发现新 API 端点时使用。",
     license: "MIT",
-    mcps: [],
     files: ["SKILL.md", "scripts/enum.py"],
     calls: 24,
     tasks: 6,
@@ -3358,7 +3357,6 @@ export const skills: SkillItem[] = [
   {
     name: "playwright-cli",
     description: "用 Playwright 驱动浏览器做动态爬取与截图；需要渲染 JS 站点时使用。",
-    mcps: ["playwright"],
     files: ["SKILL.md"],
     calls: 7,
     tasks: 3,

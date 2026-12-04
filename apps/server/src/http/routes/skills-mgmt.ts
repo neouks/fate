@@ -151,8 +151,6 @@ export function registerSkillMgmtRoutes(app: FastifyInstance): void {
     const fm: Record<string, unknown> = { name, description };
     if (typeof b["license"] === "string" && b["license"] !== "") fm["license"] = b["license"];
     if (typeof b["compatibility"] === "string" && b["compatibility"] !== "") fm["compatibility"] = b["compatibility"];
-    const mcps = Array.isArray(b["mcps"]) ? b["mcps"].map(String).filter((s) => s !== "") : [];
-    if (mcps.length > 0) fm["mcps"] = mcps;
     const dir = path.join(root(), name);
     mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(dir, "SKILL.md"), buildSkillMd(fm, typeof b["instructions"] === "string" ? b["instructions"] : ""));
@@ -189,7 +187,6 @@ export function registerSkillMgmtRoutes(app: FastifyInstance): void {
     if (typeof b["description"] === "string" && b["description"].trim() !== "") fm["description"] = b["description"].trim();
     if (typeof b["license"] === "string") fm["license"] = b["license"].trim();
     if (typeof b["compatibility"] === "string") fm["compatibility"] = b["compatibility"].trim();
-    if (Array.isArray(b["mcps"])) fm["mcps"] = b["mcps"].map(String).filter((s) => s !== "");
     writeFileSync(skillMd, buildSkillMd(fm, body));
     return { ok: true };
   });

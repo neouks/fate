@@ -1355,7 +1355,6 @@ export interface SkillItem extends ResourceUsageCounts {
   description?: string; // required per spec; covers what + when to use
   license?: string; // optional: SPDX identifier or free text
   compatibility?: string; // optional: environment requirements
-  mcps?: string[]; // MCP dependencies; role bindings remain authoritative
   loadable?: boolean;
   model_visible?: boolean;
   diagnostics?: string[];

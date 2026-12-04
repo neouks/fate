@@ -43,7 +43,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 import { api } from "@/lib/api";
-import type { Agent, SkillItem, MCPServer, SkillCall, MissingSkill } from "@/lib/types";
+import type { Agent, SkillItem, SkillCall, MissingSkill } from "@/lib/types";
 
 function fmtTime(ts?: string) {
   if (!ts) return "未记录";
@@ -321,15 +321,10 @@ export default function SkillsPage() {
   const [newLicense, setNewLicense] = React.useState("");
   const [newCompat, setNewCompat] = React.useState("");
   const [newInst, setNewInst] = React.useState("");
-  const [newMcps, setNewMcps] = React.useState<string[]>([]);
   const [newVisibility, setNewVisibility] = React.useState<string[]>([]);
-  const [mcpOptions, setMcpOptions] = React.useState<MCPServer[]>([]);
   const [creatingSkill, setCreatingSkill] = React.useState(false);
   const [uploading, setUploading] = React.useState(false);
   const uploadRef = React.useRef<HTMLInputElement>(null);
-
-  // skill detail — MCP edit state (optimistic, rolls back on error)
-  const [detailMcps, setDetailMcps] = React.useState<string[]>([]);
 
   // delete confirmation
   const [pendingDelete, setPendingDelete] = React.useState<PendingDelete>(null);
@@ -345,7 +340,6 @@ export default function SkillsPage() {
   // ── Data ──────────────────────────────────────────────────────────────────
   const load = React.useCallback(() => {
     api.agents().then(setAgents).catch(() => {});
-    api.mcpServers().then(setMcpOptions).catch(() => {});
     api.missingSkills().then(setMissing).catch(() => {});
     api.skills().then((ss) => {
       setSkills(ss);
@@ -393,13 +387,6 @@ export default function SkillsPage() {
       setTimeout(() => inlineRef.current?.focus(), 20);
     }
   }, [creating]);
-
-  // Sync detail-panel MCP state when the selected skill changes.
-  React.useEffect(() => {
-    if (!selected || selected.path !== null) return;
-    const sk = skills.find((s) => s.name === selected.skill);
-    setDetailMcps(sk?.mcps ?? []);
-  }, [selected, skills]);
 
   // Ignore late responses after selecting a different Skill.
   React.useEffect(() => {
@@ -539,22 +526,6 @@ export default function SkillsPage() {
     } finally { setSaving(false); }
   }
 
-  async function toggleSkillMcp(skillName: string, mcpName: string, mcpOn: boolean) {
-    const next = mcpOn
-      ? [...detailMcps, mcpName]
-      : detailMcps.filter((n) => n !== mcpName);
-    setDetailMcps(next);
-    try {
-      await api.updateSkillMeta(skillName, { mcps: next });
-      toast.success(`${mcpOn ? "关联" : "取消关联"}「${mcpName}」`);
-      load();
-    } catch (e) {
-      // roll back on error
-      setDetailMcps(detailMcps);
-      toast.error("操作失败：" + (e as Error).message);
-    }
-  }
-
   async function toggleVisibility(skillName: string, agentId: string, agentName: string) {
     const on = (visibility[skillName] ?? []).includes(agentId);
     try {
@@ -577,7 +548,6 @@ export default function SkillsPage() {
         name, description: newDesc.trim(),
         license: newLicense.trim() || undefined,
         compatibility: newCompat.trim() || undefined,
-        mcps: newMcps.length ? newMcps : undefined,
         instructions: newInst.trim() || undefined,
       });
       // The file is already saved; binding failures must not invite a duplicate create.
@@ -587,7 +557,7 @@ export default function SkillsPage() {
       else toast.success("已创建 Skill");
       setNewOpen(false);
       setNewName(""); setNewDesc(""); setNewLicense(""); setNewCompat(""); setNewInst("");
-      setNewMcps([]); setNewVisibility([]);
+      setNewVisibility([]);
       load();
     } catch (e) {
       toast.error("创建失败：" + (e as Error).message);
@@ -868,9 +838,7 @@ export default function SkillsPage() {
                 </div>
               </div>
 
-              {/* 左右分栏：配置（MCP/可见性）在左为主，调用统计在右为辅。
-                  lg 以下放不下时用 flex-row-reverse 回落到单列——统计因 DOM 顺序在前，
-                  窄屏时自然落到配置上方（与改版前的上下顺序一致）。 */}
+              {/* 左右分栏：可见性在左，调用统计在右。窄屏时调用统计显示在上方。 */}
               <div className="flex flex-col gap-6 lg:flex-row-reverse lg:items-start">
                 {/* ── 右侧：调用统计 ── */}
                 <div className="space-y-2 lg:w-80 lg:shrink-0">
@@ -924,47 +892,23 @@ export default function SkillsPage() {
                   )}
                 </div>
 
-                {/* ── 左侧：关联 MCP + 可见性 ── */}
-                <div className="space-y-5 lg:min-w-0 lg:flex-1">
+                {/* ── 左侧：可见性 ── */}
+                <div className="space-y-2 lg:min-w-0 lg:flex-1">
+                  <Label className="text-xs text-muted-foreground">可见性（按 Agent 授权）</Label>
+                  <p className="text-xs text-muted-foreground">新增授权在新会话生效；撤销会阻止后续读取。</p>
                   <div className="space-y-2">
-                    <Label className="text-xs text-muted-foreground">
-                      关联 MCP
-                      <span className="ml-1 font-normal">（依赖说明，需在「工具授权」中授权对应 MCP）</span>
-                    </Label>
-                    {mcpOptions.length === 0 ? (
-                      <p className="text-xs text-muted-foreground">暂无 MCP，可在「MCP」页添加。</p>
-                    ) : (
-                      <div className="flex flex-wrap gap-x-4 gap-y-2">
-                        {mcpOptions.map((m) => (
-                          <label key={m.id} className="flex cursor-pointer items-center gap-2 text-sm">
-                            <Checkbox
-                              checked={detailMcps.includes(m.name)}
-                              onCheckedChange={(on) => toggleSkillMcp(selectedSkill.name, m.name, !!on)}
-                            />
-                            {m.name}
-                          </label>
-                        ))}
-                      </div>
+                    {agents.map((a) => (
+                      <label key={a.key} className="flex cursor-pointer items-center gap-2 text-sm">
+                        <Checkbox
+                          checked={(visibility[selectedSkill.name] ?? []).includes(a.key)}
+                          onCheckedChange={() => toggleVisibility(selectedSkill.name, a.key, a.name)}
+                        />
+                        {a.name}
+                      </label>
+                    ))}
+                    {agents.length === 0 && (
+                      <span className="text-xs text-muted-foreground">（暂无 Agent）</span>
                     )}
-                  </div>
-
-                  <div className="space-y-2">
-                    <Label className="text-xs text-muted-foreground">可见性（按 Agent 授权）</Label>
-                    <p className="text-xs text-muted-foreground">新增授权在新会话生效；撤销会阻止后续读取。</p>
-                    <div className="space-y-2">
-                      {agents.map((a) => (
-                        <label key={a.key} className="flex cursor-pointer items-center gap-2 text-sm">
-                          <Checkbox
-                            checked={(visibility[selectedSkill.name] ?? []).includes(a.key)}
-                            onCheckedChange={() => toggleVisibility(selectedSkill.name, a.key, a.name)}
-                          />
-                          {a.name}
-                        </label>
-                      ))}
-                      {agents.length === 0 && (
-                        <span className="text-xs text-muted-foreground">（暂无 Agent）</span>
-                      )}
-                    </div>
                   </div>
                 </div>
               </div>
@@ -1006,7 +950,7 @@ export default function SkillsPage() {
             </AlertDialogTitle>
             <AlertDialogDescription>
               {pendingDelete?.kind === "skill"
-                ? "将删除该 Skill 的全部文件、MCP 关联与可见性配置。此操作不可撤销。"
+                ? "将删除该 Skill 的全部文件。此操作不可撤销。"
                 : pendingDelete?.kind === "dir"
                   ? "将一并删除该文件夹下的所有文件。此操作不可撤销。"
                   : "此操作不可撤销。"}
@@ -1033,14 +977,6 @@ export default function SkillsPage() {
           <Tabs defaultValue="basic" className="flex min-h-0 flex-1 flex-col">
             <TabsList className="mx-4 mt-3 shrink-0 justify-start">
               <TabsTrigger value="basic">基本信息</TabsTrigger>
-              <TabsTrigger value="mcp">
-                关联 MCP
-                {newMcps.length > 0 && (
-                  <span className="ml-1.5 rounded-md bg-primary px-1.5 py-0.5 text-[10px] leading-none text-primary-foreground">
-                    {newMcps.length}
-                  </span>
-                )}
-              </TabsTrigger>
               <TabsTrigger value="visibility">
                 可见性
                 {newVisibility.length > 0 && (
@@ -1081,28 +1017,6 @@ export default function SkillsPage() {
                   placeholder={"## 执行方法\n\n1. 先探测错误\n2. 区分盲注类型\n\n脚本放 scripts/ 目录。"}
                   value={newInst} onChange={(e) => setNewInst(e.target.value)} />
               </div>
-            </TabsContent>
-
-            {/* 关联 MCP */}
-            <TabsContent value="mcp" className="overflow-y-auto px-4 pb-4 pt-4 data-[state=inactive]:hidden">
-              <p className="mb-3 text-xs text-muted-foreground">这里记录 MCP 依赖；使用权限请在「工具授权」中统一设置。</p>
-              {mcpOptions.length === 0 ? (
-                <p className="text-xs text-muted-foreground">暂无 MCP，可在「MCP」页添加。</p>
-              ) : (
-                <div className="flex flex-col gap-2">
-                  {mcpOptions.map((m) => (
-                    <label key={m.id} className="flex cursor-pointer items-center gap-2 text-sm">
-                      <Checkbox
-                        checked={newMcps.includes(m.name)}
-                        onCheckedChange={(on) =>
-                          setNewMcps((cur) => on ? [...cur, m.name] : cur.filter((n) => n !== m.name))
-                        }
-                      />
-                      {m.name}
-                    </label>
-                  ))}
-                </div>
-              )}
             </TabsContent>
 
             {/* 可见性 */}

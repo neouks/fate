@@ -1144,7 +1144,6 @@ export const api = {
     description: string;
     license?: string;
     compatibility?: string;
-    mcps?: string[];
     instructions?: string;
   }) => post<{ name: string }>("/skills", s),
   // uploadSkill installs a skill from a .zip (multipart). Surfaces the backend
@@ -1166,7 +1165,7 @@ export const api = {
   deleteSkill: (name: string) => del<{ deleted: string }>(`/skills/${name}`),
   updateSkillMeta: (
     name: string,
-    meta: { mcps?: string[]; description?: string; license?: string; compatibility?: string },
+    meta: { description?: string; license?: string; compatibility?: string },
   ) => put<{ ok: boolean }>(`/skills/${name}/meta`, meta),
   createSkillDir: (skill: string, path: string) => post<{ dir: string }>(`/skills/${skill}/dirs`, { path }),
   skillFiles: (name: string) => get<{ files: string[] }>(`/skills/${name}/files`).then((r) => r.files),

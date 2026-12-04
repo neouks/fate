@@ -485,11 +485,9 @@ export function registerConfigRoutes(app: FastifyInstance): void {
       try {metadata=parseSkillDocument(readFileSync(skillFilePath(root,name,'SKILL.md'),'utf8')).fm;}
       catch(error) {parseError=error instanceof Error?error.message:String(error);}
       const loaded=loadBoundSkills(root,[name]);
-      let mcps=metadata.mcps;
-      if(typeof mcps==='string')try{mcps=JSON.parse(mcps);}catch{mcps=[];}
       const files = listFiles(dir, dir).map((f) => f.split(path.sep).join("/"));
       skills.push({...emptyResourceUsage,...usage.get(name),name,description:typeof metadata.description==='string'?metadata.description:'',
-        license:typeof metadata.license==='string'?metadata.license:undefined,compatibility:typeof metadata.compatibility==='string'?metadata.compatibility:undefined,mcps:Array.isArray(mcps)?mcps.filter(m=>typeof m==='string'):[],files,
+        license:typeof metadata.license==='string'?metadata.license:undefined,compatibility:typeof metadata.compatibility==='string'?metadata.compatibility:undefined,files,
         loadable:loaded.skills.length>0,model_visible:loaded.skills.some(s=>!s.disableModelInvocation),
         diagnostics:[...(parseError?[parseError]:[]),...loaded.diagnostics.map(d=>d.message)]});
     }
