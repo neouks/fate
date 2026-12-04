@@ -1,6 +1,7 @@
 name: Windows compatibility
 
 on:
+  workflow_dispatch:
   push:
     paths:
       - .github/workflows/windows-compat.yml
@@ -8,7 +9,8 @@ on:
       - web/**
       - fate.py
       - fate.bat
-      - packaging/local/**
+      - packaging/**
+      - patches/**
       - package.json
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
@@ -19,7 +21,8 @@ on:
       - web/**
       - fate.py
       - fate.bat
-      - packaging/local/**
+      - packaging/**
+      - patches/**
       - package.json
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
@@ -40,17 +43,19 @@ jobs:
           npm run build --prefix apps/server
       - name: Windows compatibility regressions
         working-directory: apps/server
-        run: npx tsx --test src/agent/resources.test.ts src/config/execution.test.ts src/db/workspace-archive.test.ts src/durable-fs.test.ts src/evidence/blobs.test.ts src/http/static-pages.test.ts src/path-identity.test.ts src/tools/custom.test.ts
+        run: node --import tsx --test 'src/**/*.test.ts'
       - name: Install web dependencies
         run: npm ci --prefix web --no-audit --no-fund
         env:
           HUSKY: '0'
       - name: Build Windows web export
-        run: npm run build --prefix web
+        run: npm run build:static --prefix web
         env:
-          NEXT_EXPORT: '1'
           NEXT_TELEMETRY_DISABLED: '1'
       - name: Check launchers
         run: |
-          node --check packaging/local/launcher.mjs
+          node packaging/local/launcher.mjs check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m py_compile fate.py packaging/local/database.py packaging/local/node_runtime.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c "import subprocess; subprocess.run(['cmd', '/d', '/c', 'fate.bat'], input=b'0\r\n\r\n', check=True, timeout=20)"
