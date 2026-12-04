@@ -87,7 +87,8 @@ export function SshTerminal({ id, visible, onState }: {
     void (async () => {
       const [{ Terminal }, { FitAddon }] = await Promise.all([import('@xterm/xterm'), import('@xterm/addon-fit')]);
       if (disposed) return;
-      terminal = new Terminal({ fontSize: 13, scrollback: 3000, cursorBlink: true, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+      const fontFamily = getComputedStyle(document.body).getPropertyValue('--font-jetbrains-mono').trim();
+      terminal = new Terminal({ fontSize: 13, scrollback: 3000, cursorBlink: true, fontFamily: `${fontFamily || 'ui-monospace'}, SFMono-Regular, Menlo, monospace`,
         theme: { background: '#0e141c', foreground: '#e0e7ef', cursor: '#d6e7ff' } });
       const fit = new FitAddon();
       fitRef.current = fit;
