@@ -22,7 +22,7 @@ import {registerEvidenceRoutes} from "./routes/evidence.js";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
-import fastifyStatic from "@fastify/static";
+import { registerStaticPages } from "./static-pages.js";
 import type { Database } from "../db/index.js";
 import type { Engine } from "../engine/engine.js";
 import { requireJWT } from "./auth.js";
@@ -126,19 +126,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       path.join(process.cwd(), "web", "out"),
       path.join(process.cwd(), "..", "..", "web", "out"),
     ].find((p) => existsSync(path.join(p, "index.html"))));
-  if (staticDir) {
-    void app.register(fastifyStatic, { root: staticDir, prefix: "/" });
-    // Next 静态导出为目录形式（<route>/index.html）：无扩展名的页面路径解析到目录索引。
-    app.addHook("onRequest", async (req, reply) => {
-      if (req.method !== "GET" || req.url.startsWith("/api")) return;
-      const p = (req.url.split("?")[0] ?? "/").split("#")[0]!;
-      if (p === "/" || p.includes(".")) return;
-      const rel = p.replace(/^\/+/, "");
-      if (existsSync(path.join(staticDir, rel, "index.html"))) {
-        return reply.sendFile(path.join(rel, "index.html"));
-      }
-    });
-  }
+  if (staticDir) registerStaticPages(app, staticDir);
 
   // 统一 404：API 走 JSON；页面路径回退到前端 404.html（Next 静态导出）。
   app.setNotFoundHandler((req, reply) => {
