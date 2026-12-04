@@ -18,7 +18,8 @@ function clean(headers:IncomingHttpHeaders){
 }
 export async function startRecordingGateway(db:Database,host:string,port:number,dataDir:string):Promise<EgressGateway>{
  const proxy=new Proxy(),caDir=path.join(dataDir,'proxy-ca');
- await mkdir(caDir,{recursive:true,mode:0o700});await chmod(caDir,0o700);
+ await mkdir(caDir,{recursive:true,mode:0o700});
+ if(process.platform!=='win32')await chmod(caDir,0o700);
  const pending=new Set<Promise<unknown>>();
  const captures=new WeakMap<IContext,()=>Promise<unknown>>();
  proxy.onError(ctx=>{if(ctx)void captures.get(ctx)?.().catch(()=>{});});
@@ -74,7 +75,7 @@ export async function startRecordingGateway(db:Database,host:string,port:number,
   })().catch(()=>{ctx.proxyToClientResponse.writeHead(403,{'content-type':'text/plain; charset=utf-8'});ctx.proxyToClientResponse.end('请求未获授权或无法记录');});
  });
  await new Promise<void>((resolve,reject)=>proxy.listen({host,port,sslCaDir:caDir,keepAlive:false,timeout:60000},e=>e?reject(e):resolve()));
- await chmod(path.join(caDir,'keys','ca.private.key'),0o600);
+ if(process.platform!=='win32')await chmod(path.join(caDir,'keys','ca.private.key'),0o600);
  const server=proxy.httpServer!;const address=server.address();
  const actualPort=typeof address==='object'&&address?address.port:port;
  const clientHost=host==='0.0.0.0'||host==='::'?'127.0.0.1':host;
