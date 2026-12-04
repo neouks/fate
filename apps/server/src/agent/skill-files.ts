@@ -1,5 +1,6 @@
 import {lstatSync, realpathSync, existsSync} from 'node:fs';
 import path from 'node:path';
+import {sameNativePath} from '../path-identity.js';
 import {loadSkillsFromDir, parseFrontmatter} from '@earendil-works/pi-coding-agent';
 
 export function skillNameOK(name:string){return /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name)&&name!=='.'&&name!=='..';}
@@ -37,7 +38,7 @@ export function loadBoundSkills(root:string,allowed:string[]=[]){
       if(!existsSync(file))throw new Error('缺少 SKILL.md');
       const loaded=loadSkillsFromDir({dir:path.dirname(file),source:'fate'});
       result.diagnostics.push(...loaded.diagnostics);
-      const skill=loaded.skills.find(s=>realpathSync(s.filePath)===realpathSync(file));
+      const skill=loaded.skills.find(s=>sameNativePath(realpathSync(s.filePath),realpathSync(file)));
       if(!skill)continue;
       if(skill.name!==name)result.diagnostics.push({type:'warning',path:file,message:`Skill name 与目录不一致；按绑定目录 ${name} 加载`});
       result.skills.push({...skill,name});

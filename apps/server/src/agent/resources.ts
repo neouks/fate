@@ -3,6 +3,7 @@ import type { Database } from "../db/index.js";
 import type { AgentRunnerOptions } from "../pi/runner.js";
 import {realpath, stat} from 'node:fs/promises';
 import path from 'node:path';
+import {sameNativePath} from '../path-identity.js';
 import {skillFilePath} from './skill-files.js';
 import {roleSupportsMcp} from './resource-policy.js';
 
@@ -20,7 +21,7 @@ export async function skillReadAccess(db: Database, agentID: string | undefined,
   if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return;
 
   const [skill, ...parts] = relative.split(path.sep);
-  try{skillFilePath(root,skill!,parts.join(path.sep));}catch{return 'disabled';}
+  try{skillFilePath(root,skill!,parts.join('/'));}catch{return 'disabled';}
   if (!agentID) return 'disabled';
   const binding = await db.query('SELECT 1 FROM agent_skill_visibility WHERE agent_id=$1 AND skill_name=$2 AND enabled', [agentID, skill]);
   if (!binding.rowCount) return 'disabled';
@@ -28,10 +29,10 @@ export async function skillReadAccess(db: Database, agentID: string | undefined,
   // gives the model absolute paths, so keep its shorthand path syntax outside
   // this exception and verify the normal path resolves to a regular file here.
   if (!skill || !options.allowedSkills?.includes(skill) || !parts.length || path.extname(file) !== '.md' ||
-      requested !== file || /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/u.test(requested)) return;
+      !path.isAbsolute(requested) || !sameNativePath(requested,file) || /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/u.test(requested)) return;
   try {
     const [rootPath, filePath] = await Promise.all([realpath(root), realpath(file)]);
-    if (filePath === path.join(rootPath, relative) && (await stat(filePath)).isFile()) return 'document';
+    if (sameNativePath(filePath,path.join(rootPath, relative)) && (await stat(filePath)).isFile()) return 'document';
   } catch {
     // Missing and unreadable files cannot receive the document exception.
   }

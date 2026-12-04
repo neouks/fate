@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, lstat, mkdir, open, readFile, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import {sameNativePath} from '../path-identity.js';
 import { createEditToolDefinition, createWriteToolDefinition } from '@earendil-works/pi-coding-agent';
 import type { Database } from '../db/index.js';
 import { FILE_CHANGE_BYTES, recordTurnFileChange, type FileChangeScope, type FileVersion } from '../db/turn-file-changes.js';
@@ -35,7 +36,7 @@ async function snapshot(dataRoot: string, relative: string): Promise<FileVersion
       const stat = await handle.stat();
       const linked = await lstat(file);
       if (!stat.isFile() || stat.nlink !== 1 || linked.dev !== stat.dev || linked.ino !== stat.ino ||
-          linked.isSymbolicLink() || await realpath(file) !== file) return undefined;
+          linked.isSymbolicLink() || !sameNativePath(await realpath(file),file)) return undefined;
       const hash = createHash('sha256');
       const chunks: Buffer[] = [];
       let size = 0;
@@ -49,7 +50,7 @@ async function snapshot(dataRoot: string, relative: string): Promise<FileVersion
       const current = await handle.stat();
       const currentLink = await lstat(file);
       if (currentLink.isSymbolicLink() || currentLink.dev !== stat.dev || currentLink.ino !== stat.ino ||
-          await realpath(file) !== file) return undefined;
+          !sameNativePath(await realpath(file),file)) return undefined;
       if (current.size !== stat.size || size !== stat.size || current.mtimeMs !== stat.mtimeMs ||
           current.ctimeMs !== stat.ctimeMs || current.nlink !== 1) return uncertain;
       const digest = hash.digest('hex');
@@ -81,7 +82,7 @@ export function trackWorkspaceFileWrites(db: Database, options: {
   const workspace = scope.kind === 'conversation'
     ? path.resolve(dataDir, 'conversations', String(scope.id))
     : path.resolve(dataDir, 'tasks', String(taskID), ...(intentID ? [`i${intentID}`] : []));
-  if (path.resolve(options.cwd) !== workspace) return undefined;
+  if (!sameNativePath(path.resolve(options.cwd),workspace)) return undefined;
 
   return async (file: string, content: string) => {
     const relative = path.relative(workspace, file);
