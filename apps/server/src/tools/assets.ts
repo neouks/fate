@@ -401,19 +401,26 @@ export function listAssetsTool(ctx: ToolRunContext) {
 				type: "object",
 				properties: {
 					...searchProperties,
-					id: { type: "integer" },
-					ids: { type: "array", items: { type: "integer" } },
+					id: { type: "integer", minimum: 1, description: "单个资产 ID，与 ids 互斥" },
+					ids: { type: "array", items: { type: "integer", minimum: 1 }, description: "多个资产 ID，与 id 互斥" },
 				},
 			},
 			readOnly: true,
 			async run(a, c) {
+				if (a.id !== undefined && a.ids !== undefined) {
+					throw new ToolResultError('id 与 ids 只能提供一个', { error_code: 'ASSET_SELECTORS_CONFLICT' });
+				}
+				if ((a.id !== undefined && (!Number.isSafeInteger(a.id) || a.id <= 0)) ||
+					a.ids?.some(id => !Number.isSafeInteger(id) || id <= 0)) {
+					throw new ToolResultError('资产 ID 必须是正整数', { error_code: 'ASSET_ID_INVALID' });
+				}
 				if (c.taskID <= 0) return { assets: [], total: 0, count: 0 };
 				const r = await queryAssets(c.db, {
 					taskID: c.taskID,
 					type: a.type,
 					dsl: a.dsl,
 					untested: a.untested,
-					ids: a.ids ?? (a.id ? [a.id] : undefined),
+					ids: a.ids ?? (a.id !== undefined ? [a.id] : undefined),
 					limit: Math.min(50, a.limit ?? 20),
 					offset: a.offset,
 					summary: true,
