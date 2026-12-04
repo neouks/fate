@@ -160,7 +160,7 @@ export function assetSearchTool(ctx: ToolRunContext) {
 					if (a.untested) throw new Error("覆盖状态筛选需要指定任务");
 					return { assets: [], total: 0, count: 0, has_more: false };
 				}
-				return queryAssets(c.db, {
+				const result = await queryAssets(c.db, {
 					taskID: c.taskID,
 					type: a.type,
 					dsl: a.dsl,
@@ -169,12 +169,21 @@ export function assetSearchTool(ctx: ToolRunContext) {
 					offset: a.offset ?? 0,
 					summary: true,
 				}, () => assertToolBinding(c.db,c.role,'list_untested_assets'));
+				return {
+					...result,
+					...(result.next_offset !== undefined ? {
+						next: { dsl: a.dsl, type: a.type, untested: a.untested, limit: a.limit ?? 10, offset: result.next_offset },
+					} : {}),
+				};
 			},
 		},
 		ctx,
 	);
 }
-function groups(a: AssetRow, fields: string[]) {
+const assetDetailFields = ['identity', 'fingerprint', 'dns', 'params', 'auth', 'extra'] as const;
+type AssetDetailField = typeof assetDetailFields[number];
+
+function groups(a: AssetRow, fields: readonly AssetDetailField[]) {
 	const pick = (keys: string[]) =>
 		Object.fromEntries(keys.map((k) => [k, a[k] ?? null]));
 	const all: AssetRow = {
