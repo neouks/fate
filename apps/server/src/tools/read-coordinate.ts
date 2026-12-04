@@ -11,6 +11,17 @@ export class ReadVersionChanged extends ReadSelectionRequired {
   super(`请求版本 ${requested} 与当前版本 ${current_version} 不一致；请从 offset=0 重新读取，不能沿用旧版本偏移。`,[retry]);
  }
 }
+
+export class ReadViewUnavailable extends ReadSelectionRequired {
+ override readonly code='READ_VIEW_UNAVAILABLE';
+ constructor(
+   readonly view: string,
+   readonly supported_views: readonly string[],
+   retry: Record<string, unknown>,
+ ) {
+   super(`当前引用不支持 ${view} 视图，可用视图：${supported_views.join('、')}`, [retry]);
+ }
+}
 const escape=(key:string)=>key.replace(/~/g,'~0').replace(/\//g,'~1');
 export function fieldReadOptions(data:unknown,base:{ref:string;view:string;version?:number}){
  const fields:string[]=[];let inspected=0;

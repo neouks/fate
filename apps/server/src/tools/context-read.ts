@@ -1,7 +1,7 @@
 import {contextItemLimitError} from './input-contracts.js';
 import {contextEvidence} from './context-evidence.js';
 import {unicodeLength,unicodeSlice} from '../unicode.js';
-import {ReadSelectionRequired,ReadVersionChanged,fieldReadOptions,type ReadCoordinate} from './read-coordinate.js';
+import {ReadSelectionRequired,ReadVersionChanged,ReadViewUnavailable,fieldReadOptions,type ReadCoordinate} from './read-coordinate.js';
 import {contextNeeds} from '../agent/context-needs.js';
 import {readOperations} from '../db/operation-journal.js';
 import {boundedContextPage,contextNode,contextNodeString,contextRelations} from './context-pages.js';
@@ -177,8 +177,32 @@ async function searchActivitiesAndNodes(c:ToolRunContext,args:Search){
     has_more:rows.length>page.length,order:cursor.order==='desc'?'newest_first':'oldest_first',
     next_cursor:rows.length>page.length&&last?Buffer.from(JSON.stringify({...cursor,after:Number(last.id),kind:last.category,...(cursor.order==='desc'?{time:String(last.created_at)}:{})})).toString('base64url'):null};
 }
-interface RecallItem {ref:string;view?:'summary'|'detail'|'output'|'parents'|'members';field?:string;offset?:number;version?:number;cursor?:string;max_chars?:number;}
+const CONTEXT_VIEWS = ['summary', 'detail', 'output', 'parents', 'members'] as const;
+type ContextView = typeof CONTEXT_VIEWS[number];
+const REFERENCE_VIEWS = {
+  activity: ['detail', 'output'],
+  operation: ['summary', 'detail', 'output'],
+  session: ['summary', 'detail', 'output'],
+  output: ['detail'],
+  attachment: ['detail'],
+  traffic: ['detail'],
+} as const satisfies Record<string, readonly ContextView[]>;
+const nodeViews = (kind: string): readonly ContextView[] => CONTEXT_VIEWS.filter(view =>
+  (view !== 'output' || kind === 'intent') && (view !== 'members' || kind === 'digest'));
+const contextViewDescription = [
+  '默认 detail。node: 的通用视图为 summary、detail、parents；intent 节点另外支持 output，digest 节点另外支持 members。',
+  ...Object.entries(REFERENCE_VIEWS).map(([ref, views]) => `${ref}: 支持 ${views.join('、')}`),
+].join('；');
+
+interface RecallItem {ref:string;view?:ContextView;field?:string;offset?:number;version?:number;cursor?:string;max_chars?:number;}
 interface RecallArgs {items?:RecallItem[];max_chars?:number;ref?:string;version?:number;offset?:number;after_edge?:number;anchor_offset?:number;}
+
+function checkReadView(item: RecallItem, view: ContextView, supported: readonly ContextView[], version?: number) {
+  if (supported.includes(view)) return;
+  throw new ReadViewUnavailable(view, supported, {
+    ref: item.ref, view: 'detail', offset: 0, ...(version !== undefined ? { version } : {}),
+  });
+}
 function pointer(value:unknown,field?:string):unknown{
   if(!field)return value;
   if(!field.startsWith('/'))throw new Error('field 必须是 JSON Pointer');
@@ -198,7 +222,7 @@ function checkReadVersion(item:RecallItem,version:number|undefined,view:string){
 }
 export function contextGetTool(c:ToolRunContext){return domainTool<RecallArgs>({name:'context_get',readOnly:true,
   description:'按引用分页读取。detail=详情，output=输出，parents=上游，members=冷图成员。原样传 next_item 续读；仅在确需更长时指定 max_chars。field 选 JSON Pointer，省略或空串读整个视图，切换字段从 offset=0 开始。证据字段见 read_options。offset 按 Unicode 字符计数；来源任务只读。',
-  parameters:{type:'object',properties:{items:{type:'array',minItems:1,maxItems:5,items:{type:'object',properties:{ref:{type:'string',pattern:'^((node|activity|operation):[1-9][0-9]*|session:[a-zA-Z0-9_-]+|(output|attachment|traffic):.+)$',description:'只使用已返回的非零引用。用流量工具返回的 request_ref / response_ref 读取报文，按字节偏移续页。'},view:{type:'string',enum:['summary','detail','output','parents','members']},field:{type:'string',default:'',description:'JSON Pointer。node detail 中使用 /payload/contract、/payload/contract/work 或 /payload/evidence；不是 /contract。省略或空串读取整个视图，字段以 read_options 为准；原样使用 next_item。'},offset:{type:'integer',minimum:0},max_chars:{type:'integer',minimum:1,maximum:24000,description:'本条 Unicode 字符上限，限图谱引用。'},version:{type:'integer',minimum:0,description:'可选，锁定图节点版本。首次或重新读取最新版本时省略；按 next_item 续页时原样保留。版本冲突使用 read_options 从 offset=0 重读，不猜版本；session: 不传。'},cursor:{type:'string',description:'关系页游标，沿用 next_item。'}},required:['ref'],allOf:[{not:{required:['ref','max_chars'],properties:{ref:{pattern:'^(output|attachment|traffic):'}}}}]}},max_chars:{type:'integer',minimum:256,maximum:24000,description:'批量总字符上限。'}},required:['items']},
+  parameters:{type:'object',properties:{items:{type:'array',minItems:1,maxItems:5,items:{type:'object',properties:{ref:{type:'string',pattern:'^((node|activity|operation):[1-9][0-9]*|session:[a-zA-Z0-9_-]+|(output|attachment|traffic):.+)$',description:'只使用已返回的非零引用。用流量工具返回的 request_ref / response_ref 读取报文，按字节偏移续页。'},view:{type:'string',enum:CONTEXT_VIEWS,description:contextViewDescription},field:{type:'string',default:'',description:'JSON Pointer。node detail 中使用 /payload/contract、/payload/contract/work 或 /payload/evidence；不是 /contract。省略或空串读取整个视图，字段以 read_options 为准；原样使用 next_item。'},offset:{type:'integer',minimum:0},max_chars:{type:'integer',minimum:1,maximum:24000,description:'本条 Unicode 字符上限，限图谱引用。'},version:{type:'integer',minimum:0,description:'可选，锁定图节点版本。首次或重新读取最新版本时省略；按 next_item 续页时原样保留。版本冲突使用 read_options 从 offset=0 重读，不猜版本；session: 不传。'},cursor:{type:'string',description:'关系页游标，沿用 next_item。'}},required:['ref'],allOf:[{not:{required:['ref','max_chars'],properties:{ref:{pattern:'^(output|attachment|traffic):'}}}}]}},max_chars:{type:'integer',minimum:256,maximum:24000,description:'批量总字符上限。'}},required:['items']},
   prepareArguments(input) {
     const args=input as RecallArgs;
     if(Array.isArray(args?.items))for(const [index,item] of args.items.entries()){
@@ -222,6 +246,8 @@ export function contextGetTool(c:ToolRunContext){return domainTool<RecallArgs>({
           if(!Number.isSafeInteger(item.max_chars)||item.max_chars<1||item.max_chars>24000)throw new Error('items.max_chars 必须是 1–24000 的整数');
           const error=contextItemLimitError(item,i);if(error)throw new Error(error);
         }
+        const nativeReference = /^(output|attachment|traffic):/.exec(item.ref);
+        if (nativeReference) checkReadView(item,view,REFERENCE_VIEWS[nativeReference[1] as 'output'|'attachment'|'traffic']);
         const evidence=await contextEvidence(ctx,item);
         if(evidence){items.push(evidence);bytes-=Buffer.byteLength(JSON.stringify(evidence));budget-=400;continue;}
         if((view==='parents'||view==='members')&&(item.offset??0)>0&&!item.cursor)
@@ -233,7 +259,7 @@ export function contextGetTool(c:ToolRunContext){return domainTool<RecallArgs>({
         let sliced:{content:string;total:number;source_hash:string}|undefined;
         if(match[1]==='session'){
           if(item.version!==undefined){const {version:ignored,...retry}=item;throw new ReadSelectionRequired('session: 引用指向不可变历史条目，不使用图节点 version；移除此参数后读取同一条原文。',[retry]);}
-          if(!['summary','detail','output'].includes(view))throw new Error('历史会话不支持关系视图');
+          checkReadView(item,view,REFERENCE_VIEWS.session);
           const page=view==='output'?await getPlannerDispatchOutput(ctx,item.ref,item.cursor):undefined;
           if(page){
             if(offset>0&&!item.cursor)throw new Error('派单回执分段续读必须携带 page_cursor');
@@ -247,7 +273,7 @@ export function contextGetTool(c:ToolRunContext){return domainTool<RecallArgs>({
         }else if(match[1]==='operation'){
           const page=await readOperations(ctx,{id});
           if(!page.items[0])throw new Error('当前任务或意图没有该操作记录');
-          if(!['summary','detail','output'].includes(view))throw new Error('操作记录不支持关系视图');
+          checkReadView(item,view,REFERENCE_VIEWS.operation);
           data=page.items[0];
           if(view==='summary'){const {result,...meta}=data as Record<string,unknown>;data=meta;}
         }else if(match[1]==='activity'){
@@ -256,15 +282,20 @@ export function contextGetTool(c:ToolRunContext){return domainTool<RecallArgs>({
           if(!a)throw new Error('活动不存在');
           const resolved=await resolveGraphNode(ctx.db,ctx.taskID,ctx.expID,Number(a.node_id));
           if(resolved.node.kind!=='intent')throw new Error('仅支持 Worker 活动');
-          if(!['detail','output'].includes(view))throw new Error('活动不支持该视图');
           sourceTask=resolved.taskID;version=resolved.node.content_version;
+          checkReadView(item,view,REFERENCE_VIEWS.activity,version);
           data={ref:item.ref,intent_id:Number(a.node_id),kind:a.kind,is_error:a.is_error,summary:a.summary,detail:a.detail,output_type:a.is_error?'error':(a.metadata as Record<string,unknown>|undefined)?.event_type==='outcome'?'final':'progress'};
         }else{
           const draft=(await ownObservations(ctx,id))[0];
-          if(draft){data={staged:true,published:false,payload:draft.payload};version=Number(draft.draft_version);}
+          if(draft){
+            version=Number(draft.draft_version);
+            checkReadView(item,view,['summary','detail'],version);
+            data={staged:true,published:false,payload:draft.payload};
+          }
           else{
             const meta=await contextNode(ctx,id);
             sourceTask=meta.taskID;version=meta.version;
+            checkReadView(item,view,nodeViews(meta.kind),version);
             checkReadVersion(item,version,view);
             if(view==='summary'){
               data={ref:item.ref,kind:meta.kind,state:meta.state,summary:meta.summary,version};
@@ -323,10 +354,13 @@ export function contextGetTool(c:ToolRunContext){return domainTool<RecallArgs>({
         const historySegment=match[1]==='session'?{segment:{start:offset,end:offset+returnedChars,total,complete:offset===0&&nextOffset===null},
           ...(offset>0||nextOffset!==null?{note:'仅当前分段；未返回区间不能视为已读或无证据。'}:{})}:{};
         items.push({ref:item.ref,view,field:coordinate.field,version,source_task_id:sourceTask,inherited:sourceTask!==ctx.taskID,content,total_chars:total,offset_unit:coordinate.unit,next_offset:nextOffset,read_receipt:readReceipt,...(evidenceScope?{evidence_scope:evidenceScope}:{}),...historySegment,...(nextItem?{next_item:nextItem}:{}),...(coordinate.field===''&&nextOffset!==null&&!['parents','members'].includes(view)&&!dispatchPage?{note:'当前仅返回整个视图 JSON 的一页；按 next_item 续读。若改读证据字段，使用 read_options 从该字段 offset=0 开始，不能复用 JSON 偏移。',read_options:fieldReadOptions(data,{ref:item.ref,view,version})}:{}),...(view==='parents'||view==='members'||dispatchPage?{page_cursor:pageCursor,next_cursor:nextOffset!==null?null:nextCursor}:{} )});
-      }catch(error){items.push({ref:item.ref,error:error instanceof Error?error.message:String(error),...(error instanceof ReadSelectionRequired?{error_code:error.code,read_options:error.read_options}: {}),...(error instanceof ReadVersionChanged?{current_version:error.current_version}:{})});}
+      }catch(error){items.push({ref:item.ref,view,index:i,error:error instanceof Error?error.message:String(error),...(error instanceof ReadSelectionRequired?{error_code:error.code,read_options:error.read_options}: {}),...(error instanceof ReadViewUnavailable?{supported_views:error.supported_views}:{}),...(error instanceof ReadVersionChanged?{current_version:error.current_version}:{})});}
     }
     const failed=items.filter(item=>'error' in item).length;
-    if(failed)throw new ToolResultError(`${failed}/${items.length} 个引用读取失败；成功项已保留，请核对失败项及 read_options。`,{items});
+    if(failed)throw new ToolResultError(failed===items.length
+      ? '没有读到任何请求项；请核对各项的 error 和 read_options。'
+      : `已读取 ${items.length-failed}/${items.length} 项；请核对失败项及 read_options。`,
+      {error_code:failed===items.length?'CONTEXT_READ_FAILED':'CONTEXT_READ_PARTIAL', succeeded:items.length-failed, failed, items});
     return {items};
   }},c);}
 
