@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/windows-compat.yml
       - apps/server/**
+      - web/**
       - fate.py
       - fate.bat
       - packaging/local/**
@@ -15,6 +16,7 @@ on:
     paths:
       - .github/workflows/windows-compat.yml
       - apps/server/**
+      - web/**
       - fate.py
       - fate.bat
       - packaging/local/**
@@ -38,7 +40,16 @@ jobs:
           npm run build --prefix apps/server
       - name: Windows compatibility regressions
         working-directory: apps/server
-        run: npx tsx --test src/agent/resources.test.ts src/config/execution.test.ts src/durable-fs.test.ts src/http/static-pages.test.ts src/path-identity.test.ts src/tools/custom.test.ts
+        run: npx tsx --test src/agent/resources.test.ts src/config/execution.test.ts src/db/workspace-archive.test.ts src/durable-fs.test.ts src/evidence/blobs.test.ts src/http/static-pages.test.ts src/path-identity.test.ts src/tools/custom.test.ts
+      - name: Install web dependencies
+        run: npm ci --prefix web --no-audit --no-fund
+        env:
+          HUSKY: '0'
+      - name: Build Windows web export
+        run: npm run build --prefix web
+        env:
+          NEXT_EXPORT: '1'
+          NEXT_TELEMETRY_DISABLED: '1'
       - name: Check launchers
         run: |
           node --check packaging/local/launcher.mjs
