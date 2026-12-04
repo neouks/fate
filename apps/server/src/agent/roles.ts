@@ -5,8 +5,7 @@ import {pendingHumanInputSources} from '../db/human-input.js';
 import {stoppedWorkerCriteria} from './worker-correction.js';
 import {stoppedAcceptanceIndices} from './worker-assignment.js';
 import {plannerConvergenceContext,plannerConvergenceState} from './planner-convergence.js';
-import {resolveShell} from '../config/execution.js';
-import {createBashToolDefinition} from '@earendil-works/pi-coding-agent';
+import {configuredBash,resolveShell} from '../config/execution.js';
 import {targetProxy} from '../egress/upstream.js';
 import {withRuntimeResources,type RuntimeResourceLease} from '../engine/runtime-resources.js';
 import {ConstraintBoundary} from './constraint-boundary.js';
@@ -220,13 +219,9 @@ export async function executionTools(ctx:ToolRunContext,cwd:string,input:{egress
   if(!input.egressAddr){const proxy=await targetProxy(ctx.db);for(const key of ['HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','http_proxy','https_proxy','all_proxy'])env[key]=proxy;}
   const interactive=(await ctx.db.platform().getAgentByKey(ctx.role))?.interactiveShell===true;
   const shell=interactive?resolveShell(await ctx.db.platform().getSetting('shell_mode')??'auto'):undefined;
-  const tools=await customWorkerTools(ctx,cwd,undefined,input.extraGuard,env);
-  if(input.egressAddr&&ctx.taskID>0){
-    const keys=['HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','http_proxy','https_proxy','all_proxy','NO_PROXY','no_proxy',
-      'NODE_EXTRA_CA_CERTS','SSL_CERT_FILE','REQUESTS_CA_BUNDLE','CURL_CA_BUNDLE'];
-    const proxyEnv=Object.fromEntries(keys.filter(key=>env[key]!==undefined).map(key=>[key,env[key]]));
-    tools.push(createBashToolDefinition(cwd,{spawnHook:context=>({...context,env:{...context.env,...proxyEnv}})}) as typeof tools[number]);
-  }
+  const commandTool=input.egressAddr&&ctx.taskID>0?await configuredBash(ctx.db,cwd,env):undefined;
+  const tools=await customWorkerTools(ctx,cwd,commandTool,input.extraGuard,env);
+  if(commandTool)tools.push(commandTool);
   return {tools,
     names:interactive?TERMINAL_TOOLS:[],extensions:interactive?[terminalExtension(cwd,env,input.signal,shell)]:[]};
 }

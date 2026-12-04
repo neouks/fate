@@ -2,6 +2,7 @@ import {pythonInterpreter,resolveShell,runProgram} from '../../config/execution.
 import {targetProxy} from '../../egress/upstream.js';
 import {targetFetch} from '../../evidence/target-transport.js';
 import {CUSTOM_TOOL_KINDS} from '../../agent/tool-registry.js';
+import {executableCommand,quoteForShell} from '../../tools/custom.js';
 // 批次 C5：自定义工具（tools 表 kind!=builtin 行）CRUD + 一次性测试执行。
 // 对齐前端 web/src/lib/api.ts 的 createCustomTool/updateCustomTool/deleteCustomTool/testCustomTool。
 // GET /api/tools 已由 routes/config.ts 返回全部行（含 custom），此处不重复注册。
@@ -132,16 +133,18 @@ export function registerCustomToolRoutes(app: FastifyInstance): void {
           : typeof exec["command"] === "string"
             ? exec["command"]
             : "";
-      const execArgs = Array.isArray(exec["args"]) ? (exec["args"] as unknown[]).map(String) : [];
-      const full = command === "" ? "" : execArgs.length > 0 ? `${command} ${execArgs.join(" ")}` : command;
-      if (full === "") return { output: "缺少 command（body.command 或 exec.command）", is_error: true };
-      if (action === "check") return { output: `命令检查通过：${full}`, is_error: false };
+      const legacyExecutable=exec["legacy_shell_args"]===true&&typeof exec["executable"]==='string'?exec["executable"]:'';
+      if (command === "" && !legacyExecutable) return { output: "缺少 command（body.command 或 exec.command）", is_error: true };
       const cwd = testWorkdir(app, typeof b["directory"] === "string" ? b["directory"] : String(exec["directory"] ?? ""));
-      mkdirSync(cwd, { recursive: true });
       try{
         const shell=resolveShell(await db().platform().getSetting('shell_mode')??'auto');
+        const execArgs=Array.isArray(exec["args"])?(exec["args"] as unknown[]).map(value=>quoteForShell(String(value),shell.mode)):[];
+        const full=command||executableCommand(legacyExecutable,String(b["args"]??''),shell.mode);
+        const invocation=execArgs.length?`${full} ${execArgs.join(' ')}`:full;
+        if(action==='check')return {output:`命令检查通过：${invocation}`,is_error:false};
+        mkdirSync(cwd, { recursive: true });
         const proxy=await targetProxy(db());const env={...process.env,HTTP_PROXY:proxy,HTTPS_PROXY:proxy,ALL_PROXY:proxy,http_proxy:proxy,https_proxy:proxy,all_proxy:proxy};
-        const result=await runProgram(shell.path,[...shell.args,full],{cwd,env,timeoutMs:TEST_TIMEOUT_MS});
+        const result=await runProgram(shell.path,[...shell.args,invocation],{cwd,env,timeoutMs:TEST_TIMEOUT_MS});
         return {output:result.output,is_error:result.exitCode!==0,duration_ms:Date.now()-started};
       }catch(error){return {output:(error as Error).message,is_error:true,duration_ms:Date.now()-started};}
     }

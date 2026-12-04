@@ -1,4 +1,4 @@
-import {pythonInterpreter,runProgram,configuredBash} from '../config/execution.js';
+import {pythonInterpreter,runProgram,configuredBash,resolveShell,type ShellMode} from '../config/execution.js';
 import {evidenceRequest} from "../evidence/http.js";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { ToolRunContext } from "./context.js";
@@ -15,6 +15,18 @@ export function customToolRegistration(tool: ToolDefinition): string | undefined
 }
 
 export function shellQuote(value: string): string { return "'" + value.replaceAll("'", "'\\''") + "'"; }
+export function quoteForShell(value: string, mode: ShellMode): string {
+  if (mode === 'powershell' || mode === 'pwsh') return "'" + value.replaceAll("'", "''") + "'";
+  if (mode === 'cmd') {
+    if (/[\r\n"%!^]/.test(value)) throw new Error('cmd 模式的模板参数包含无法安全引用的字符');
+    return `"${value.replace(/\\+$/u, match => match + match)}"`;
+  }
+  return shellQuote(value);
+}
+export function executableCommand(file: string, args: string, mode: ShellMode) {
+  const invoke = mode === 'powershell' || mode === 'pwsh' ? '& ' : '';
+  return `${invoke}${quoteForShell(file, mode)}${args ? ` ${args}` : ''}`;
+}
 export function renderToolTemplate(template: string, args: Record<string, unknown>, quote = (s: string) => s): string {
   return template.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (match, key: string) => {
     if (!(key in args)) throw new Error(`缺少模板参数 ${key}`);
@@ -35,7 +47,9 @@ export async function customWorkerTools(ctx: ToolRunContext, cwd: string, bash?:
   const catalog = await boundCustomTools(ctx.db, ctx.role);
   if (!catalog.length) return [];
   const env=executionEnv??Object.fromEntries(Object.entries(process.env).filter((e):e is [string,string]=>e[1]!==undefined));
+  const shellMode=resolveShell(await ctx.db.platform().getSetting('shell_mode')??'auto').mode;
   const shell = bash ?? await configuredBash(ctx.db,cwd,env);
+  const quote=(value:string)=>quoteForShell(value,shellMode);
   return catalog
     .map((tool) => ({ ...defineTool({
       name: tool.key, label: tool.key, description: tool.description,
@@ -68,10 +82,10 @@ export async function customWorkerTools(ctx: ToolRunContext, cwd: string, bash?:
           return {content:[{type:'text' as const,text:clampOutput(result.output)}],isError:result.exitCode!==0,details:undefined};
         } else if (tool.kind === "command" && spec["legacy_shell_args"] === true && typeof spec["executable"] === "string" && spec["executable"]) {
           // Executable is configured by the operator; model supplies an argument string.
-          command = `${shellQuote(spec["executable"])} ${String(args["args"] ?? "")}`;
+          command = executableCommand(spec["executable"],String(args["args"] ?? ""),shellMode);
         } else {
-          command = renderToolTemplate(String(spec["command"] ?? ""), args, shellQuote);
-          if (Array.isArray(spec["args"])) command += " " + spec["args"].map((v) => shellQuote(renderToolTemplate(String(v), args))).join(" ");
+          command = renderToolTemplate(String(spec["command"] ?? ""), args, quote);
+          if (Array.isArray(spec["args"])) command += " " + spec["args"].map((v) => quote(renderToolTemplate(String(v), args))).join(" ");
         }
         if (!command.trim()) throw new Error("自定义工具 command 为空");
         await check("bash", { command, custom_tool: tool.key });

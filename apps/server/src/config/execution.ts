@@ -14,8 +14,12 @@ function executable(name:string){
 }
 export function resolveShell(mode:string='auto'):ShellChoice {
  if(!['auto','bash','gitbash','powershell','pwsh','wsl','cmd'].includes(mode))throw new Error('无效 Shell 模式');
- const requested=mode as ShellMode;
- if(mode==='auto')mode=process.platform==='win32'?'powershell':'bash';
+ if(mode==='auto'){
+  for(const candidate of process.platform==='win32'?['powershell','pwsh','cmd']:['bash']){
+   try{return resolveShell(candidate);}catch{/* Try the next installed interpreter. */}
+  }
+  throw new Error('未找到可用命令解释器');
+ }
  if(['gitbash','powershell','wsl','cmd'].includes(mode)&&process.platform!=='win32')throw new Error(`${mode} 仅适用于 Windows；当前平台请使用 auto、bash 或已安装的 pwsh`);
  const known=mode==='bash'&&process.platform!=='win32'?['/bin/bash','bash']:mode==='gitbash'?[path.join(process.env.ProgramFiles??'C:\\Program Files','Git','bin','bash.exe'),'bash']:mode==='cmd'?[process.env.ComSpec??'cmd.exe']:[mode];
  const file=known.map(executable).find(Boolean);if(!file)throw new Error(`未找到 ${mode} 解释器`);
@@ -37,7 +41,16 @@ export function runProgram(file:string,args:string[],options:{cwd:string;env?:No
  return new Promise<{exitCode:number|null;output:string}>((resolve,reject)=>{
   const child=spawn(file,args,{cwd:options.cwd,env:options.env??process.env,detached:process.platform!=='win32',stdio:['pipe','pipe','pipe'],windowsHide:true});
   let output='',failure:Error|undefined;
-  const kill=()=>{try{if(process.platform!=='win32')process.kill(-child.pid!,'SIGKILL');else child.kill('SIGKILL');}catch{}};
+  const kill=()=>{
+   try{
+    if(process.platform!=='win32'){process.kill(-child.pid!,'SIGKILL');return;}
+    if(!child.pid){child.kill('SIGKILL');return;}
+    // Windows has no process-group signal; terminate command descendants too.
+    const tree=spawn('taskkill',['/PID',String(child.pid),'/T','/F'],{stdio:'ignore',windowsHide:true});
+    tree.once('error',()=>{try{child.kill('SIGKILL');}catch{}});
+    tree.once('close',code=>{if(code!==0)try{child.kill('SIGKILL');}catch{}});
+   }catch{try{child.kill('SIGKILL');}catch{}}
+  };
   const abort=()=>{failure=new Error('命令已取消');kill();};
   const timer=setTimeout(()=>{failure=new Error('命令执行超时');kill();},options.timeoutMs??300000);
   options.signal?.addEventListener('abort',abort,{once:true});
