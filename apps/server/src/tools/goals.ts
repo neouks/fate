@@ -29,10 +29,10 @@ export function setGoalsTool(ctx: ToolRunContext) {
               type: "object",
               properties: {
                 text: { type: "string", description: "目标描述（自包含、可验证）" },
-                ...((ctx.goalsPhase==='objectives'||ctx.goalsPhase==='combined')?{source_quote:{type:"string",description:"逐字引用目标栏原文；不能引用描述或背景"}}:{}),
+                ...((ctx.goalsPhase==='objectives'||ctx.goalsPhase==='combined')?{source_quote:{type:"string",description:"可选。引用目标栏中的连续原文；省略时以完整目标栏原文作为来源"}}:{}),
                 vulnclass: { type: "string", description: "关联漏洞类别（可选）" },
               },
-              required: (ctx.goalsPhase==='objectives'||ctx.goalsPhase==='combined')?["text","source_quote"]:["text"],
+              required: ["text"],
             },
           },
         },
@@ -139,11 +139,11 @@ export function registerUserTargetTool(ctx: ToolRunContext) {
       parameters: {
         type: "object",
         properties: {
-          kind: { type: "string", enum: ["root_domain", "subdomain", "ip", "cidr"], description: "精确域名用 subdomain（含裸根域）；root_domain 仅用于原文明确的 *.根域" },
+          kind: { type: "string", enum: ["root_domain", "subdomain", "ip", "cidr"], description: "可省略；登记时会根据 value 的精确地址自动判定类型，只有 *.根域会扩展至子域" },
           value: { type: "string", pattern: "\\S", description: "原文中的精确主机、CIDR 或明确的通配根域" },
-          evidence: { type: "string", pattern: "\\S", description: "逐字引用目标或描述中的完整授权原句或独立目标地址行，保留条件和例外。原文的目标标题与地址相邻时可一起引用，不添加原文没有的标题" },
+          evidence: { type: "string", description: "可选。引用目标或描述中包含该地址的原文；省略或格式不一致时会从用户原文定位并核对上下文" },
         },
-        required: ["kind", "value", "evidence"],
+        required: ["value"],
       },
       transactional: false,
       async run(args, c) {

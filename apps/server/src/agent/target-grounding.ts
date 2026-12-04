@@ -1,11 +1,12 @@
 import {parseCanonicalIP, stripHostPort} from '../db/task_scope.js';
 import {getDomain} from 'tldts';
 import {assetHost} from '../db/asset-write.js';
+import {findSourceQuote} from './source-quote.js';
 
 export interface UserTargetInput {
-  kind: 'root_domain' | 'subdomain' | 'ip' | 'cidr';
+  kind?: 'root_domain' | 'subdomain' | 'ip' | 'cidr';
   value: string;
-  evidence: string;
+  evidence?: string;
 }
 
 function targetHost(value: string): string {
@@ -22,7 +23,16 @@ function targetHost(value: string): string {
   return assetHost(host);
 }
 
-function targetIdentity(kind: UserTargetInput['kind'], value: string): string {
+type TargetKind = NonNullable<UserTargetInput['kind']>;
+const targetLocator = /https?:\/\/(?:\[[0-9a-f:.]+\]|(?:\d{1,3}\.){3}\d{1,3}|[a-z0-9.-]+)(?::\d{1,5})?|\*\.(?:[a-z0-9-]+\.)+[a-z0-9-]+|(?:\d{1,3}\.){3}\d{1,3}(?:\/\d{1,3})?|(?:[a-z0-9-]+\.)+[a-z0-9-]+(?::\d{1,5})?/giu;
+
+function targetKind(value: string): TargetKind {
+  if (value.startsWith('*.')) return 'root_domain';
+  if (/^[^/]+\/\d{1,3}$/u.test(value)) return 'cidr';
+  return parseCanonicalIP(targetHost(value)) ? 'ip' : 'subdomain';
+}
+
+function targetIdentity(kind: TargetKind, value: string): string {
   if (kind === 'cidr') {
     const match = /^([^/]+)\/(\d{1,3})$/.exec(value);
     const ip = match && parseCanonicalIP(match[1]!);
@@ -37,55 +47,50 @@ function targetIdentity(kind: UserTargetInput['kind'], value: string): string {
   return host;
 }
 
-function matchTargetEvidence(input: string, sources: readonly string[]): string | undefined {
-  const evidence = input.trim();
-  const quote = evidence.replace(/[。！？]$/u, '').trim();
-  if (quote && sources.some(source => source.split(/[\r\n。！？]+/u).some(clause => clause.trim() === quote))) {
-    return evidence;
-  }
-
-  // A target label and its value may occupy two lines. Accept an escaped line
-  // break from tool arguments only when both lines match an actual source block.
-  const [heading, target, ...extra] = evidence.replace(/\r\n?|\\r\\n|\\n/gu, '\n').split('\n');
-  if (!heading || !target || extra.length || !/^(?:目标|测试目标|授权目标|测试地址|target|test target)\s*[:：]$/iu.test(heading.trim())) {
-    return;
-  }
+function matchTargetEvidence(input: string | undefined, sources: readonly string[], mentionsTarget: (text: string) => boolean): {quote: string; context: string} | undefined {
   for (const source of sources) {
-    const lines = source.split(/(\r\n|\r|\n)/u);
-    for (let index = 0; index + 2 < lines.length; index += 2) {
-      if (lines[index]!.trim() === heading.trim() && lines[index + 2]!.trim() === target.trim()) {
-        return lines.slice(index, index + 3).join('').trim();
-      }
-    }
+    const normalized = source.replace(/\r\n?/gu, '\n');
+    const citation = input ? findSourceQuote(normalized, input) : undefined;
+    const match = citation && mentionsTarget(citation.quote) ? citation :
+      Array.from(normalized.matchAll(targetLocator))
+        .find(token => mentionsTarget(token[0]));
+    if (!match) continue;
+    const start = 'start' in match ? match.start : match.index;
+    const end = 'end' in match ? match.end : match.index + match[0].length;
+    const before = normalized.lastIndexOf('\n\n', start);
+    const after = normalized.indexOf('\n\n', end);
+    return {
+      quote: 'quote' in match ? match.quote : match[0],
+      context: normalized.slice(before < 0 ? 0 : before + 2, after < 0 ? normalized.length : after),
+    };
   }
 }
 
 /** Match an intact user quote and the exact locator within it. This establishes
  * textual provenance, not a semantic judgment about every user constraint. */
 export function groundUserTarget(input: UserTargetInput, sources: readonly string[]) {
-  const evidence = matchTargetEvidence(input.evidence, sources);
-  if (!evidence)
-    throw new Error('evidence 须引用目标或描述中的完整原句或独立目标地址行，保留条件和例外；原文的目标标题与地址相邻时也可一起引用');
-  if (!['root_domain', 'subdomain', 'ip', 'cidr'].includes(input.kind)) throw new Error('未知目标 kind');
-  const value = targetIdentity(input.kind, input.value.trim());
+  const kind = targetKind(input.value.trim());
+  const value = targetIdentity(kind, input.value.trim());
   const exclusion = /禁止|不要|不得|不允许|不测试|仅供参考|仅作参考|示例|排除|(?:\bdo not\b|\bdon't\b|\bmust not\b|\bnot allowed\b|\bexcluded?\b|\bout of scope\b|\bfor reference\b)/iu;
   const mentionsTarget = (clause: string) => {
-    const tokens = clause.match(/[^\s<>"'`“”‘’，。；：！？、（）「」【】(),;]+/gu) ?? [];
-    return tokens.some(raw => {
-      const token = raw.replace(/[.!?]+$/u, '');
-      if (input.kind === 'root_domain' && (!token.startsWith('*.') || /[:/]/u.test(token))) return false;
-      try { return targetIdentity(input.kind, token) === value; }
+    const tokens = clause.match(targetLocator) ?? [];
+    return tokens.some(token => {
+      if (kind === 'root_domain' && (!token.startsWith('*.') || /[:/]/u.test(token))) return false;
+      try { return targetIdentity(kind, token) === value; }
       catch { return false; }
     });
   };
+  const matched = matchTargetEvidence(input.evidence, sources, mentionsTarget);
+  if (!matched) throw new Error('登记地址必须明确出现在任务目标或描述中');
   // Keep the full quote for conditions and exceptions, but allow unrelated
   // restrictions in another clause of the same quote.
-  const clauses = evidence.split(/[，,；;]/u);
+  const clauses = matched.context.split(/[，,；;。！？!?\n]/u);
   const matching = clauses.filter(mentionsTarget);
   if (!matching.length) throw new Error('value 必须对应 evidence 中明确出现的精确主机、CIDR 或通配根域');
+  const hasOtherAddress = (clause: string) => /(?:https?:\/\/\S+|\*\.[a-z0-9.-]+|(?:[a-z0-9-]+\.)+[a-z]{2,}|(?:\d{1,3}\.){3}\d{1,3})/iu.test(clause);
   if (matching.some(clause => exclusion.test(clause)) ||
-      clauses.some((clause, index) => exclusion.test(clause) && mentionsTarget(clauses[index + 1] ?? '') &&
+      clauses.some((clause, index) => exclusion.test(clause) && !hasOtherAddress(clause) && mentionsTarget(clauses[index + 1] ?? '') &&
         !/测试|检查|允许|授权|\ballow\b|\btest\b/iu.test(clauses[index + 1]!)))
     throw new Error('evidence 中该目标处于否定或参考语句，不能登记');
-  return {kind: input.kind, value, evidence};
+  return {kind, value, evidence: matched.context.trim()};
 }

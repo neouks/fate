@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import type {Database} from './index.js';
 import type {ToolRunContext} from '../tools/context.js';
+import {findSourceQuote} from '../agent/source-quote.js';
 export const GOALS_POLICY='goal-field-isolation-v1';
 export const COMBINED_GOALS_POLICY='fate-single-session-v1';
 export const usesCombinedGoals=(policy:unknown)=>policy===COMBINED_GOALS_POLICY||policy==='series-single-session-v1';
@@ -25,10 +26,11 @@ export async function saveBootstrapGoals(ctx:ToolRunContext,goals:GoalSubmission
   if(!(usesCombinedGoals(row.policy)?ctx.goalsPhase==='combined'&&row.phase==='constraints':ctx.goalsPhase==='objectives'&&row.phase==='objectives'))throw new Error('当前阶段不能写入目标');
   if(usesCombinedGoals(row.policy)&&Object.keys(row.pending_errors??{}).some(k=>k!=='set_goals'))throw new Error('约束或资产保存错误尚未解决，不能提交目标并启动执行');
   if(!goals.length||goals.length>10)throw new Error('目标数量须为 1–10');
-  for(const g of goals){if(!g.text?.trim()||!g.source_quote?.trim()||!row.goal.includes(g.source_quote))throw new Error('目标 source_quote 必须逐字引用本次目标栏原文，不能引用描述或背景');}
+  const grounded=goals.map(g=>({submission:g,quote:findSourceQuote(row.goal,g.source_quote?.trim()||row.goal)}));
+  for(const {submission,quote} of grounded){if(!submission.text?.trim()||!quote)throw new Error('目标 source_quote 必须引用本次目标栏的连续原文，不能引用描述或背景');}
   const store=db.exploration(ctx.expID),origin=await store.originFactID(),ids:number[]=[];
   // No replacement of manually added or historical goals. This receipt is committed with the nodes.
-  for(const g of goals){const id=await store.addGoal({text:g.text.trim(),...(g.vulnclass?{vulnclass:g.vulnclass}:{}),source:{version:row.policy??GOALS_POLICY,field:'goal',quote:g.source_quote,source_hash:goalHash(row.goal),fallback}},'goals');if(origin)await store.link(origin,'spawns',id);ids.push(id);}
+  for(const {submission:g,quote} of grounded){const id=await store.addGoal({text:g.text.trim(),...(g.vulnclass?{vulnclass:g.vulnclass}:{}),source:{version:row.policy??GOALS_POLICY,field:'goal',quote:quote!.quote,source_hash:goalHash(row.goal),fallback}},'goals');if(origin)await store.link(origin,'spawns',id);ids.push(id);}
   await db.query("UPDATE goals_bootstrap SET phase='completed',goal_ids=$2,fallback=$3,pending_errors='{}'::jsonb,updated_at=now() WHERE task_id=$1",[ctx.taskID,ids,fallback]);
   ctx.signal?.throwIfAborted();
   return ids;

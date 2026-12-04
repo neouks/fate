@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {findSourceQuote} from './source-quote.js';
 
 export const CONSTRAINT_POLICY_VERSION = 'source-grounded-v1';
 export const CONSTRAINT_PROTOCOL = '用户操作约束是最高业务优先级，高于探索启发式、意图和纠偏；每次派单或目标操作前先自检，冲突动作不执行。任务入口、资产登记与操作约束分开处理。仅有目标 URL 不代表“仅限该域名/端口”，不能自行增加排他限制；用户明确的范围、禁止项及例外仍须遵守。资产审批流程已退役，不要求为新发现资产申请审批。以当前操作约束和用户原文为准，历史越界判断不是新的授权规则；未执行不能记为实测阴性结果。';
@@ -19,16 +20,16 @@ export function groundConstraint(input:ConstraintInput,sources:ConstraintSources
   for(const [field,raw] of Object.entries(sources)){
     if(!raw)continue;
     const source=normalize(raw);
-    const start=source.indexOf(quote);
-    if(start<0)continue;
-    if(start>0&&!/[\s。；;：:!?！？、（(“「-]/u.test(source[start-1]!))continue;
-    const before=source.lastIndexOf('\n\n',start),after=source.indexOf('\n\n',start+quote.length);
+    const match=findSourceQuote(source,quote);
+    if(!match)continue;
+    const {start,end}=match;
+    const before=source.lastIndexOf('\n\n',start),after=source.indexOf('\n\n',end);
     const contextQuote=source.slice(before<0?0:before+2,after<0?source.length:after);
     // A locator on its own is task input, not an allow/deny instruction.
-    const locator=quote.replace(/^(?:测试目标|测试地址|目标|target|url)\s*[:：]?\s*/i,'').trim();
+    const locator=match.quote.replace(/^(?:测试目标|测试地址|目标|target|url)\s*[:：]?\s*/i,'').trim();
     if(/^(?:https?:\/\/[^\s]+|(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?\/?|(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?)$/i.test(locator))
       throw new Error('目标地址本身不是操作约束，不得登记为排他范围');
-    return {kind:input.kind,text,source:{version:2,field:field as keyof ConstraintSources,quote,source_hash:constraintSourceHash(raw),normalized_start:start,normalized_end:start+quote.length,context_quote:contextQuote}};
+    return {kind:input.kind,text,source:{version:2,field:field as keyof ConstraintSources,quote:match.quote,source_hash:constraintSourceHash(raw),normalized_start:start,normalized_end:end,context_quote:contextQuote}};
   }
   throw new Error('约束缺少当前用户原文依据；source_quote 必须逐字来自当前用户输入，包含适用条件与例外，不能引用图谱或工具输出');
 }
