@@ -784,6 +784,7 @@ export interface Activity {
     channel?: "text" | "thinking";
     event_type?: string;
     human_input_id?: string;
+    duration_ms?: number;
     response?: unknown;
     status?: string;
     attachments?: ChatAttachment[];

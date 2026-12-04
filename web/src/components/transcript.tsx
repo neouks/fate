@@ -1,38 +1,31 @@
 "use client";
 
-import {TOKEN_USAGE_NOTE} from "@/lib/token-usage";
+import { TOKEN_USAGE_NOTE } from "@/lib/token-usage";
 
-import {processPreview} from '@/lib/process-preview';
-import {hasRejectedToolArguments,toolCallState,toolFailureLabel} from '@/lib/terminal-diagnostic';
+import { hasRejectedToolArguments, toolCallState, toolFailureLabel } from "@/lib/terminal-diagnostic";
 import * as React from "react";
-import {ActivityBody,ActivityContentProvider} from "@/components/activity-body";
+import { ActivityBody, ActivityContentProvider } from "@/components/activity-body";
+import { InfoIcon, CopyIcon, CheckIcon, Lightbulb, ChevronDown, ChevronRight, PaperclipIcon } from "lucide-react";
+import { plannerRoundView, isPlannerBoundary } from "@/lib/planner-round";
+import { PlannerRoundMarker } from "@/components/planner-round-marker";
+import { PlannerReport } from "@/components/planner-report";
+import { HumanInputCard, HumanInputsContext } from "@/components/human-input";
+import { SteeringNotice } from "@/components/steering-notice";
+import { isSteering } from "@/lib/steering";
+import { useTurnSummaries } from "@/hooks/use-turn-summaries";
+import { TurnModels } from "./turn-models";
+import { TurnFileChanges } from "./turn-file-changes";
+import { turnParts, durationLabel, type TurnSummary } from "@/lib/turn-summary";
 import {
-  InfoIcon,
-  CopyIcon,
-  CheckIcon,
-  CircleHelpIcon,
-  CircleStopIcon,
-  ChevronDown,
-  ChevronRight,
-  CrosshairIcon,
-  MessageSquare,
-  PaperclipIcon,
-  UserIcon,
-  XIcon,
-} from "lucide-react";
-import {plannerRoundView,isPlannerBoundary} from '@/lib/planner-round';
-import {PlannerRoundMarker} from '@/components/planner-round-marker';
-import {PlannerReport} from '@/components/planner-report';
-import {HumanInputCard,HumanInputsContext} from '@/components/human-input';
-import {SteeringNotice} from '@/components/steering-notice';
-import {isSteering} from '@/lib/steering';
-import {useTurnSummaries} from '@/hooks/use-turn-summaries';
-import {TurnModels} from './turn-models';
-import {TurnFileChanges} from './turn-file-changes';
-import {turnParts,durationLabel,type TurnSummary} from '@/lib/turn-summary';
-import {Popover,PopoverTrigger,PopoverContent,PopoverHeader,PopoverTitle,PopoverDescription} from '@/components/ui/popover';
-import {Separator} from '@/components/ui/separator';
-import {Alert,AlertDescription} from '@/components/ui/alert';
+  Popover,
+  PopoverTrigger,
+  PopoverContent,
+  PopoverHeader,
+  PopoverTitle,
+  PopoverDescription,
+} from "@/components/ui/popover";
+import { Separator } from "@/components/ui/separator";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -40,36 +33,27 @@ import { Markdown } from "@/components/markdown";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { conversationTurns, isLifecycle, legacyReceiptStatus, turnID } from "@/lib/conversation-turns";
-import { Message, MessageAvatar, MessageContent, MessageFooter } from "@/components/ui/message";
-import { Attachment, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
+import { conversationTurns, isLifecycle, legacyReceiptStatus, streamKey, turnID } from "@/lib/conversation-turns";
+import { Message, MessageContent, MessageFooter } from "@/components/ui/message";
+import {
+  Attachment,
+  AttachmentContent,
+  AttachmentDescription,
+  AttachmentMedia,
+  AttachmentTitle,
+} from "@/components/ui/attachment";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { MessageScrollerItem, useMessageScroller } from "@/components/ui/message-scroller";
 import type { Activity } from "@/lib/types";
+import { compactNumber } from "@/lib/session-usage";
 
-// Shared dot-matrix mark for reasoning and tool activity; motion reflects live work only.
-const ExecutionLiveContext = React.createContext(false);
-function ProcessGlyph({active=false}:{active?:boolean}) {
-  return <svg viewBox="0 0 24 24" className="process-glyph" data-active={active} aria-hidden="true">
-    {Array.from({length:25},(_,i)=><circle key={i} cx={3+(i%5)*4.5} cy={3+Math.floor(i/5)*4.5} r="1.4" fill="currentColor" opacity={[16,20,16,12,10,18,28,24,14,10,22,36,50,24,12,25,55,85,40,16,35,85,100,50,22][i]/100} style={{animationDelay:`${i*45}ms`}}/>)}
-  </svg>;
+function WorkingIndicator({ label }: { label: string }) {
+  return (
+    <div className="conversation-phase" role="status">
+      {label}
+    </div>
+  );
 }
-function WorkingIndicator(){
-  return <div className="execution-working" role="status"><span className="execution-working-dots" aria-hidden="true"><i/><i/><i/></span><span>正在处理你的任务…</span></div>;
-}
-
-// ---- per-agent lane color (planner + work#1/#2/#3 …) ---------------------------
-const workerColors = ["bg-sky-600", "bg-violet-600", "bg-teal-600", "bg-pink-600", "bg-orange-600"];
-function workerColor(name: string): string {
-  if (name === "planner") return "bg-amber-600"; // the intent generator, distinct
-  if (name === "mainagent") return "bg-primary";
-  const m = /#(\d+)/.exec(name);
-  const i = m ? (parseInt(m[1], 10) - 1) % workerColors.length : 0;
-  return workerColors[Math.max(0, i)];
-}
-
-const chip = (worker: string) =>
-  "mt-0.5 shrink-0 rounded px-1 text-[9px] font-medium text-white " + workerColor(worker);
 
 // useInView latches true when the ref'd element first comes within `rootMargin` of
 // the enclosing scroll viewport. Blocks that always show their full body (user
@@ -88,7 +72,9 @@ function useInView(rootMargin = "400px"): [React.RefObject<HTMLDivElement | null
       setInView(true);
       return;
     }
-    const root = el.closest('[data-slot="scroll-area-viewport"], [data-slot="message-scroller-viewport"]') as HTMLElement | null;
+    const root = el.closest(
+      '[data-slot="scroll-area-viewport"], [data-slot="message-scroller-viewport"]',
+    ) as HTMLElement | null;
     const ob = new IntersectionObserver(
       (entries) => {
         if (entries.some((e) => e.isIntersecting)) setInView(true);
@@ -105,14 +91,13 @@ function useInView(rootMargin = "400px"): [React.RefObject<HTMLDivElement | null
 // a run of consecutive conversational steps (text/thinking/result) from the same
 // agent is one "message".
 type Group =
-  | { type: "human_input"; key:number; step:Activity }
+  | { type: "human_input"; key: number; step: Activity }
   | { type: "steering"; key: number; step: Activity }
-  | { type: "user"; key: number; step: Activity; intent?: boolean }
+  | { type: "user"; key: number; step: Activity }
   | { type: "answer"; key: number; step: Activity }
-  | { type: "round"; key: number; label: string }
-  | { type: "tool"; key: number; worker: string; use?: Activity; result?: Activity }
-  | { type: "msg"; key: number; worker: string; steps: Activity[] }
-;
+  | { type: "round"; key: number; step: Activity }
+  | { type: "tool"; key: number; use?: Activity; result?: Activity }
+  | { type: "block"; key: number; step: Activity };
 
 function groupSteps(steps: Activity[]): Group[] {
   const out: Group[] = [];
@@ -120,26 +105,28 @@ function groupSteps(steps: Activity[]): Group[] {
   for (const s of steps) {
     const callKey = `${s.worker}:${s.intent_id ?? ""}:${s.main_seg ?? 0}:${s.tool_use_id}`;
     if (s.kind === "usage" || isLifecycle(s)) continue; // live token-usage marker — not a rendered step
-    if(s.metadata?.human_input_id){out.push({type:"human_input",key:s.seq,step:s});continue;}
-    if (isSteering(s)) {out.push({type:"steering",key:s.seq,step:s});continue;}
+    if (s.metadata?.human_input_id) {
+      out.push({ type: "human_input", key: s.seq, step: s });
+      continue;
+    }
+    if (isSteering(s)) {
+      out.push({ type: "steering", key: s.seq, step: s });
+      continue;
+    }
     if (s.kind === "round") {
-      out.push({ type: "round", key: s.seq, label: s.summary || "新一轮" }); // planner round boundary
+      out.push({ type: "round", key: s.seq, step: s }); // planner round boundary
       continue;
     }
     if (s.kind === "user" || s.kind === "intent") {
-      // human turn OR the LLM-generated intent leading a worker session — both are
-      // right-aligned bubbles; `intent` swaps the avatar to a non-human icon.
-      out.push({ type: "user", key: s.seq, step: s, intent: s.kind === "intent" });
+      out.push({ type: "user", key: s.seq, step: s });
       continue;
     }
-    // Prose stays visible for every role. Thinking and tool activity are folded
-    // separately, only after all calls have been paired with their results.
-    if (s.kind === "result" || (s.kind === "text" || s.kind === "assistant")) {
+    if (s.kind === "result" || s.kind === "text" || s.kind === "assistant") {
       out.push({ type: "answer", key: s.seq, step: s });
       continue;
     }
     if (s.kind === "tool_use") {
-      const g: Extract<Group, { type: "tool" }> = { type: "tool", key: s.seq, worker: s.worker, use: s };
+      const g: Extract<Group, { type: "tool" }> = { type: "tool", key: s.seq, use: s };
       if (s.tool_use_id) byToolId.set(callKey, g);
       out.push(g);
       continue;
@@ -148,58 +135,60 @@ function groupSteps(steps: Activity[]): Group[] {
       // bind to its tool_use by id (NOT adjacency — tools can run in parallel)
       const g = s.tool_use_id ? byToolId.get(callKey) : undefined;
       if (g && !g.result) g.result = s;
-      else out.push({ type: "tool", key: s.seq, worker: s.worker, result: s }); // orphan result
+      else out.push({ type: "tool", key: s.seq, result: s }); // orphan result
       continue;
     }
-    const last = out[out.length - 1];
-    if (last && last.type === "msg" && last.worker === s.worker) last.steps.push(s);
-    else out.push({ type: "msg", key: s.seq, worker: s.worker, steps: [s] });
+    out.push({ type: "block", key: s.seq, step: s });
   }
   return out;
 }
 
 function groupActivities(group: Group): Activity[] {
   if (group.type === "tool") return [group.use, group.result].filter((a): a is Activity => !!a);
-  if (group.type === "msg") return group.steps;
   return "step" in group ? [group.step] : [];
 }
 
 function groupKey(group: Group): string {
   const step = groupActivities(group)[0];
-  const stream = step?.stream_id ?? step?.metadata?.stream_id;
-  // A live snapshot is replaced by a positive activity ID when persisted. Its
-  // stream identity, and the user's disclosure choice, must survive that update.
-  return `${group.type}:${stream ? `${stream}:${step?.channel ?? step?.metadata?.channel ?? (step?.kind === 'thinking' ? 'thinking' : 'text')}` : group.type === "tool" && step?.tool_use_id ? step.tool_use_id : group.key}`;
+  const stream = step && streamKey(step);
+  // A persisted block replaces its live snapshot without losing disclosure state.
+  return `${stream ?? (group.type === "tool" ? step?.tool_use_id : undefined) ?? group.key}`;
 }
 
-type TranscriptPart = { type: "visible"; key: string; group: Group } | { type: "process"; key: string; groups: Group[] };
-function transcriptParts(groups: Group[], collapseProcess: boolean): TranscriptPart[] {
-  const parts: TranscriptPart[] = [];
-  for (const group of groups) {
-    if (collapseProcess && (group.type === "tool" || group.type === "msg")) {
-      const last = parts.at(-1);
-      if (last?.type === "process") last.groups.push(group);
-      else parts.push({ type: "process", key: groupKey(group), groups: [group] });
-    } else parts.push({ type: "visible", key: groupKey(group), group });
-  }
-  return parts;
+function compactDuration(ms: number) {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+  return `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m`;
 }
 
-function ProcessSegment({groups,focusActivity,children}: {groups:Group[];focusActivity?:number;children:React.ReactNode}) {
-  const containsFocus = focusActivity != null && groups.some(g => groupActivities(g).some(a => a.seq === focusActivity));
-  const [choice,setChoice] = React.useState<{open:boolean;focus?:number}>();
-  const open = (containsFocus && choice?.focus !== focusActivity) || (choice?.open ?? true);
-  const calls = groups.filter(g => g.type === "tool");
-  const failures = calls.filter(g => toolCallState(g.use,g.result)==='failed').length;
-  return <Collapsible open={open} onOpenChange={open=>setChoice({open,focus:focusActivity})} data-process-segment className="min-w-0">
-    <CollapsibleTrigger asChild><Button variant="ghost" className="execution-group-trigger h-auto w-full justify-start whitespace-normal px-0 py-1.5 text-left">
-      <ChevronRight className={cn('transition-transform',open&&'rotate-90')}/>
-      <span>{open?'收起执行过程':'查看执行过程'}</span>
-      {calls.length>0&&<span className="font-normal text-muted-foreground">· 已加载 {calls.length} 次工具调用</span>}
-      {failures>0&&<span className="text-destructive">· {failures} 次异常</span>}
-    </Button></CollapsibleTrigger>
-    <CollapsibleContent className="execution-process-content min-w-0">{open&&children}</CollapsibleContent>
-  </Collapsible>;
+function ActivityClock({
+  start,
+  end,
+  recorded,
+  live,
+  minimum = 0,
+  precision = 0,
+}: {
+  start?: string;
+  end?: string;
+  recorded?: number;
+  live?: boolean;
+  minimum?: number;
+  precision?: number;
+}) {
+  const [now, setNow] = React.useState(Date.now);
+  React.useEffect(() => {
+    if (!live) return;
+    const timer = setInterval(() => setNow(Date.now()), 300);
+    return () => clearInterval(timer);
+  }, [live]);
+  const duration = recorded ?? (live ? now : Date.parse(end ?? "")) - Date.parse(start ?? "");
+  return Number.isFinite(duration) && duration >= minimum ? (
+    <span className="conversation-clock">
+      {precision && duration < 60000 ? `${(duration / 1000).toFixed(precision)}s` : compactDuration(duration)}
+    </span>
+  ) : null;
 }
 
 function ActivityTime({ ts }: { ts: string }) {
@@ -209,12 +198,10 @@ function ActivityTime({ ts }: { ts: string }) {
     <time
       dateTime={date.toISOString()}
       title={date.toLocaleString("zh-CN")}
-      className="text-[10px] text-muted-foreground tabular-nums"
+      className="conversation-time"
       suppressHydrationWarning
     >
       {date.toLocaleString("zh-CN", {
-        month: "2-digit",
-        day: "2-digit",
         hour: "2-digit",
         minute: "2-digit",
         hour12: false,
@@ -238,71 +225,189 @@ function toolInputText(tool: string, raw: string): string {
   return raw;
 }
 
-function ToolBlock({group,showWorker,focused,onLocated,focusLabel="来源调用"}: {
-  group:Extract<Group,{type:"tool"}>;getDetail:(seq:number)=>Promise<string>;showWorker?:boolean;focused?:boolean;
-  onLocated?:(el:HTMLElement,explicit?:boolean)=>void;focusLabel?:string;
+function toolPreview(use: Activity | undefined, toolName: string) {
+  const raw = use?.detail?.length ? use.detail : (use?.summary ?? "");
+  if (!raw || raw === toolName) return "";
+  if (raw.startsWith(`${toolName} `)) return raw.slice(toolName.length + 1);
+  try {
+    const args = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!args || typeof args !== "object") return raw;
+    const ordered = [args.command, args.path, args.file_path, args.pattern, args.query, ...Object.values(args)];
+    const value = ordered.find((arg) => ["string", "number", "boolean"].includes(typeof arg));
+    return value == null ? "" : String(value);
+  } catch {
+    return raw;
+  }
+}
+
+function ToolBlock({
+  group,
+  live,
+  focused,
+  onLocated,
+  focusLabel = "来源调用",
+}: {
+  group: Extract<Group, { type: "tool" }>;
+  live?: boolean;
+  focused?: boolean;
+  onLocated?: (el: HTMLElement, explicit?: boolean) => void;
+  focusLabel?: string;
 }) {
-  const [open,setOpen]=React.useState(!!focused),root=React.useRef<HTMLDivElement>(null),panelId=React.useId();
-  React.useEffect(()=>{if(focused)setOpen(true);},[focused]);
-  const located=React.useCallback(()=>{if(focused)requestAnimationFrame(()=>{if(root.current)onLocated?.(root.current);});},[focused,onLocated]);
-  const {use,result}=group,toolName=use?.tool||result?.tool||"工具";
-  const isTerminal=toolName.toLowerCase()==="bash"||toolName.startsWith("shell_");
-  const state=toolCallState(use,result);
-  const stopped=state==='stopped';
-  const running=state==='running';
-  const raw=use&&use.summary.startsWith(toolName+' ')?use.summary.slice(toolName.length).trimStart():use?.summary??'';
-  const invalidArguments=hasRejectedToolArguments(result, toolName);
-  const cmd=toolInputText(toolName,raw);
-  const status={running:'执行中…',unknown:'结果未记录',completed:'已完成',failed:toolFailureLabel(result,toolName)??'失败',stopped:'已停止'}[state];
-  const statusClass=state==='completed'?'text-[var(--status-success)]':state==='failed'?'text-destructive':'text-muted-foreground';
-  const StatusIcon=state==='completed'?CheckIcon:state==='failed'?XIcon:state==='stopped'?CircleStopIcon:CircleHelpIcon;
-  const parts=[...(invalidArguments?[{step:result!,label:'工具回报的原始参数',field:'arguments' as const}]:use?[{step:use,label:isTerminal?'命令':'调用参数',field:'detail' as const}]:[]),...(result?[{step:result,field:'detail' as const,label:stopped?'输出（已停止）':result.is_error?'输出 ✕':'输出 ✓'}]:[])];
-  return <div ref={root} data-source-call={focused||undefined} data-activity-id={use?.seq??result?.seq} data-terminal={isTerminal} data-tool-status={state} className={cn('execution-tool',focused&&'rounded-md border border-primary bg-accent/30 p-2')}>
-    {focused&&<Badge variant="outline">{focusLabel}</Badge>}
-    <button type="button" onClick={()=>setOpen(v=>!v)} aria-expanded={open} aria-controls={panelId} aria-busy={running} title={toolName} className="execution-process-trigger">
-      <span className="mt-0.5 text-muted-foreground">{open?<ChevronDown className="size-3"/>:<ChevronRight className="size-3"/>}</span>
-      {running?<ProcessGlyph active/>:<StatusIcon aria-hidden="true" className={cn('execution-tool-status-icon',statusClass)}/>}{showWorker&&<span className={chip(group.worker)}>{group.worker}</span>}
-      <span className="shrink-0">{isTerminal?'终端':toolName}</span>
-      {cmd&&<span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">{isTerminal?'$ ':''}{cmd}</span>}
-      <span className={cn('ml-auto shrink-0 font-medium',statusClass)}>{status}</span>
-    </button>
-    {open&&<div id={panelId} data-search-body className="execution-tool-detail"><div className="execution-terminal-surface" data-terminal={isTerminal}>
-      {parts.map(({step,label,field})=><section key={`${step.seq}:${field??'detail'}`} data-search-activity={step.seq} className="execution-terminal-part" aria-label={label}>
-        <div className="execution-terminal-label">{label}</div>
-        <ActivityBody step={step} field={field} onReady={located} copy copyText={(text,complete)=>complete&&step===use&&focusLabel!=='搜索结果'?toolInputText(toolName,text):text} render={(text,complete)=><pre>{complete&&step===use&&focusLabel!=='搜索结果'?toolInputText(toolName,text):text}</pre>}/>
-      </section>)}
-    </div></div>}
-  </div>;
+  const [open, setOpen] = React.useState(!!focused);
+  const root = React.useRef<HTMLDivElement>(null);
+  const { use, result } = group;
+  const toolName = use?.tool ?? result?.tool ?? "工具";
+  const isTerminal = toolName.toLowerCase() === "bash" || toolName.startsWith("shell_");
+  const receiptState = toolCallState(use, result);
+  let state = receiptState;
+  if (live && use && !result && state === "unknown") state = "running";
+  if (!live && state === "running") state = "unknown";
+  const running = state === "running" && live;
+  const status = {
+    running: "执行中",
+    unknown: "结果未记录",
+    completed: "已完成",
+    failed: toolFailureLabel(result, toolName) ?? "失败",
+    stopped: "已停止",
+  }[state];
+  const preview = toolPreview(use, toolName);
+  const invalidArguments = hasRejectedToolArguments(result, toolName);
+  const parts = [
+    ...(invalidArguments && result
+      ? [{ step: result, label: "工具回报的原始参数", field: "arguments" as const }]
+      : use
+        ? [{ step: use, label: isTerminal ? "命令" : "调用参数", field: "detail" as const }]
+        : []),
+    ...(result
+      ? [{ step: result, field: "detail" as const, label: state === "stopped" ? "输出（已停止）" : "输出" }]
+      : []),
+  ];
+  React.useEffect(() => {
+    if (focused) setOpen(true);
+  }, [focused]);
+  const located = React.useCallback(() => {
+    if (focused)
+      requestAnimationFrame(() => {
+        if (root.current) onLocated?.(root.current);
+      });
+  }, [focused, onLocated]);
+
+  return (
+    <Collapsible
+      ref={root}
+      open={open}
+      onOpenChange={setOpen}
+      data-source-call={focused}
+      data-activity-id={use?.seq ?? result?.seq}
+      data-tool-status={state}
+      className="conversation-tool"
+    >
+      {focused && <Badge variant="outline">{focusLabel}</Badge>}
+      <CollapsibleTrigger className="conversation-tool-trigger" aria-busy={running} title={`${toolName} · ${status}`}>
+        <span className="conversation-tool-name">{toolName}</span>
+        <span className="conversation-tool-preview">{preview}</span>
+        {(state === "failed" || state === "stopped") && <span>{status}</span>}
+        <ActivityClock
+          start={use?.ts}
+          recorded={result?.metadata?.duration_ms}
+          live={running}
+          minimum={running ? 0 : 100}
+          precision={1}
+        />
+        <ChevronDown aria-hidden="true" />
+      </CollapsibleTrigger>
+      <CollapsibleContent className="conversation-tool-output">
+        {open &&
+          parts.map(({ step, label, field }) => (
+            <section key={`${step.seq}:${field}`} data-search-body data-search-activity={step.seq} aria-label={label}>
+              <div className="conversation-tool-label">{label}</div>
+              <ActivityBody
+                step={step}
+                field={field}
+                onReady={located}
+                copy
+                copyText={(body, complete) =>
+                  complete && step === use && focusLabel !== "搜索结果" ? toolInputText(toolName, body) : body
+                }
+                render={(body, complete) => (
+                  <pre>
+                    {complete && step === use && focusLabel !== "搜索结果" ? toolInputText(toolName, body) : body}
+                  </pre>
+                )}
+              />
+            </section>
+          ))}
+      </CollapsibleContent>
+    </Collapsible>
+  );
 }
 
-// MessageBlock renders a coalesced agent message (merged streaming text/thinking/
-// result fragments into one block) so the conversation reads as messages, not rows.
-function MessageBlock({group,showWorker}:{group:Extract<Group,{type:"msg"}>;getDetail:(seq:number)=>Promise<string>;showWorker?:boolean}) {
- const [open,setOpen]=React.useState(false),executing=React.useContext(ExecutionLiveContext);
- const thinking=group.steps.some(s=>s.kind==='thinking');
- const body=processPreview(group.steps);
- return <Collapsible open={open} onOpenChange={setOpen} className="execution-thought">
-  <CollapsibleTrigger className="execution-process-trigger"><ChevronRight className={cn('execution-chevron',open&&'rotate-90')}/>
-   {thinking?<ProcessGlyph active={executing&&group.steps.some(s=>s.streaming)}/>:<MessageSquare/>}
-   {showWorker&&<span className={chip(group.worker)}>{group.worker}</span>}
-   <span className="min-w-0 truncate">{body}</span>
-   {thinking&&<span className="execution-thought-hint shrink-0">· 含推理</span>}
-  </CollapsibleTrigger>
-  <CollapsibleContent className="execution-thought-detail">{open&&<div data-search-body className="flex flex-col gap-3">
-   {group.steps.map(step=><section key={`${step.seq}:${step.stream_id??''}`} className="min-w-0">
-    <div className="execution-thought-label">【{step.kind==='thinking'?'推理':'正文'}】</div>
-    <ActivityBody step={step} copy/>
-   </section>)}
-  </div>}</CollapsibleContent>
- </Collapsible>;
+function ThinkingBlock({
+  step,
+  nextText,
+  live,
+  focused,
+  onLocated,
+}: {
+  step: Activity;
+  nextText?: Activity;
+  live?: boolean;
+  focused?: boolean;
+  onLocated?: (el: HTMLElement, explicit?: boolean) => void;
+}) {
+  const [open, setOpen] = React.useState(!!focused);
+  const root = React.useRef<HTMLDivElement>(null);
+  const preview = (step.detail?.length ? step.detail : step.summary)
+    .trimStart()
+    .split(/\r?\n/, 1)[0]
+    ?.slice(0, 240)
+    .replace(/^(?:#{1,6}\s+|>\s*)/, "")
+    .replace(/[*_`]+/g, "")
+    .trim();
+  const active = !!(live && step.streaming && !nextText);
+  const until = nextText && Date.parse(nextText.ts) > Date.parse(step.ts) ? nextText.ts : undefined;
+  React.useEffect(() => {
+    if (focused) setOpen(true);
+  }, [focused]);
+  const located = React.useCallback(() => {
+    if (focused)
+      requestAnimationFrame(() => {
+        if (root.current) onLocated?.(root.current);
+      });
+  }, [focused, onLocated]);
+
+  return (
+    <Collapsible
+      ref={root}
+      open={open}
+      onOpenChange={setOpen}
+      className="conversation-thinking"
+      data-activity-id={step.seq}
+      data-thinking-active={active}
+      data-source-call={focused}
+    >
+      <div className="conversation-thinking-row">
+        <CollapsibleTrigger
+          className="conversation-thinking-trigger"
+          aria-label={preview ? `思考 · ${preview}` : "思考"}
+          title="思考"
+        >
+          <Lightbulb aria-hidden="true" />
+          {!open && <span>{preview || "…"}</span>}
+        </CollapsibleTrigger>
+        <CollapsibleContent className="conversation-thinking-content">
+          {open && (
+            <div data-search-body>
+              <ActivityBody step={step} onReady={located} />
+            </div>
+          )}
+        </CollapsibleContent>
+        <ActivityClock start={step.ts} end={until} recorded={step.metadata?.duration_ms} live={active} />
+      </div>
+    </Collapsible>
+  );
 }
 
-// UserRow renders a right-aligned chat bubble: either a human turn (the message you
-// sent the main agent) or, in a worker session, the LLM-generated intent that leads
-// it (intent=true) — same bubble, but a target icon instead of the human avatar.
-// summary is a truncated first line, so the full message is pulled from the detail
-// and shown in full (bubble is whitespace-pre-wrap, so long/multi-line text wraps).
-// fmtBytes renders a human file size for attachment chips.
 function fmtBytes(n: number): string {
   if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MB`;
   if (n >= 1 << 10) return `${(n / (1 << 10)).toFixed(1)} KB`;
@@ -328,256 +433,962 @@ function parseUserBody(body: string): { text: string; attachments: MsgAttachment
   return { text: body, attachments: [] };
 }
 
-function UserRow({step,intent}:{step:Activity;intent?:boolean;getDetail:(seq:number)=>Promise<string>}) {
- const Icon=intent?CrosshairIcon:UserIcon,[ref,inView]=useInView();
- return <Message ref={ref} data-activity-id={step.seq} align="end" className="mt-3 mb-2">
-  <MessageAvatar><Icon className="size-3.5 text-primary"/></MessageAvatar>
-  <MessageContent className="w-fit max-w-[85%] items-end gap-1.5">
-   <ActivityBody step={step} enabled={inView} render={(body,complete)=>{
-    const parsed=complete?parseUserBody(body):{text:body,attachments:[]};
-    const attachments=step.metadata?.attachments??parsed.attachments;
-    return <>{attachments.length>0&&<div className="flex min-w-0 max-w-full flex-wrap justify-end gap-1.5">{attachments.map(a=><Attachment key={a.path} state="done" size="xs" title={a.path}>
-     <AttachmentMedia><PaperclipIcon/></AttachmentMedia><AttachmentContent><AttachmentTitle>{a.name}</AttachmentTitle><AttachmentDescription>{fmtBytes(a.size)}</AttachmentDescription></AttachmentContent>
-    </Attachment>)}</div>}
-    {parsed.text&&<Bubble variant="outline" align="end" className="conversation-user-bubble max-w-full"><BubbleContent className="whitespace-pre-wrap [overflow-wrap:anywhere]">{parsed.text}</BubbleContent></Bubble>}</>;
-   }}/>
-   <MessageFooter><ActivityTime ts={step.ts}/></MessageFooter>
-  </MessageContent>
- </Message>;
-}
-function AnswerBlock({step}:{step:Activity;getDetail:(seq:number)=>Promise<string>}) {
- const [ref,inView]=useInView();
- return <div ref={ref} data-activity-id={step.seq} className="min-w-0 [overflow-wrap:anywhere]">
-  <ActivityBody step={step} enabled={inView} render={text=>step.is_error&&!step.metadata?.worker_feedback?<span className="whitespace-pre-wrap text-destructive">{text}</span>:<Markdown text={text}/>}/>
- </div>;
-}
-function LocatedActivity({step,onLocated}:{step:Activity;getDetail:(seq:number)=>Promise<string>;onLocated?:(el:HTMLElement,explicit?:boolean)=>void}) {
- const root=React.useRef<HTMLDivElement>(null);
- const located=React.useCallback(()=>{requestAnimationFrame(()=>{if(root.current)onLocated?.(root.current);});},[onLocated]);
- return <div ref={root} data-activity-id={step.seq} className="min-w-0 rounded-md border border-primary p-2" data-search-body>
-  <ActivityBody step={step} onReady={located} render={text=><Markdown text={text}/>}/>
- </div>;
+function UserRow({
+  step,
+  getDetail,
+  focused,
+  onLocated,
+}: {
+  step: Activity;
+  getDetail: (seq: number) => Promise<string>;
+  focused?: boolean;
+  onLocated?: (el: HTMLElement, explicit?: boolean) => void;
+}) {
+  const [ref, inView] = useInView();
+  const located = React.useCallback(() => {
+    if (focused)
+      requestAnimationFrame(() => {
+        if (ref.current) onLocated?.(ref.current);
+      });
+  }, [focused, onLocated, ref]);
+  return (
+    <Message ref={ref} data-activity-id={step.seq} data-source-call={focused} align="end" className="conversation-user">
+      <MessageContent className="conversation-user-content">
+        <ActivityBody
+          step={step}
+          enabled={inView || focused}
+          onReady={located}
+          render={(body, complete) => {
+            const parsed = complete ? parseUserBody(body) : { text: body, attachments: [] };
+            const attachments = step.metadata?.attachments ?? parsed.attachments;
+            return (
+              <>
+                {attachments.length > 0 && (
+                  <div className="flex min-w-0 max-w-full flex-wrap justify-end gap-1.5">
+                    {attachments.map((a) => (
+                      <Attachment key={a.path} state="done" size="xs" title={a.path}>
+                        <AttachmentMedia>
+                          <PaperclipIcon />
+                        </AttachmentMedia>
+                        <AttachmentContent>
+                          <AttachmentTitle>{a.name}</AttachmentTitle>
+                          <AttachmentDescription>{fmtBytes(a.size)}</AttachmentDescription>
+                        </AttachmentContent>
+                      </Attachment>
+                    ))}
+                  </div>
+                )}
+                {parsed.text && (
+                  <Bubble variant="outline" align="end" className="conversation-user-bubble max-w-full">
+                    <BubbleContent>
+                      <Markdown text={parsed.text} preserveLineBreaks />
+                    </BubbleContent>
+                  </Bubble>
+                )}
+              </>
+            );
+          }}
+        />
+        <MessageFooter className="conversation-message-footer">
+          <CopyMessage
+            label="复制消息"
+            load={async () => {
+              const body = step.detail ?? step.summary;
+              if (step.seq > 0 && (step.detail === undefined || step.detail_truncated)) {
+                return parseUserBody(await getDetail(step.seq)).text;
+              }
+              return parseUserBody(body).text;
+            }}
+          />
+          <ActivityTime ts={step.ts} />
+        </MessageFooter>
+      </MessageContent>
+    </Message>
+  );
 }
 
-// ExecView renders an agent execution replay (planner / worker / main agent) in
-// the compact, grouped, expand-to-detail format — thinking, tool calls/results,
-// and (for the main agent) the human turns. Worker lane chips show only when the
-// view actually mixes agents.
-function ActivitySteps({
-  activity,
-  groups: preparedGroups,
-  collapseProcess = true,
-  taskId,
-  chat,
-  fetchDetail,
-  focusActivity,
+function AnswerBlock({ step }: { step: Activity }) {
+  const [ref, inView] = useInView();
+  return (
+    <div ref={ref} data-activity-id={step.seq} className="conversation-prose">
+      <ActivityBody
+        step={step}
+        enabled={inView}
+        render={(text) =>
+          step.is_error && !step.metadata?.worker_feedback ? (
+            <span className="whitespace-pre-wrap text-destructive">{text}</span>
+          ) : (
+            <Markdown text={text} streaming={step.streaming === true} />
+          )
+        }
+      />
+    </div>
+  );
+}
+function LocatedActivity({
+  step,
   onLocated,
-  focusLabel = "来源调用",
-  steeringExpanded = {},
-  onSteeringExpanded,
 }: {
-  steeringExpanded?: Record<number,boolean>;
-  onSteeringExpanded?: (seq:number,open:boolean)=>void;
+  step: Activity;
+  onLocated?: (el: HTMLElement, explicit?: boolean) => void;
+}) {
+  const root = React.useRef<HTMLDivElement>(null);
+  const located = React.useCallback(() => {
+    requestAnimationFrame(() => {
+      if (root.current) onLocated?.(root.current);
+    });
+  }, [onLocated]);
+  return (
+    <div
+      ref={root}
+      data-activity-id={step.seq}
+      className="min-w-0 rounded-md border border-primary p-2"
+      data-search-body
+    >
+      <ActivityBody step={step} onReady={located} render={(text) => <Markdown text={text} />} />
+    </div>
+  );
+}
+
+type ExecutionProps = {
   activity: Activity[];
-  groups?: Group[];
-  collapseProcess?: boolean;
   taskId?: string;
   chat?: boolean;
   fetchDetail?: (seq: number) => Promise<string>;
   focusActivity?: number;
   onLocated?: (el: HTMLElement, explicit?: boolean) => void;
   focusLabel?: string;
-}) {
-  const showWorker = new Set(activity.map((a) => a.worker)).size > 1;
-  // default detail fetcher: the task-scoped activity endpoint. The chat page passes
-  // its own (conversation-scoped) fetcher instead.
-  const getDetail = React.useCallback(
-    (seq: number) => (fetchDetail ? fetchDetail(seq) : api.activityDetail(seq, taskId).then((r) => r.detail ?? "")),
-    [fetchDetail, taskId],
+  live?: boolean;
+  scrollItems?: boolean;
+  pendingStatus?: string;
+  conversationId?: number;
+  model?: string;
+  onProcessInteraction?: React.MouseEventHandler<HTMLDivElement>;
+};
+
+type AssistantMessage = {
+  key: string;
+  blocks: Group[];
+  receipt?: Activity;
+};
+type TranscriptRow = { message: AssistantMessage } | { group: Group };
+
+function isAssistantBlock(group: Group) {
+  return (
+    group.type === "tool" ||
+    group.type === "answer" ||
+    (group.type === "block" && (group.step.kind === "thinking" || group.step.metadata?.response !== undefined))
   );
-  const renderGroup = (g: Group) =>
-        g.type === "human_input" ? <HumanInputCard key={g.key} id={g.step.metadata!.human_input_id!} question={g.step.summary} readOnly={g.step.inherited} activityId={g.key} focused={g.key===focusActivity} onLocated={onLocated}/> : g.type === "steering" ? (
-          <SteeringNotice key={"s"+g.key} step={g.step} getDetail={getDetail} expanded={steeringExpanded[g.key]??false} onExpandedChange={onSteeringExpanded!} focused={g.key===focusActivity} onLocated={onLocated}/>
-        ) : g.type === "round" && g.key === focusActivity ? (
-          <LocatedActivity
-            key={`located-${g.key}`}
-            step={activity.find((a) => a.seq === g.key)!}
-            getDetail={getDetail}
-            onLocated={onLocated}
-          />
-        ) : g.type === "round" ? (
-          <div key={"r" + g.key} className="my-2 flex items-center gap-2 text-[10px] font-medium text-muted-foreground">
-            <span className="h-px flex-1 bg-border" />
-            {g.label}
-            <span className="h-px flex-1 bg-border" />
-          </div>
-        ) : (g.type === "user" || g.type === "answer") && g.step.seq === focusActivity ? (
-          <LocatedActivity key={`located-${g.key}`} step={g.step} getDetail={getDetail} onLocated={onLocated} />
-        ) : g.type === "msg" && g.steps.some((s) => s.seq === focusActivity) ? (
-          <React.Fragment key={`located-${g.key}`}>
-            {g.steps.map((step) =>
-              step.seq === focusActivity ? (
-                <LocatedActivity key={step.seq} step={step} getDetail={getDetail} onLocated={onLocated} />
-              ) : (
-                <MessageBlock
-                  key={step.seq}
-                  group={{ ...g, steps: [step] }}
-                  getDetail={getDetail}
-                  showWorker={showWorker}
-                />
-              ),
-            )}
-          </React.Fragment>
-        ) : g.type === "user" ? (
-          <UserRow key={"u" + g.key} step={g.step} intent={g.intent} getDetail={getDetail} />
-        ) : g.type === "answer" ? (
-          <AnswerBlock key={groupKey(g)} step={g.step} getDetail={getDetail} />
-        ) : g.type === "tool" ? (
-          <ToolBlock
-            key={"t" + g.key}
-            group={g}
-            getDetail={getDetail}
-            showWorker={showWorker}
-            focused={!!focusActivity && (g.use?.seq === focusActivity || g.result?.seq === focusActivity)}
-            onLocated={onLocated}
-            focusLabel={focusLabel}
-          />
-         ) : (
-          <MessageBlock key={groupKey(g)} group={g} getDetail={getDetail} showWorker={showWorker} />
-        );
-  return <div className={cn("flex min-w-0 flex-col",collapseProcess&&"gap-4")}>
-    {transcriptParts(preparedGroups??groupSteps(activity),collapseProcess).map(part=>part.type==='process'
-      ? <ProcessSegment key={part.key} groups={part.groups} focusActivity={focusActivity}>
-          <ActivitySteps activity={activity} groups={part.groups} collapseProcess={false} taskId={taskId} chat={chat}
-            fetchDetail={fetchDetail} focusActivity={focusActivity} onLocated={onLocated} focusLabel={focusLabel}
-            steeringExpanded={steeringExpanded} onSteeringExpanded={onSteeringExpanded}/>
-        </ProcessSegment>
-      : <React.Fragment key={part.key}>{renderGroup(part.group)}</React.Fragment>)}
-  </div>;
 }
 
-type ExecutionProps = React.ComponentProps<typeof ActivitySteps> & {live?:boolean;scrollItems?:boolean;pendingStatus?:string;conversationId?:number;onProcessInteraction?:React.MouseEventHandler<HTMLDivElement>};
-const roleNames:Record<string,string>={mainagent:'Main',main:'Main',goals:'Goals',planner:'Planner',worker:'Worker',auto:'Auto',pentest:'Pentest',reporter:'Reporter',retester:'Retester'};
-function TurnDetails({summary,label,elapsed,conversationId,taskId}:{summary?:TurnSummary;label:string;elapsed:string;conversationId?:number;taskId?:string}){
-  const unknown='未记录',usage=summary?.usage;
-  const values:[string,React.ReactNode][]=[
-    ['开始时间',summary?.started_at?new Date(summary.started_at).toLocaleString('zh-CN'):unknown],['耗时',elapsed],
-    ['模式',({managed:'托管',manual:'手动',conversation:'独立会话'} as Record<string,string>)[summary?.mode??'']??unknown],
-    ['角色',roleNames[summary?.role??'']??summary?.role??unknown],
-    ...(conversationId?([['会话',`#${conversationId}`]] as [string,React.ReactNode][]):summary?.role==='mainagent'&&summary.main_seg!=null?([['会话',`主 Agent · #${summary.main_seg+1}`]] as [string,React.ReactNode][]):[]),
-    ['模型',summary?<TurnModels key={`${summary.turn_id}:${summary.data_revision??summary.updated_at}`} summary={summary} taskId={taskId} conversationId={conversationId}/>:unknown],
-    ['步骤',summary?.steps??unknown],['工具调用',summary?.tool_calls??unknown],['失败调用',summary?.failed_tool_calls??unknown],
-    ['总量',usage?`${usage.total.toLocaleString()}${usage.incomplete?'（部分用量未知）':''}`:unknown],
-    ...(usage?([['非缓存输入',usage.uncached_input?.toLocaleString('zh-CN')??'未知'],['缓存读取',usage.cache_read.toLocaleString('zh-CN')],['缓存写入',usage.cache_write.toLocaleString('zh-CN')],['输出',usage.output.toLocaleString('zh-CN')],
-      ['压缩请求 / Token',usage.compaction_requests===null?unknown:`${usage.compaction_requests} / ${usage.compaction_tokens}`],
-      ['失败或中断请求 / Token',usage.failed_requests===null?unknown:`${usage.failed_requests} / ${usage.failed_request_tokens}`]] as [string,React.ReactNode][]):[]),
-    ...(summary?.queue_ms!=null?([['执行前等待',`${(summary.queue_ms/1000).toFixed(1)} 秒`]] as [string,React.ReactNode][]):[]),
-    ...(summary?.intent_id?([['意图',`#${summary.intent_id}`]] as [string,React.ReactNode][]):[]),
+function assistantRows(groups: Group[], focused?: number): TranscriptRow[] {
+  const rows: TranscriptRow[] = [];
+  const streams = new Map<string, AssistantMessage>();
+  let current: AssistantMessage | undefined;
+  for (const group of groups) {
+    if (!isAssistantBlock(group)) {
+      rows.push({ group });
+      current = undefined;
+      continue;
+    }
+    const step = "step" in group ? group.step : undefined;
+    const stream = step?.stream_id ?? step?.metadata?.stream_id;
+    let existing = group.type === "tool" ? current : undefined;
+    if (stream) existing = streams.get(stream);
+    const message = existing ?? { key: stream ?? groupKey(group), blocks: [] };
+    if (!existing) {
+      rows.push({ message });
+      if (stream) streams.set(stream, message);
+    }
+    current = message;
+    if (step?.metadata?.response) message.receipt = step;
+    if (step?.metadata?.response && !step.summary && !step.detail && !step.detail_total_chars && step.seq !== focused)
+      continue;
+    // The persisted thinking row can arrive while its live text row still
+    // carries the earlier stream timestamp. Keep the blocks in response order.
+    if (stream && step?.kind === "thinking") message.blocks.unshift(group);
+    else message.blocks.push(group);
+  }
+  return rows.filter((row) => "group" in row || row.message.blocks.length > 0);
+}
+
+function usageValues(receipt: Activity | undefined) {
+  const response = receipt?.metadata?.response as { usage?: Record<string, unknown> } | undefined;
+  const usage = response?.usage;
+  return [
+    { symbol: "↑", label: "输入", value: usage?.input ?? receipt?.input_tokens },
+    { symbol: "↓", label: "输出", value: usage?.output ?? receipt?.output_tokens },
+    { symbol: "R", label: "缓存读取", value: usage?.cacheRead ?? receipt?.cache_read_tokens },
+    { symbol: "W", label: "缓存写入", value: usage?.cacheWrite ?? receipt?.cache_write_tokens },
+  ].filter(
+    (part): part is { symbol: string; label: string; value: number } =>
+      typeof part.value === "number" && Number.isFinite(part.value) && part.value > 0,
+  );
+}
+
+function responseModel(receipt?: Activity) {
+  const response = receipt?.metadata?.response as { model?: unknown } | undefined;
+  return typeof response?.model === "string" ? response.model : undefined;
+}
+
+function CopyMessage({ load, label }: { load: () => Promise<string>; label: string }) {
+  const [copied, setCopied] = React.useState(false);
+  React.useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  return (
+    <Button
+      variant="ghost"
+      size="icon-xs"
+      className="conversation-copy"
+      aria-label={label}
+      title={copied ? "已复制" : label}
+      onClick={async () => {
+        try {
+          const value = await load();
+          if (!value) return;
+          await navigator.clipboard.writeText(value);
+          setCopied(true);
+        } catch {
+          toast.error("复制失败");
+        }
+      }}
+    >
+      {copied ? <CheckIcon /> : <CopyIcon />}
+    </Button>
+  );
+}
+
+function AssistantHeader({ model, streamed }: { model?: string; streamed: Activity[] }) {
+  const [now, setNow] = React.useState(Date.now);
+  const start = React.useRef<{ time: number; tokens: number } | null>(null);
+  const measuring = streamed.some((step) => step.streaming);
+  React.useEffect(() => {
+    if (!measuring) return;
+    const timer = setInterval(() => setNow(Date.now()), 300);
+    return () => {
+      clearInterval(timer);
+      start.current = null;
+    };
+  }, [measuring]);
+  const tokens = measuring
+    ? streamed.reduce((sum, step) => {
+        const body = step.detail || step.summary;
+        const cjk = body.match(/[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af]/g)?.length ?? 0;
+        return (
+          sum +
+          cjk +
+          Math.ceil((body.length - cjk) / 4) +
+          Math.ceil(Math.max(0, (step.detail_total_chars ?? 0) - body.length) / 4)
+        );
+      }, 0)
+    : 0;
+  React.useEffect(() => {
+    if (tokens > 0 && !start.current) start.current = { time: Date.now(), tokens };
+  }, [tokens]);
+  const elapsed = start.current ? (now - start.current.time) / 1000 : 0;
+  const speed = start.current && elapsed > 0.5 ? Math.max(0, (tokens - start.current.tokens) / elapsed) : null;
+  if (!model && !tokens) return null;
+  return (
+    <header className="conversation-assistant-header">
+      {model && (
+        <span className="truncate" title={model}>
+          {model}
+        </span>
+      )}
+      {tokens > 0 && <span title="估算输出量">↓{compactNumber(tokens).toLowerCase()}</span>}
+      {speed !== null && (
+        <span
+          className="conversation-stream-rate"
+          data-speed={speed >= 50 ? "fastest" : speed >= 30 ? "fast" : speed >= 15 ? "medium" : "slow"}
+        >
+          {speed.toFixed(1)} t/s
+        </span>
+      )}
+    </header>
+  );
+}
+
+function ActivitySteps({
+  rows,
+  receipts,
+  model,
+  live,
+  final,
+  fallbackTimestamp,
+  finalStream,
+  focusActivity,
+  onLocated,
+  focusLabel,
+  getDetail,
+  steeringExpanded,
+  onSteeringExpanded,
+}: {
+  rows: TranscriptRow[];
+  receipts: Map<string, Activity>;
+  model?: string;
+  live?: boolean;
+  final?: boolean;
+  fallbackTimestamp?: string;
+  finalStream?: string;
+  focusActivity?: number;
+  onLocated?: (el: HTMLElement, explicit?: boolean) => void;
+  focusLabel?: string;
+  getDetail: (seq: number) => Promise<string>;
+  steeringExpanded: Record<number, boolean>;
+  onSteeringExpanded: (seq: number, open: boolean) => void;
+}) {
+  function renderGroup(group: Group, nextText?: Activity) {
+    const focused = focusActivity !== undefined && groupActivities(group).some((s) => s.seq === focusActivity);
+    if (group.type === "tool")
+      return <ToolBlock group={group} live={live} focused={focused} onLocated={onLocated} focusLabel={focusLabel} />;
+    if (group.type === "round")
+      return focused ? (
+        <LocatedActivity step={group.step} onLocated={onLocated} />
+      ) : (
+        <div className="conversation-notice" data-activity-id={group.step.seq}>
+          {group.step.summary || "新一轮"}
+        </div>
+      );
+    const step = group.step;
+    if (group.type === "human_input")
+      return (
+        <HumanInputCard
+          id={step.metadata!.human_input_id!}
+          question={step.summary}
+          readOnly={step.inherited}
+          activityId={step.seq}
+          focused={focused}
+          onLocated={onLocated}
+        />
+      );
+    if (group.type === "steering")
+      return (
+        <SteeringNotice
+          step={step}
+          getDetail={getDetail}
+          expanded={steeringExpanded[step.seq] ?? false}
+          onExpandedChange={onSteeringExpanded}
+          focused={focused}
+          onLocated={onLocated}
+        />
+      );
+    if (group.type === "user")
+      return <UserRow step={step} getDetail={getDetail} focused={focused} onLocated={onLocated} />;
+    if (step.kind === "thinking")
+      return <ThinkingBlock step={step} live={live} nextText={nextText} focused={focused} onLocated={onLocated} />;
+    if (focused) return <LocatedActivity step={step} onLocated={onLocated} />;
+    if (group.type === "answer") return <AnswerBlock step={step} />;
+    return (
+      <div className="conversation-notice" data-activity-id={step.seq}>
+        <ActivityBody step={step} />
+      </div>
+    );
+  }
+
+  return (
+    <div className="conversation-rows">
+      {rows.map((row) => {
+        if ("group" in row) return <React.Fragment key={groupKey(row.group)}>{renderGroup(row.group)}</React.Fragment>;
+        const { message } = row;
+        const receipt = message.receipt ?? receipts.get(message.key);
+        const streaming = message.blocks.some((block) => groupActivities(block).some((step) => step.streaming));
+        const usage = !streaming && (final || message.key !== finalStream) ? usageValues(receipt) : [];
+        const textBlocks = message.blocks.flatMap((block) => (block.type === "answer" ? [block.step] : []));
+        const nextText = textBlocks[0];
+        const streamed = live
+          ? message.blocks.flatMap(groupActivities).filter((step) => step.kind === "thinking" || step.kind === "text")
+          : [];
+        const time = final ? (fallbackTimestamp ?? textBlocks.at(-1)?.ts) : undefined;
+        const name = responseModel(receipt) ?? model;
+        return (
+          <section className="conversation-assistant" key={`reply:${message.key}`} data-message-role="assistant">
+            <AssistantHeader model={name} streamed={streamed} />
+            <div className="conversation-assistant-blocks">
+              {message.blocks.map((block) => (
+                <React.Fragment key={groupKey(block)}>{renderGroup(block, nextText)}</React.Fragment>
+              ))}
+            </div>
+            {!streaming && (usage.length > 0 || time || textBlocks.length > 0) && (
+              <MessageFooter className="conversation-message-footer conversation-assistant-footer">
+                {usage.map((part) => (
+                  <span key={part.symbol} title={`${part.label} ${part.value.toLocaleString("zh-CN")}`}>
+                    {part.symbol}
+                    {compactNumber(part.value).toLowerCase()}
+                  </span>
+                ))}
+                {textBlocks.length > 0 && (
+                  <CopyMessage
+                    label="复制答复"
+                    load={async () => {
+                      const bodies = await Promise.all(
+                        textBlocks.map((step) =>
+                          step.seq > 0 && (step.detail === undefined || step.detail_truncated)
+                            ? getDetail(step.seq)
+                            : (step.detail ?? step.summary),
+                        ),
+                      );
+                      return bodies.join("\n\n");
+                    }}
+                  />
+                )}
+                {time && <ActivityTime ts={time} />}
+              </MessageFooter>
+            )}
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+const roleNames: Record<string, string> = {
+  mainagent: "Main",
+  main: "Main",
+  goals: "Goals",
+  planner: "Planner",
+  worker: "Worker",
+  auto: "Auto",
+  pentest: "Pentest",
+  reporter: "Reporter",
+  retester: "Retester",
+};
+function TurnDetails({
+  summary,
+  label,
+  elapsed,
+  conversationId,
+  taskId,
+}: {
+  summary?: TurnSummary;
+  label: string;
+  elapsed: string;
+  conversationId?: number;
+  taskId?: string;
+}) {
+  const unknown = "未记录",
+    usage = summary?.usage;
+  const values: [string, React.ReactNode][] = [
+    ["开始时间", summary?.started_at ? new Date(summary.started_at).toLocaleString("zh-CN") : unknown],
+    ["耗时", elapsed],
+    [
+      "模式",
+      ({ managed: "托管", manual: "手动", conversation: "独立会话" } as Record<string, string>)[summary?.mode ?? ""] ??
+        unknown,
+    ],
+    ["角色", roleNames[summary?.role ?? ""] ?? summary?.role ?? unknown],
+    ...(conversationId
+      ? ([["会话", `#${conversationId}`]] as [string, React.ReactNode][])
+      : summary?.role === "mainagent" && summary.main_seg != null
+        ? ([["会话", `主 Agent · #${summary.main_seg + 1}`]] as [string, React.ReactNode][])
+        : []),
+    [
+      "模型",
+      summary ? (
+        <TurnModels
+          key={`${summary.turn_id}:${summary.data_revision ?? summary.updated_at}`}
+          summary={summary}
+          taskId={taskId}
+          conversationId={conversationId}
+        />
+      ) : (
+        unknown
+      ),
+    ],
+    ["步骤", summary?.steps ?? unknown],
+    ["工具调用", summary?.tool_calls ?? unknown],
+    ["失败调用", summary?.failed_tool_calls ?? unknown],
+    ["总量", usage ? `${usage.total.toLocaleString()}${usage.incomplete ? "（部分用量未知）" : ""}` : unknown],
+    ...(usage
+      ? ([
+          ["非缓存输入", usage.uncached_input?.toLocaleString("zh-CN") ?? "未知"],
+          ["缓存读取", usage.cache_read.toLocaleString("zh-CN")],
+          ["缓存写入", usage.cache_write.toLocaleString("zh-CN")],
+          ["输出", usage.output.toLocaleString("zh-CN")],
+          [
+            "压缩请求 / Token",
+            usage.compaction_requests === null ? unknown : `${usage.compaction_requests} / ${usage.compaction_tokens}`,
+          ],
+          [
+            "失败或中断请求 / Token",
+            usage.failed_requests === null ? unknown : `${usage.failed_requests} / ${usage.failed_request_tokens}`,
+          ],
+        ] as [string, React.ReactNode][])
+      : []),
+    ...(summary?.queue_ms != null
+      ? ([["执行前等待", `${(summary.queue_ms / 1000).toFixed(1)} 秒`]] as [string, React.ReactNode][])
+      : []),
+    ...(summary?.intent_id ? ([["意图", `#${summary.intent_id}`]] as [string, React.ReactNode][]) : []),
   ];
-  return <Popover><PopoverTrigger asChild><Button variant="ghost" size="icon-sm" aria-label="执行详情"><InfoIcon/></Button></PopoverTrigger>
-    <PopoverContent align="start" collisionPadding={12} className="w-80 max-w-[calc(100vw-24px)] max-h-[var(--radix-popover-content-available-height)] overflow-hidden p-4">
-      <PopoverHeader><PopoverTitle>执行详情</PopoverTitle><PopoverDescription>{label} · 仅统计本轮执行</PopoverDescription></PopoverHeader>
-      <Separator/>
-      <dl className="flex min-h-0 max-h-[60vh] flex-col gap-3 overflow-y-auto">{values.map(([name,value])=><div key={name} className="flex items-start justify-between gap-6"><dt className="shrink-0 text-muted-foreground">{name}</dt><dd className="min-w-0 text-right break-words">{value}</dd></div>)}</dl>
-      <p className="text-xs text-muted-foreground">{TOKEN_USAGE_NOTE} 一步为一次模型响应。压缩和失败请求的已知用量已包含在总量中。</p>
-    </PopoverContent>
-  </Popover>;
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button variant="ghost" size="icon-sm" aria-label="执行详情">
+          <InfoIcon />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        collisionPadding={12}
+        className="w-80 max-w-[calc(100vw-24px)] max-h-[var(--radix-popover-content-available-height)] overflow-hidden p-4"
+      >
+        <PopoverHeader>
+          <PopoverTitle>执行详情</PopoverTitle>
+          <PopoverDescription>{label} · 仅统计本轮执行</PopoverDescription>
+        </PopoverHeader>
+        <Separator />
+        <dl className="flex min-h-0 max-h-[60vh] flex-col gap-3 overflow-y-auto">
+          {values.map(([name, value]) => (
+            <div key={name} className="flex items-start justify-between gap-6">
+              <dt className="shrink-0 text-muted-foreground">{name}</dt>
+              <dd className="min-w-0 text-right break-words">{value}</dd>
+            </div>
+          ))}
+        </dl>
+        <p className="text-xs text-muted-foreground">
+          {TOKEN_USAGE_NOTE} 一步为一次模型响应。压缩和失败请求的已知用量已包含在总量中。
+        </p>
+      </PopoverContent>
+    </Popover>
+  );
 }
-function ExecutionTurn({turn,summary,latest,onProcessInteraction,...props}:ExecutionProps&{turn:ReturnType<typeof conversationTurns>[number];summary?:TurnSummary;latest:boolean}){
-  const inputs=React.useContext(HumanInputsContext);
-  const getDetail=React.useCallback((seq:number)=>props.fetchDetail?props.fetchDetail(seq):api.activityDetail(seq,props.taskId).then(r=>r.detail??''),[props.fetchDetail,props.taskId]);
-  const last=turn.steps.at(-1)!;
-  const terminal=turn.steps.findLast(s=>isLifecycle(s)||s.metadata?.event_type==='outcome');
+function ExecutionTurn({
+  turn,
+  summary,
+  latest,
+  promptTime,
+  onProcessInteraction,
+  ...props
+}: Omit<ExecutionProps, "activity"> & {
+  turn: ReturnType<typeof conversationTurns>[number];
+  summary?: TurnSummary;
+  latest: boolean;
+  promptTime?: string;
+}) {
+  const inputs = React.useContext(HumanInputsContext);
+  const getDetail = React.useCallback(
+    (seq: number) =>
+      props.fetchDetail ? props.fetchDetail(seq) : api.activityDetail(seq, props.taskId).then((r) => r.detail ?? ""),
+    [props.fetchDetail, props.taskId],
+  );
+  const last = turn.steps.at(-1)!;
+  const terminal = turn.steps.findLast((s) => isLifecycle(s) || s.metadata?.event_type === "outcome");
   // A durable terminal activity may arrive before its summary in the same SSE batch.
-  const receiptStatus=terminal && (terminal.metadata?.status ?? legacyReceiptStatus(terminal));
-  const status=summary?.revision && summary.revision>=(terminal?.seq??0) && summary.status!=='unknown'
-    ? summary.status : receiptStatus ?? summary?.status;
-  const ended=!!terminal||!!status&&!['running','unknown','awaiting_confirmation'].includes(status);
-  const streaming=turn.steps.some(s=>s.streaming);
-  const waiting=!ended&&props.pendingStatus!=='stopping'&&(props.pendingStatus==='human_input'&&latest||inputs?.items.some(r=>r.status==='pending'&&turn.steps.some(s=>s.metadata?.human_input_id===r.id)));
-  const live=!ended&&(waiting||streaming||(props.live&&latest)||status==='running');
-  const interrupted=status==='interrupted';
-  const failed=terminal?.is_error||status==='failed'||status==='blocked';
-  const label=waiting?'等待人工输入':status==='awaiting_confirmation'?'等待宿主确认':!ended&&props.pendingStatus&&latest?'等待停止确认':
-    status==='paused'?'已暂停':status==='timeout'?'超时':status==='exhausted'?'预算耗尽':
-    ['stopped','cancelled','canceled','aborted'].includes(status??'')?'已停止':interrupted?'执行已中断':
-    failed?'失败':status==='completed'||status==='done'?'已完成':ended?'已结束':live?'运行中':'历史记录';
-  const [now,setNow]=React.useState(Date.now);
-  React.useEffect(()=>{if(!live)return;const timer=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(timer);},[live]);
-  const elapsed=durationLabel(summary?.started_at??null,summary?.finished_at??terminal?.ts??null,now);
-  const {final,process:rawProcess}=turnParts(turn.steps,summary);
-  const planning=plannerRoundView(turn.steps,summary,live,ended);
-  const showPlanningReport=!!(ended&&planning&&props.taskId&&!props.conversationId&&!last.inherited&&!last.source_task_id);
-  const reportTurn=summary?.turn_id??turn.steps.map(turnID).find(Boolean);
-  const process=planning?rawProcess.filter(a=>!isPlannerBoundary(a)):rawProcess;
-  const [steeringExpanded,setSteeringExpanded]=React.useState<Record<number,boolean>>({});
-  const onSteeringExpanded=React.useCallback((seq:number,open:boolean)=>setSteeringExpanded(old=>({...old,[seq]:open})),[]);
-  React.useEffect(()=>{if(props.focusActivity!=null)onSteeringExpanded(props.focusActivity,true);},[props.focusActivity,onSteeringExpanded]);
-  const focus=props.focusActivity;
-  const stepProps={...props,steeringExpanded,onSteeringExpanded};
-  // Search can reveal the original duplicate receipt without corrupting the normal assembly.
-  const focusedOriginal=turn.steps.find(s=>s.seq===focus&&!(planning&&isPlannerBoundary(s)));
-  const processSteps=focusedOriginal&&focusedOriginal.seq!==final?.seq&&!process.some(s=>s.seq===focus)?[...process,focusedOriginal].sort((a,b)=>a.seq-b.seq):process;
-  const errorText=summary?.error??(failed?terminal?.detail||terminal?.summary:undefined);
-  const statusClass=cn('execution-status',failed||status==='exhausted'?'text-destructive':live?'text-[var(--status-warning)]':status==='completed'||status==='done'?'text-[var(--status-success)]':'text-muted-foreground');
-  const hasProse=!!final||processSteps.some(s=>['text','assistant','result'].includes(s.kind));
-  async function copy(){try{const entries=final?[final]:processSteps.filter(s=>['text','assistant','result'].includes(s.kind));const bodies=await Promise.all(entries.map(s=>s.seq>0&&(s.detail===undefined||s.detail_truncated)?getDetail(s.seq):Promise.resolve(s.detail??s.summary)));await navigator.clipboard.writeText(bodies.join('\n\n'));toast.success('已复制');}catch{toast.error('复制失败');}}
-  if(turn.steps.every(isSteering))return <ActivitySteps {...stepProps} activity={turn.steps}/>;
-  if(turn.user)return <UserRow step={last} intent={last.kind==='intent'} getDetail={getDetail}/>;
-  if(last.metadata?.worker_feedback||last.worker==='system')return <Message align="start"><MessageContent><Bubble variant="muted"><BubbleContent><ActivitySteps {...stepProps} activity={turn.steps}/></BubbleContent></Bubble></MessageContent></Message>;
-  return <ExecutionLiveContext.Provider value={live}><Message className="neo-execution-turn" data-turn-id={turn.key} data-run-status={label} align="start" onClickCapture={onProcessInteraction}><MessageContent>
-    {planning&&<PlannerRoundMarker round={planning} focusActivity={focus} onLocated={props.onLocated}/> }
-    <Bubble variant="ghost" className="w-full max-w-full"><BubbleContent className="execution-body flex w-full min-w-0 flex-col">
-      <div className="execution-status-bar"><span role="status" className={statusClass}><span className="execution-status-dot" aria-hidden="true"/>{label}</span><span aria-hidden="true" className="text-muted-foreground">/</span><span className="text-muted-foreground tabular-nums">{elapsed}</span><TurnDetails summary={summary} label={label} elapsed={elapsed} conversationId={props.conversationId} taskId={props.taskId}/></div>
-      {live&&!streaming&&!waiting&&<WorkingIndicator/>}
-      {processSteps.length>0&&<ActivitySteps {...stepProps} activity={processSteps}/>}
-      {errorText&&!final&&<Collapsible className="min-w-0">
-        <CollapsibleTrigger asChild><Button variant="ghost" className="execution-group-trigger justify-start px-0 text-destructive"><ChevronRight/>查看错误详情</Button></CollapsibleTrigger>
-        <CollapsibleContent><Alert variant={failed||status==='exhausted'?'destructive':'default'}><AlertDescription>{errorText}</AlertDescription></Alert></CollapsibleContent>
-      </Collapsible>}
-      {!hasProse&&!live&&<p className="text-sm text-muted-foreground">本轮未记录文字回复</p>}
-      {showPlanningReport&&<PlannerReport key={reportTurn??turn.key} task={props.taskId!} turn={reportTurn}
-        revision={summary?.data_revision??summary?.revision??terminal?.seq}/>}
-      {final&&(showPlanningReport
-        ? <Collapsible key={focus===final.seq?"focused-receipt":"receipt"} defaultOpen={focus===final.seq}>
-            <CollapsibleTrigger asChild><Button variant="ghost" className="execution-group-trigger justify-start px-0"><ChevronRight/>原始规划回执</Button></CollapsibleTrigger>
-            <CollapsibleContent data-final-answer="true"><ActivitySteps {...stepProps} activity={[final]}/></CollapsibleContent>
+  const receiptStatus = terminal && (terminal.metadata?.status ?? legacyReceiptStatus(terminal));
+  const status =
+    summary?.revision && summary.revision >= (terminal?.seq ?? 0) && summary.status !== "unknown"
+      ? summary.status
+      : (receiptStatus ?? summary?.status);
+  const ended = !!terminal || (!!status && !["running", "unknown", "awaiting_confirmation"].includes(status));
+  const streaming = turn.steps.some((s) => s.streaming);
+  const waiting =
+    !ended &&
+    props.pendingStatus !== "stopping" &&
+    ((props.pendingStatus === "human_input" && latest) ||
+      inputs?.items.some((r) => r.status === "pending" && turn.steps.some((s) => s.metadata?.human_input_id === r.id)));
+  const live = !ended && (waiting || streaming || (props.live && latest) || status === "running");
+  const interrupted = status === "interrupted";
+  const failed = terminal?.is_error || status === "failed" || status === "blocked";
+  const label = waiting
+    ? "等待人工输入"
+    : status === "awaiting_confirmation"
+      ? "等待宿主确认"
+      : !ended && props.pendingStatus && latest
+        ? "等待停止确认"
+        : status === "paused"
+          ? "已暂停"
+          : status === "timeout"
+            ? "超时"
+            : status === "exhausted"
+              ? "预算耗尽"
+              : ["stopped", "cancelled", "canceled", "aborted"].includes(status ?? "")
+                ? "已停止"
+                : interrupted
+                  ? "执行已中断"
+                  : failed
+                    ? "失败"
+                    : status === "completed" || status === "done"
+                      ? "已完成"
+                      : ended
+                        ? "已结束"
+                        : live
+                          ? "运行中"
+                          : "历史记录";
+  const started = promptTime ?? summary?.started_at ?? (turn.steps.length > 1 ? turn.steps[0]?.ts : null);
+  const finished = summary?.finished_at ?? terminal?.ts ?? (!live ? last.ts : null);
+  const elapsed = durationLabel(started, finished, Date.now());
+  const turnDuration = started && finished ? Date.parse(finished) - Date.parse(started) : NaN;
+  const { final: projectedFinal, process: rawProcess } = turnParts(turn.steps, summary);
+  const planning = plannerRoundView(turn.steps, summary, live, ended);
+  const showPlanningReport = !!(
+    ended &&
+    planning &&
+    props.taskId &&
+    !props.conversationId &&
+    !last.inherited &&
+    !last.source_task_id
+  );
+  const reportTurn = summary?.turn_id ?? turn.steps.map(turnID).find(Boolean);
+  const process = planning ? rawProcess.filter((a) => !isPlannerBoundary(a)) : rawProcess;
+  const bodyPresent = (step: Activity) => [step.detail, step.summary, step.detail_total_chars].some(Boolean);
+  const lastAnswer = process.findLast((step) =>
+    ["text", "assistant", "result", "tool_use", "tool_result"].includes(step.kind),
+  );
+  const lastResponse = lastAnswer?.metadata?.response as { stop_reason?: unknown; has_tools?: unknown } | undefined;
+  const fallbackFinal =
+    !live &&
+    !failed &&
+    !planning &&
+    lastAnswer &&
+    ["text", "assistant", "result"].includes(lastAnswer.kind) &&
+    bodyPresent(lastAnswer) &&
+    !lastAnswer.metadata?.raw_source_only &&
+    !lastAnswer.is_error &&
+    lastResponse?.has_tools !== true &&
+    (!lastResponse?.stop_reason || lastResponse.stop_reason === "stop")
+      ? lastAnswer
+      : undefined;
+  const final = live ? undefined : (projectedFinal ?? fallbackFinal);
+  const [steeringExpanded, setSteeringExpanded] = React.useState<Record<number, boolean>>({});
+  const onSteeringExpanded = React.useCallback(
+    (seq: number, open: boolean) => setSteeringExpanded((old) => ({ ...old, [seq]: open })),
+    [],
+  );
+  const focus = props.focusActivity;
+  React.useEffect(() => {
+    if (focus !== undefined) onSteeringExpanded(focus, true);
+  }, [focus, onSteeringExpanded]);
+
+  const visible = live
+    ? turn.steps.filter(
+        (step) => !isLifecycle(step) && !["turn_start", "runner_settled"].includes(step.metadata?.event_type ?? ""),
+      )
+    : process.filter((step) => step.seq !== final?.seq);
+  const focusedOriginal = turn.steps.find((step) => step.seq === focus && !(planning && isPlannerBoundary(step)));
+  const processSteps =
+    focusedOriginal && focusedOriginal.seq !== final?.seq && !visible.some((step) => step.seq === focus)
+      ? [...visible, focusedOriginal].sort((a, b) => a.seq - b.seq)
+      : visible;
+  const receipts = new Map<string, Activity>();
+  for (const step of turn.steps) {
+    const stream = step.stream_id ?? step.metadata?.stream_id;
+    if (stream && step.metadata?.response) receipts.set(stream, step);
+  }
+  const model = live
+    ? (props.model ?? summary?.models.at(-1))
+    : summary?.models.length === 1
+      ? summary.models[0]
+      : undefined;
+  const stepProps = {
+    receipts,
+    finalStream: final?.stream_id ?? final?.metadata?.stream_id,
+    model,
+    live,
+    focusActivity: focus,
+    onLocated: props.onLocated,
+    focusLabel: props.focusLabel,
+    getDetail,
+    steeringExpanded,
+    onSteeringExpanded,
+  };
+  const rows = assistantRows(groupSteps(processSteps), focus);
+  const finalRows = final ? assistantRows(groupSteps([final]), focus) : [];
+  const callCount = rows.reduce(
+    (count, row) => count + ("message" in row ? row.message.blocks.filter((block) => block.type === "tool").length : 0),
+    0,
+  );
+  const hasProse =
+    !!final || processSteps.some((s) => ["text", "assistant", "result"].includes(s.kind) && bodyPresent(s));
+  const errorText = summary?.error ?? (failed ? terminal?.detail || terminal?.summary : undefined);
+  const runningTool = rows.some(
+    (row) =>
+      "message" in row && row.message.blocks.some((block) => block.type === "tool" && block.use && !block.result),
+  );
+  const phase = waiting
+    ? "等待人工输入"
+    : props.pendingStatus === "stopping"
+      ? "正在停止…"
+      : runningTool
+        ? "正在运行工具…"
+        : processSteps.length && !streaming
+          ? "正在等待模型…"
+          : "正在思考…";
+  const details =
+    ended || summary ? (
+      <TurnDetails
+        summary={summary}
+        label={label}
+        elapsed={elapsed}
+        conversationId={props.conversationId}
+        taskId={props.taskId}
+      />
+    ) : null;
+
+  if (turn.steps.every(isSteering)) return <ActivitySteps {...stepProps} rows={rows} />;
+  if (turn.user)
+    return (
+      <>
+        <UserRow step={last} getDetail={getDetail} focused={last.seq === focus} onLocated={props.onLocated} />
+        {props.live && latest && (
+          <WorkingIndicator label={props.pendingStatus === "stopping" ? "正在停止…" : "正在思考…"} />
+        )}
+      </>
+    );
+  if (last.metadata?.worker_feedback || last.worker === "system") {
+    return (
+      <Message align="start">
+        <MessageContent>
+          <Bubble variant="muted">
+            <BubbleContent>
+              <ActivitySteps {...stepProps} rows={assistantRows(groupSteps(turn.steps), focus)} />
+            </BubbleContent>
+          </Bubble>
+        </MessageContent>
+      </Message>
+    );
+  }
+
+  return (
+    <Message
+      className="conversation-turn"
+      data-turn-id={turn.key}
+      data-run-status={label}
+      align="start"
+      onClickCapture={onProcessInteraction}
+    >
+      <MessageContent>
+        {planning && <PlannerRoundMarker round={planning} focusActivity={focus} onLocated={props.onLocated} />}
+        {rows.length > 0 &&
+          (live ? (
+            <ActivitySteps {...stepProps} rows={rows} />
+          ) : (
+            <TurnProcess
+              count={rows.length}
+              calls={callCount}
+              elapsed={turnDuration}
+              defaultOpen={!final}
+              focused={focus !== undefined && processSteps.some((step) => step.seq === focus) ? focus : undefined}
+              details={details}
+            >
+              <ActivitySteps {...stepProps} rows={rows} />
+            </TurnProcess>
+          ))}
+        {errorText && !final && (
+          <Collapsible className="min-w-0">
+            <CollapsibleTrigger asChild>
+              <Button variant="ghost" className="conversation-process-trigger text-destructive">
+                <ChevronRight />
+                查看错误详情
+              </Button>
+            </CollapsibleTrigger>
+            <CollapsibleContent>
+              <Alert variant={failed || status === "exhausted" ? "destructive" : "default"}>
+                <AlertDescription>{errorText}</AlertDescription>
+              </Alert>
+            </CollapsibleContent>
           </Collapsible>
-        : <div data-final-answer="true"><ActivitySteps {...stepProps} activity={[final]}/></div>)}
-      {ended&&summary?.file_changes&&<TurnFileChanges key={summary.turn_id} summary={summary.file_changes}
-        turn={summary.turn_id} taskId={props.taskId} conversationId={props.conversationId}/>}
-    </BubbleContent></Bubble>
-    {(ended||!!final)&&<MessageFooter className="gap-3"><Button variant="ghost" size="icon-sm" onClick={()=>void copy()} disabled={!final&&!processSteps.some(s=>["text","assistant","result"].includes(s.kind)&&!!(s.detail||s.summary))} aria-label="复制答复"><CopyIcon/></Button><ActivityTime ts={terminal?.ts??last.ts}/>{last.inherited&&<Badge variant="outline">来源任务 · 只读</Badge>}</MessageFooter>}
-  </MessageContent></Message></ExecutionLiveContext.Provider>;
+        )}
+        {showPlanningReport && (
+          <PlannerReport
+            key={reportTurn ?? turn.key}
+            task={props.taskId!}
+            turn={reportTurn}
+            revision={summary?.data_revision ?? summary?.revision ?? terminal?.seq}
+          />
+        )}
+        {final &&
+          (showPlanningReport ? (
+            <Collapsible key={focus === final.seq ? "focused-receipt" : "receipt"} defaultOpen={focus === final.seq}>
+              <CollapsibleTrigger asChild>
+                <Button variant="ghost" className="conversation-process-trigger">
+                  <ChevronRight />
+                  原始规划回执
+                </Button>
+              </CollapsibleTrigger>
+              <CollapsibleContent data-final-answer="true">
+                <ActivitySteps {...stepProps} rows={finalRows} final fallbackTimestamp={finished ?? undefined} />
+              </CollapsibleContent>
+            </Collapsible>
+          ) : (
+            <div data-final-answer="true">
+              <ActivitySteps {...stepProps} rows={finalRows} final fallbackTimestamp={finished ?? undefined} />
+            </div>
+          ))}
+        {ended && summary?.file_changes && (
+          <TurnFileChanges
+            key={summary.turn_id}
+            summary={summary.file_changes}
+            turn={summary.turn_id}
+            taskId={props.taskId}
+            conversationId={props.conversationId}
+          />
+        )}
+        {!live &&
+          (!hasProse || rows.length === 0 || last.inherited || (label !== "已完成" && label !== "历史记录")) && (
+            <div className="conversation-turn-meta">
+              {label !== "已完成" && label !== "历史记录" && (
+                <span role="status" className={failed ? "text-destructive" : undefined}>
+                  {label}
+                </span>
+              )}
+              {!hasProse && <span>本轮未记录文字回复</span>}
+              {rows.length === 0 && (
+                <>
+                  {Number.isFinite(turnDuration) && <span>耗时 {compactDuration(turnDuration)}</span>}
+                  {details}
+                </>
+              )}
+              {last.inherited && <Badge variant="outline">来源任务 · 只读</Badge>}
+            </div>
+          )}
+        {live && (!streaming || waiting || props.pendingStatus === "stopping") && <WorkingIndicator label={phase} />}
+      </MessageContent>
+    </Message>
+  );
 }
+
+function TurnProcess({
+  count,
+  calls,
+  elapsed,
+  defaultOpen,
+  focused,
+  details,
+  children,
+}: {
+  count: number;
+  calls: number;
+  elapsed: number;
+  defaultOpen: boolean;
+  focused?: number;
+  details: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  const [choice, setChoice] = React.useState<{ open: boolean; focus?: number }>();
+  const open = (focused !== undefined && choice?.focus !== focused) || (choice?.open ?? defaultOpen);
+  const description = [
+    `${count} 条消息`,
+    calls > 0 && `${calls} 次工具调用`,
+    Number.isFinite(elapsed) && `耗时 ${compactDuration(elapsed)}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <Collapsible
+      open={open}
+      onOpenChange={(value) => setChoice({ open: value, focus: focused })}
+      data-process-segment
+      className="conversation-process"
+    >
+      <div className="conversation-process-header">
+        <CollapsibleTrigger className="conversation-process-trigger" aria-label={`执行过程 · ${description}`}>
+          <ChevronRight aria-hidden="true" />
+          <span>{description}</span>
+        </CollapsibleTrigger>
+        <span className="conversation-process-details">{details}</span>
+      </div>
+      <CollapsibleContent className="conversation-process-content">{open && children}</CollapsibleContent>
+    </Collapsible>
+  );
+}
+
 // Native scroller owns the jump and disables follow-to-bottom for this explicit
 // navigation. The negative margin locates the control within its enclosing turn.
-function ScrollingExecutionTurn(props:React.ComponentProps<typeof ExecutionTurn>) {
-  const {scrollToMessage}=useMessageScroller();
-  const inspect=React.useCallback<React.MouseEventHandler<HTMLDivElement>>((event)=>{
-    if(!(event.target instanceof Element)||!event.target.closest('.execution-group-trigger, .execution-process-trigger'))return;
-    const item=event.currentTarget.closest<HTMLElement>('[data-slot="message-scroller-item"]');
-    const viewport=item?.closest<HTMLElement>('[data-slot="message-scroller-viewport"]');
-    // Enter the native scroller's manual-reading mode before a disclosure changes
-    // height. Preserve the current position instead of following its new bottom.
-    if(item&&viewport)scrollToMessage(props.turn.key,{align:'start',behavior:'instant',scrollMargin:item.getBoundingClientRect().top-viewport.getBoundingClientRect().top});
-  },[props.turn.key,scrollToMessage]);
-  const locate=React.useCallback((el:HTMLElement,explicit?:boolean)=>{
-    if(props.onLocated){props.onLocated(el,explicit);return;}
-    const item=el.closest<HTMLElement>('[data-slot="message-scroller-item"]');
-    if(item)scrollToMessage(props.turn.key,{align:'start',scrollMargin:12-(el.getBoundingClientRect().top-item.getBoundingClientRect().top)});
-  },[props.onLocated,props.turn.key,scrollToMessage]);
-  return <ExecutionTurn {...props} onLocated={locate} onProcessInteraction={inspect}/>;
+function ScrollingExecutionTurn(props: React.ComponentProps<typeof ExecutionTurn>) {
+  const { scrollToMessage } = useMessageScroller();
+  const inspect = React.useCallback<React.MouseEventHandler<HTMLDivElement>>(
+    (event) => {
+      if (
+        !(event.target instanceof Element) ||
+        !event.target.closest(
+          ".conversation-process-trigger, .conversation-thinking-trigger, .conversation-tool-trigger",
+        )
+      )
+        return;
+      const item = event.currentTarget.closest<HTMLElement>('[data-slot="message-scroller-item"]');
+      const viewport = item?.closest<HTMLElement>('[data-slot="message-scroller-viewport"]');
+      // Enter the native scroller's manual-reading mode before a disclosure changes
+      // height. Preserve the current position instead of following its new bottom.
+      if (item && viewport)
+        scrollToMessage(props.turn.key, {
+          align: "start",
+          behavior: "instant",
+          scrollMargin: item.getBoundingClientRect().top - viewport.getBoundingClientRect().top,
+        });
+    },
+    [props.turn.key, scrollToMessage],
+  );
+  const locate = React.useCallback(
+    (el: HTMLElement, explicit?: boolean) => {
+      if (props.onLocated) {
+        props.onLocated(el, explicit);
+        return;
+      }
+      const item = el.closest<HTMLElement>('[data-slot="message-scroller-item"]');
+      if (item)
+        scrollToMessage(props.turn.key, {
+          align: "start",
+          scrollMargin: 16 - (el.getBoundingClientRect().top - item.getBoundingClientRect().top),
+        });
+    },
+    [props.onLocated, props.turn.key, scrollToMessage],
+  );
+  return <ExecutionTurn {...props} onLocated={locate} onProcessInteraction={inspect} />;
 }
-function ExecView(props:ExecutionProps) {
-  const turns=conversationTurns(props.activity);
-  const {items:summaries,error:summaryError,retry:retrySummaries}=useTurnSummaries(props.taskId,props.conversationId,props.activity.map(turnID).filter((id):id is string=>!!id));
-  return <>{summaryError&&<Alert><AlertDescription>执行摘要及文件改动暂时读取失败，不能据此判断没有文件。<Button variant="outline" size="sm" onClick={retrySummaries}>重试</Button></AlertDescription></Alert>}{turns.map((turn,index)=>{
-    const id=turn.steps.map(turnID).find(Boolean);
-    const Turn=props.scrollItems?ScrollingExecutionTurn:ExecutionTurn;
-    const body=<Turn {...props} turn={turn} summary={id?summaries[id]:undefined} latest={index===turns.length-1}/>;
-    return props.scrollItems?<MessageScrollerItem key={turn.key} messageId={turn.key}>{body}</MessageScrollerItem>:<div key={turn.key} className="my-2 min-w-0">{body}</div>;
-  })}</>;
+function ExecView(props: ExecutionProps) {
+  const { activity, ...turnProps } = props;
+  const turns = conversationTurns(activity);
+  const prompts = new Map(
+    activity.filter((step) => step.kind === "user" && !isSteering(step)).map((step) => [turnID(step), step.ts]),
+  );
+  const {
+    items: summaries,
+    error: summaryError,
+    retry: retrySummaries,
+  } = useTurnSummaries(
+    props.taskId,
+    props.conversationId,
+    props.activity.map(turnID).filter((id): id is string => !!id),
+  );
+  return (
+    <>
+      {summaryError && (
+        <Alert>
+          <AlertDescription>
+            执行摘要及文件改动暂时读取失败，不能据此判断没有文件。
+            <Button variant="outline" size="sm" onClick={retrySummaries}>
+              重试
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
+      {turns.map((turn, index) => {
+        const id = turn.steps.map(turnID).find(Boolean);
+        const Turn = props.scrollItems ? ScrollingExecutionTurn : ExecutionTurn;
+        const body = (
+          <Turn
+            key={turn.key}
+            {...turnProps}
+            turn={turn}
+            summary={id ? summaries[id] : undefined}
+            promptTime={id ? prompts.get(id) : undefined}
+            latest={index === turns.length - 1}
+          />
+        );
+        return props.scrollItems ? (
+          <MessageScrollerItem key={turn.key} messageId={turn.key} className="conversation-item">
+            {body}
+          </MessageScrollerItem>
+        ) : (
+          <div key={turn.key} className="conversation-item">
+            {body}
+          </div>
+        );
+      })}
+    </>
+  );
 }
 
 // Transcript renders a session's activity as a compact grouped execution replay:
@@ -596,9 +1407,11 @@ export function Transcript({
   scrollItems,
   pendingStatus,
   conversationId,
+  model,
 }: {
-  conversationId?:number;
-  pendingStatus?:string;
+  conversationId?: number;
+  model?: string;
+  pendingStatus?: string;
   activity: Activity[];
   scrollItems?: boolean;
   live?: boolean;
@@ -610,9 +1423,13 @@ export function Transcript({
   onLocated?: (el: HTMLElement, explicit?: boolean) => void;
   focusLabel?: string;
 }) {
-  const detailFetcher=React.useRef(fetchDetail);
-  detailFetcher.current=fetchDetail;
-  const stableDetail=React.useCallback((seq:number)=>detailFetcher.current?detailFetcher.current(seq):api.activityDetail(seq,taskId).then(r=>r.detail??''),[taskId]);
+  const detailFetcher = React.useRef(fetchDetail);
+  detailFetcher.current = fetchDetail;
+  const stableDetail = React.useCallback(
+    (seq: number) =>
+      detailFetcher.current ? detailFetcher.current(seq) : api.activityDetail(seq, taskId).then((r) => r.detail ?? ""),
+    [taskId],
+  );
   const transcriptRef = React.useRef<HTMLDivElement>(null);
   const [focusPadding, setFocusPadding] = React.useState(0);
   React.useLayoutEffect(() => {
@@ -620,7 +1437,9 @@ export function Transcript({
       setFocusPadding(0);
       return;
     }
-    const viewport = transcriptRef.current?.closest('[data-slot="scroll-area-viewport"], [data-slot="message-scroller-viewport"]');
+    const viewport = transcriptRef.current?.closest(
+      '[data-slot="scroll-area-viewport"], [data-slot="message-scroller-viewport"]',
+    );
     if (!viewport) return;
     const measure = () => setFocusPadding(viewport.clientHeight / 2);
     measure();
@@ -628,10 +1447,39 @@ export function Transcript({
     observer.observe(viewport);
     return () => observer.disconnect();
   }, [focusedSeq]);
-  const content=<ExecView conversationId={conversationId} activity={activity} live={live} scrollItems={scrollItems} pendingStatus={pendingStatus}
-    taskId={taskId} chat={chat} fetchDetail={stableDetail} focusActivity={focusActivity??focusedSeq} onLocated={onLocated} focusLabel={focusLabel}/>;
+  const content = (
+    <ExecView
+      conversationId={conversationId}
+      activity={activity}
+      live={live}
+      scrollItems={scrollItems}
+      pendingStatus={pendingStatus}
+      model={model}
+      taskId={taskId}
+      chat={chat}
+      fetchDetail={stableDetail}
+      focusActivity={focusActivity ?? focusedSeq}
+      onLocated={onLocated}
+      focusLabel={focusLabel}
+    />
+  );
   // The native scroller measures its direct DOM children. A wrapper (even with
   // display:contents) hides the message geometry and breaks manual scrolling.
-  if(scrollItems)return <ActivityContentProvider taskId={taskId} conversationId={conversationId}>{content}</ActivityContentProvider>;
-  return <div ref={transcriptRef} className="flex flex-col gap-1" style={focusPadding?{paddingBlock:focusPadding}:undefined}><ActivityContentProvider taskId={taskId} conversationId={conversationId}>{content}</ActivityContentProvider></div>;
+  if (scrollItems)
+    return (
+      <ActivityContentProvider taskId={taskId} conversationId={conversationId}>
+        {content}
+      </ActivityContentProvider>
+    );
+  return (
+    <div
+      ref={transcriptRef}
+      className="conversation-transcript"
+      style={focusPadding ? { paddingBlock: focusPadding } : undefined}
+    >
+      <ActivityContentProvider taskId={taskId} conversationId={conversationId}>
+        {content}
+      </ActivityContentProvider>
+    </div>
+  );
 }

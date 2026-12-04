@@ -4,6 +4,7 @@ import * as React from "react";
 
 import { ArrowLeft, Maximize2, Minimize2, X } from "lucide-react";
 
+import { ConversationPromptFollow } from "@/components/conversation-prompt-follow";
 import { HumanInputsContext } from "@/components/human-input";
 import { Transcript } from "@/components/transcript";
 import { Button } from "@/components/ui/button";
@@ -64,11 +65,16 @@ export function SessionTranscript({
   }, [positions, sessionKey]);
 
   return (
-    <MessageScrollerProvider autoScroll={positions.get(sessionKey)?.pinned ?? true}>
+    <MessageScrollerProvider
+      autoScroll={positions.get(sessionKey)?.pinned ?? true}
+      scrollMargin={0}
+      scrollEdgeThreshold={60}
+    >
       <MessageScroller>
         <MessageScrollerViewport
           ref={viewport}
           preserveScrollOnPrepend
+          aria-label="会话消息"
           onScroll={(event) => {
             const node = event.currentTarget;
             if (!node.clientHeight) return;
@@ -110,7 +116,8 @@ export function SessionTranscript({
             )}
           </MessageScrollerContent>
         </MessageScrollerViewport>
-        <MessageScrollerButton />
+        {chat && <ConversationPromptFollow viewport={viewport} running={live} messages={items} />}
+        <MessageScrollerButton className="conversation-jump" aria-label="滚动到最新消息" title="滚动到最新消息" />
       </MessageScroller>
     </MessageScrollerProvider>
   );

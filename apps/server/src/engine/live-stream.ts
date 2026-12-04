@@ -15,8 +15,10 @@ export function runnerActivityMetadata(a: RunnerActivity) {
   if(a.kind==='host_status')return {event_type:a.phase==='resource_wait'?'resource_wait':'goals_phase',phase:a.phase,...(a.phase==='resource_wait'?{status:'waiting'}:{})};
   if(a.kind==='settled')return {event_type:'runner_settled',stop_reason:a.stopReason};
   if(a.kind==='run_metadata')return {event_type:'turn_start',runtime_id:a.runtimeID,role:a.role,mode:a.mode,started_at:a.startedAt};
-  if(a.kind==='assistant_message_end')return {...native,final_answer:a.final,stream_id:a.streamID,channel:a.isThinking?'thinking':'text',...(a.response?{response:a.response}:{})};
-  return {...native,...(a.resource_call?{resource_call:a.resource_call}:{})};
+  const duration = (a.kind === 'assistant_message_end' || a.kind === 'tool_end') && a.durationMs !== undefined
+    ? {duration_ms: a.durationMs} : {};
+  if(a.kind==='assistant_message_end')return {...native,...duration,final_answer:a.final,stream_id:a.streamID,channel:a.isThinking?'thinking':'text',...(a.response?{response:a.response}:{})};
+  return {...native,...duration,...(a.resource_call?{resource_call:a.resource_call}:{})};
 }
 
 /** Shared snapshots are presentation state. Acknowledged originals live in

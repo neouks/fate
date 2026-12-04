@@ -128,7 +128,7 @@ export type RunnerActivity = (
   | {kind:'host_status';text:string;phase?:string}
 	| { kind: 'run_metadata'; runtimeID: string; role: string; mode: string; startedAt: string }
 	| { kind: 'assistant_delta'; text: string; streamID: string; isThinking?: boolean }
-	| { kind: 'assistant_message_end'; text: string; streamID?: string; isThinking?: boolean; final?: boolean; response?: { stop_reason: string; has_tools: boolean; model: string; provider: string; usage: { input: number; output: number; cacheRead: number; cacheWrite: number } } }
+	| { kind: 'assistant_message_end'; text: string; streamID?: string; isThinking?: boolean; durationMs?: number; final?: boolean; response?: { stop_reason: string; has_tools: boolean; model: string; provider: string; usage: { input: number; output: number; cacheRead: number; cacheWrite: number } } }
 	| { kind: 'tool_start'; toolCallId: string; toolName: string; args: unknown }
 	| { kind: 'tool_end'; toolCallId: string; toolName: string; isError: boolean; durationMs?: number; text?: string }
 	| { kind: 'settled'; aborted: boolean; stopReason?: string }
@@ -260,6 +260,8 @@ export class AgentRunner {
 	private readonly opts: AgentRunnerOptions;
 	private turns = 0;
 	private streamID:string = randomUUID();
+  private thinkingStartedAt?: number;
+  private thinkingDurationMs?: number;
 	private budgetExceeded = false;
 	private closing: ClosingState = { active: false };
   private wrapupContext!: (reason: WrapupContext['reason']) => WrapupContext;
@@ -819,6 +821,13 @@ export class AgentRunner {
     });
   }
 
+  private finishThinkingClock() {
+    if (this.thinkingStartedAt === undefined) return;
+    const elapsed = Math.round(performance.now() - this.thinkingStartedAt);
+    this.thinkingDurationMs = (this.thinkingDurationMs ?? 0) + elapsed;
+    this.thinkingStartedAt = undefined;
+  }
+
   private nativeActivitySequence=0;
   private nativeActivityRevision=0;
   private nativeActivityAcknowledgement=-1;
@@ -855,11 +864,19 @@ export class AgentRunner {
 			case 'message_start':
 				if (event.message.role === 'assistant') {
           this.nativeActivitySequence++;
+          this.thinkingStartedAt = undefined;
+          this.thinkingDurationMs = undefined;
           this.streamID=this.opts.nativeActivityRuntime?nativeStreamID(this.opts.nativeActivityRuntime,this.nativeActivitySequence):randomUUID();
         }
 				break;
 			case 'message_update': {
 				const update = event.assistantMessageEvent;
+        if (update.type === 'thinking_start' || update.type === 'thinking_delta') {
+          this.thinkingStartedAt ??= performance.now();
+        }
+        if (update.type === 'thinking_end' || update.type === 'text_start' || update.type === 'toolcall_start') {
+          this.finishThinkingClock();
+        }
 				if ((this.opts.modelPolicy?.isStreaming?.() ?? this.opts.streaming) !== false && (update.type === 'text_delta' || update.type === 'thinking_delta')) {
 					this.emitActivity({ kind: 'assistant_delta', text: update.delta, streamID: this.streamID, isThinking: update.type === 'thinking_delta' });
 				}
@@ -870,9 +887,10 @@ export class AgentRunner {
           this.modelError = event.message.stopReason === 'error'
             ? event.message.errorMessage ?? '模型调用失败'
             : event.message.stopReason === 'length' ? '模型响应达到输出上限，返回内容可能不完整' : undefined;
+					this.finishThinkingClock();
 					const thinking = assistantThinking(event.message);
 					if (thinking) {
-						this.emitActivity({ kind: 'assistant_message_end', text: thinking, streamID: this.streamID, isThinking: true });
+						this.emitActivity({ kind: 'assistant_message_end', text: thinking, streamID: this.streamID, isThinking: true, durationMs: this.thinkingDurationMs });
 					}
           const original=this.nativeActivity({kind:'assistant_message_end',text:assistantText(event.message),streamID:this.streamID,
             response:{stop_reason:event.message.stopReason,has_tools:event.message.content.some(b=>b.type==='toolCall'),model:event.message.model,provider:event.message.provider,usage:event.message.usage}});

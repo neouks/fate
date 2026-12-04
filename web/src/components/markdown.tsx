@@ -3,31 +3,59 @@
 import * as React from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import {CopyIcon} from 'lucide-react';
-import {Button} from '@/components/ui/button';
-import {toast} from 'sonner';
+import { CopyIcon } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { splitMarkdownBlocks } from "@/lib/streaming-markdown";
+import { cn } from "@/lib/utils";
+import { toast } from "sonner";
 
-function CodeBlock({text,language}:{text:string;language:string}) {
-  const [highlight,setHighlight]=React.useState<{text:string;language:string;html:string}>();
-  React.useEffect(()=>{
-    let active=true;
-    const timer=setTimeout(()=>{
-      if(!language||text.length>32768)return;
-      void import('@/lib/code-highlight').then(({highlightCode})=>{
-        if(!active)return;
-        const html=highlightCode(text,language);
-        if(html)setHighlight({text,language,html});
-      }).catch(()=>{/* Plain text remains readable if highlighting is unavailable. */});
-    },150);
-    return()=>{active=false;clearTimeout(timer);};
-  },[text,language]);
-  const html=highlight?.text===text&&highlight.language===language?highlight.html:undefined;
-  return <div className="markdown-code-block">
-    <div className="markdown-code-heading"><span>{language||'纯文本'}</span><Button size="sm" variant="ghost" aria-label="复制代码" onClick={async()=>{try{await navigator.clipboard.writeText(text);toast.success('已复制代码');}catch{toast.error('复制失败');}}}><CopyIcon data-icon="inline-start"/>复制</Button></div>
-    <pre>{html?<code dangerouslySetInnerHTML={{__html:html}}/>:<code>{text}</code>}</pre>
-  </div>;
+function CodeBlock({ text, language }: { text: string; language: string }) {
+  const [highlight, setHighlight] = React.useState<{ text: string; language: string; html: string }>();
+  React.useEffect(() => {
+    let active = true;
+    const timer = setTimeout(() => {
+      if (!language || text.length > 32768) return;
+      void import("@/lib/code-highlight")
+        .then(({ highlightCode }) => {
+          if (!active) return;
+          const html = highlightCode(text, language);
+          if (html) setHighlight({ text, language, html });
+        })
+        .catch(() => {
+          /* Plain text remains readable if highlighting is unavailable. */
+        });
+    }, 150);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [text, language]);
+  const html = highlight?.text === text && highlight.language === language ? highlight.html : undefined;
+  return (
+    <div className="markdown-code-block">
+      <div className="markdown-code-heading">
+        <span>{language || "纯文本"}</span>
+        <Button
+          size="sm"
+          variant="ghost"
+          aria-label="复制代码"
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(text);
+              toast.success("已复制代码");
+            } catch {
+              toast.error("复制失败");
+            }
+          }}
+        >
+          <CopyIcon data-icon="inline-start" />
+          复制
+        </Button>
+      </div>
+      <pre>{html ? <code dangerouslySetInnerHTML={{ __html: html }} /> : <code>{text}</code>}</pre>
+    </div>
+  );
 }
-
 
 // Tailwind-styled element overrides (no typography plugin in this project, so we
 // style each element). `node` is stripped — it's not a valid DOM attribute.
@@ -47,39 +75,82 @@ const components: Components = {
   blockquote: ({ node, ...p }) => (
     <blockquote className="my-1 border-l-2 border-border pl-2.5 text-muted-foreground" {...p} />
   ),
-  pre: ({children}) => {
-    const child=React.Children.toArray(children)[0];
-    if(React.isValidElement<{children?:React.ReactNode;className?:string}>(child)) {
-      const language=/language-([\w+-]+)/.exec(child.props.className??'')?.[1]??'';
-      return <CodeBlock text={String(child.props.children??'')} language={language}/>;
+  pre: ({ children }) => {
+    const child = React.Children.toArray(children)[0];
+    if (React.isValidElement<{ children?: React.ReactNode; className?: string }>(child)) {
+      const language = /language-([\w+-]+)/.exec(child.props.className ?? "")?.[1] ?? "";
+      return <CodeBlock text={String(child.props.children ?? "")} language={language} />;
     }
     return <pre>{children}</pre>;
   },
-  code: ({node,className,children,...rest}) => <code className={className} {...rest}>{children}</code>,
+  code: ({ node, className, children, ...rest }) => (
+    <code className={className} {...rest}>
+      {children}
+    </code>
+  ),
   table: ({ node, ...p }) => (
     <div className="my-1.5 overflow-x-auto">
       <table className="w-full border-collapse text-sm" {...p} />
     </div>
   ),
-  th: ({ node, ...p }) => (
-    <th className="border border-border bg-muted/60 px-2 py-1 text-left font-medium" {...p} />
-  ),
+  th: ({ node, ...p }) => <th className="border border-border bg-muted/60 px-2 py-1 text-left font-medium" {...p} />,
   td: ({ node, ...p }) => <td className="border border-border px-2 py-1 align-top" {...p} />,
 };
 
-export function Markdown({ text, allowLink }: { text: string; allowLink?: (href: string) => boolean }) {
-  const renderers: Components = allowLink ? {
-    ...components,
-    a: ({ node, href, children, ...props }) => href && allowLink(href)
-      ? <a className="text-primary underline underline-offset-2" target="_blank" rel="noreferrer" href={href} {...props}>{children}</a>
-      : <>{children}</>,
-    img: ({ alt }) => <>{alt}</>,
-  } : components;
+const MarkdownBlock = React.memo(function MarkdownBlock({ text, renderers }: { text: string; renderers: Components }) {
   return (
-    <div className="transcript-markdown flex min-w-0 flex-col gap-2 text-base [&>*:first-child]:mt-0">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={renderers}>
-        {text}
-      </ReactMarkdown>
+    <ReactMarkdown remarkPlugins={[remarkGfm]} components={renderers}>
+      {text}
+    </ReactMarkdown>
+  );
+});
+
+export const Markdown = React.memo(function Markdown({
+  text,
+  allowLink,
+  streaming,
+  preserveLineBreaks,
+}: {
+  text: string;
+  allowLink?: (href: string) => boolean;
+  streaming?: boolean;
+  preserveLineBreaks?: boolean;
+}) {
+  const renderers: Components = React.useMemo(
+    () =>
+      allowLink
+        ? {
+            ...components,
+            a: ({ node, href, children, ...props }) =>
+              href && allowLink(href) ? (
+                <a
+                  className="text-primary underline underline-offset-2"
+                  target="_blank"
+                  rel="noreferrer"
+                  href={href}
+                  {...props}
+                >
+                  {children}
+                </a>
+              ) : (
+                <>{children}</>
+              ),
+            img: ({ alt }) => <>{alt}</>,
+          }
+        : components,
+    [allowLink],
+  );
+  const blocks = React.useMemo(() => (streaming ? splitMarkdownBlocks(text) : [text]), [streaming, text]);
+  return (
+    <div
+      className={cn(
+        "transcript-markdown flex min-w-0 flex-col gap-2 text-base [&>*:first-child]:mt-0",
+        preserveLineBreaks && "whitespace-pre-wrap",
+      )}
+    >
+      {blocks.map((block, index) => (
+        <MarkdownBlock key={index} text={block} renderers={renderers} />
+      ))}
     </div>
   );
-}
+});

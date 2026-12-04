@@ -28,6 +28,7 @@ import {
   X,
 } from "lucide-react";
 
+import { ConversationPromptFollow } from "@/components/conversation-prompt-follow";
 import { ConversationComposer } from "@/components/conversation-composer";
 import { ModelPicker } from "@/components/model-picker";
 import { SessionControls } from "@/components/session-controls";
@@ -169,6 +170,7 @@ function ChatWorkspace() {
   const [drafts, setDrafts] = React.useState<Record<number, typeof emptyDraft>>({});
   const { text, attachments } = selected === null ? emptyDraft : (drafts[selected] ?? emptyDraft);
   const fileInput = React.useRef<HTMLInputElement>(null);
+  const messageViewport = React.useRef<HTMLDivElement>(null);
   const [sending, setSending] = React.useState(false);
   const [error, setError] = React.useState("");
   const refreshConversations = React.useCallback(async () => {
@@ -270,6 +272,7 @@ function ChatWorkspace() {
       sentAttachments = attachments,
       requestID = crypto.randomUUID(),
       conversationID = selected;
+    setFocusActivity(undefined);
     conversation.add({
       seq: -Date.now(),
       worker: "user",
@@ -746,6 +749,9 @@ function ChatWorkspace() {
               </Link>
             </Button>
           </nav>
+          <h1 className="fate-chat-session-title" title={current?.title}>
+            {current?.title || "独立会话"}
+          </h1>
           <SessionUsageButton value={insights} onClick={() => showPanel("usage")} />
           <Button
             variant="ghost"
@@ -757,15 +763,15 @@ function ChatWorkspace() {
             <Activity />
           </Button>
         </header>
-        <div className="fate-chat-session-heading">
-          <h1 className="truncate font-medium text-sm">{current?.title || "独立会话"}</h1>
-          <span className="shrink-0 text-muted-foreground text-xs">
-            {running ? "正在运行" : currentAgent?.name || current?.agent_name || "准备就绪"}
-          </span>
-        </div>
-        <MessageScrollerProvider key={selected} autoScroll>
+        <MessageScrollerProvider
+          key={selected}
+          autoScroll
+          scrollMargin={0}
+          scrollPreviousItemPeek={0}
+          scrollEdgeThreshold={60}
+        >
           <MessageScroller>
-            <MessageScrollerViewport preserveScrollOnPrepend>
+            <MessageScrollerViewport ref={messageViewport} preserveScrollOnPrepend aria-label="对话消息">
               <MessageScrollerContent className="fate-chat-message-content">
                 {conversation.hasMore && (
                   <Button
@@ -787,9 +793,9 @@ function ChatWorkspace() {
                   live={running}
                   pendingStatus={conversation.status === "stopping" ? "stopping" : undefined}
                   chat
+                  model={profile?.model}
                   scrollItems
                   focusActivity={focusActivity}
-                  onLocated={(el) => el.scrollIntoView({ block: "center", behavior: "smooth" })}
                   fetchDetail={(seq) =>
                     selected === null ? Promise.resolve("") : api.conversationMsgDetail(selected, seq)
                   }
@@ -805,7 +811,13 @@ function ChatWorkspace() {
                 )}
               </MessageScrollerContent>
             </MessageScrollerViewport>
-            <MessageScrollerButton />
+            <ConversationPromptFollow
+              viewport={messageViewport}
+              running={running}
+              messages={messages}
+              locating={focusActivity != null}
+            />
+            <MessageScrollerButton className="conversation-jump" aria-label="滚动到最新消息" title="滚动到最新消息" />
           </MessageScroller>
         </MessageScrollerProvider>
         {selected && !conversation.connected && !conversation.loading && !conversation.error && (
