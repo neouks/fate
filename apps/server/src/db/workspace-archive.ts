@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { createReadStream, type Stats } from "node:fs";
 import { lstat, mkdir, open, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { create, extract, list } from "tar";
@@ -45,6 +45,10 @@ async function sha256(file: string) {
   return hash.digest("hex");
 }
 
+function allocatedBytes(stat: Stats) {
+  return typeof stat.blocks === "number" && stat.blocks > 0 ? stat.blocks * 512 : stat.size;
+}
+
 async function syncPath(path: string, isDirectory: boolean) {
   if (isDirectory && process.platform === "win32") return;
   const handle = await open(path, process.platform === "win32" ? "r+" : "r");
@@ -79,7 +83,7 @@ async function workspaceContents(root: string, sync = false) {
       if (!stat.isFile() || stat.nlink !== 1) throw new Error("工作区包含链接或特殊文件，原目录已保留");
       entries.set(relative, ["file", stat.size, await sha256(fullPath)]);
       bytes += stat.size;
-      allocated += stat.blocks * 512;
+      allocated += allocatedBytes(stat);
       files++;
       if (sync) await syncPath(fullPath, false);
     }
@@ -146,7 +150,7 @@ export async function compressWorkspace(dataDir: string, taskID: number): Promis
   try {
     await create({ cwd: source, file, gzip: { level: 6 }, strict: true, portable: true }, ["."]);
     const packed = await lstat(file);
-    if (packed.size >= snapshot.bytes || (snapshot.allocated > 0 && packed.blocks * 512 >= snapshot.allocated)) return;
+    if (packed.size >= snapshot.bytes || (snapshot.allocated > 0 && allocatedBytes(packed) >= snapshot.allocated)) return;
     await verifyContents(file, snapshot.fingerprint);
     const checksum = await sha256(file);
     await syncPath(file, false);
