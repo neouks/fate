@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,24 +16,33 @@ function nodeSupported() {
   return true;
 }
 
-function run(command, args, cwd, extraEnv = {}) {
-  const result = spawnSync(command, args, {
-    cwd,
-    env: { ...process.env, ...extraEnv },
-    stdio: 'inherit',
-  });
-  if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error(`${command} failed with exit code ${result.status}`);
+async function run(command, args, cwd, extraEnv, waitLabel) {
+  const started = Date.now();
+  const timer = setInterval(() => {
+    console.log(`${waitLabel}，已等待 ${Math.floor((Date.now() - started) / 1000)} 秒…`);
+  }, 10000);
+  try {
+    await new Promise((resolve, reject) => {
+      const child = spawn(command, args, { cwd, env: { ...process.env, ...extraEnv }, stdio: 'inherit' });
+      child.once('error', reject);
+      child.once('close', (code, signal) => {
+        if (code === 0) resolve();
+        else reject(new Error(`${path.basename(command)} 退出：${signal ?? code}`));
+      });
+    });
+  } finally {
+    clearInterval(timer);
+  }
 }
 
-function packageManager(name, args, cwd, extraEnv = {}) {
-  if (process.platform !== 'win32') return run(name, args, cwd, extraEnv);
+function packageManager(name, args, cwd, extraEnv, waitLabel) {
+  if (process.platform !== 'win32') return run(name, args, cwd, extraEnv, waitLabel);
   const cli = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', `${name}-cli.js`);
   if (!existsSync(cli)) throw new Error(`Bundled Node.js is missing npm CLI: ${cli}`);
-  return run(process.execPath, [cli, ...args], cwd, extraEnv);
+  return run(process.execPath, [cli, ...args], cwd, extraEnv, waitLabel);
 }
 
-function installDependencies(name, args, cwd, options = {}) {
+async function installDependencies(name, args, cwd, options = {}) {
   const official = 'https://registry.npmjs.org/';
   const preferred = new URL(process.env.FATE_NPM_REGISTRY?.trim() || 'https://registry.npmmirror.com/').href;
   for (const registry of new Set([preferred, official])) {
@@ -43,10 +52,11 @@ function installDependencies(name, args, cwd, options = {}) {
       npm_config_replace_registry_host: 'always',
       npm_config_fetch_retries: '1',
       npm_config_fetch_timeout: '15000',
+      npm_config_loglevel: 'http',
     };
     console.log(`正在安装依赖（${new URL(registry).host}）…`);
     try {
-      packageManager(name, args, cwd, env);
+      await packageManager(name, args, cwd, env, '依赖安装进行中');
       return env;
     } catch (error) {
       if (registry === official) throw error;
@@ -57,19 +67,23 @@ function installDependencies(name, args, cwd, options = {}) {
 
 function installServer(release = false) {
   return installDependencies('npx', ['--yes', 'pnpm@12.14.0', 'install', '--frozen-lockfile',
-    ...(release ? ['--prod', '--node-linker=hoisted'] : []), '--filter', '@fate/server...'], root);
+    '--reporter=append-only', ...(release ? ['--prod', '--node-linker=hoisted'] : []),
+    '--filter', '@fate/server...'], root);
 }
 
-function build() {
-  const registry = installServer();
-  packageManager('npx', ['--yes', 'pnpm@12.14.0', '--dir', 'apps/server', 'build'], root, registry);
-  installDependencies('npm', ['ci', '--no-audit', '--no-fund'], path.join(root, 'web'), { HUSKY: '0' });
+async function build() {
+  const registry = await installServer();
+  console.log('正在编译后端…');
+  await packageManager('npx', ['--yes', 'pnpm@12.14.0', '--dir', 'apps/server', 'build'], root, registry, '后端编译进行中');
+  await installDependencies('npm', ['ci', '--no-audit', '--no-fund', '--foreground-scripts'],
+    path.join(root, 'web'), { HUSKY: '0' });
   // Set export mode through the environment: POSIX VAR=value syntax fails in cmd.exe.
-  packageManager('npm', ['run', 'build'], path.join(root, 'web'), {
+  console.log('正在编译前端…');
+  await packageManager('npm', ['run', 'build'], path.join(root, 'web'), {
     NEXT_EXPORT: '1',
     NEXT_TELEMETRY_DISABLED: '1',
     NEXT_PUBLIC_MOCK: '0',
-  });
+  }, '前端编译进行中');
   if (!existsSync(path.join(root, 'apps/server/dist/index.js')) ||
       !existsSync(path.join(root, 'web/out/index.html'))) {
     throw new Error('Build finished without server or web output');
@@ -107,12 +121,12 @@ function readConfig() {
   };
 }
 
-function start(config = readConfig()) {
+async function start(config = readConfig()) {
   if (!existsSync(path.join(root, 'apps/server/dist/index.js')) ||
       !existsSync(path.join(root, 'web/out/index.html'))) {
     throw new Error('Build output is missing. Run the build script first.');
   }
-  installServer();
+  await installServer();
   const data = path.join(root, 'data');
   mkdirSync(data, { recursive: true });
   const child = spawn(process.execPath, [
@@ -145,9 +159,9 @@ try {
       throw new Error(`This package targets ${target}; current Node.js is ${process.platform}-${process.arch}. Use the matching package and Node.js architecture.`);
   }
   const command = process.argv[2] || 'start';
-  if (command === 'build') build();
-  else if (command === 'install-release') installServer(true);
-  else if (command === 'start') start();
+  if (command === 'build') await build();
+  else if (command === 'install-release') await installServer(true);
+  else if (command === 'start') await start();
   else throw new Error('Usage: node launcher.mjs [start|build]');
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);

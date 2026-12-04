@@ -52,9 +52,12 @@ if [ -z "$node_bin" ] || ! node_ready "$node_bin" || \
     downloaded=false
     for source in "${FATE_NODE_MIRROR:-https://npmmirror.com/mirrors/node}" https://nodejs.org/dist; do
       printf '正在下载 Node.js %s（%s）…\n' "$version" "$source" >&2
-      if ! curl -fsSL --connect-timeout 8 --max-time 180 "${source%/}/$version/$filename" -o "$work/$filename"; then
+      if ! curl --fail --show-error --location --connect-timeout 8 --max-time 180 \
+        "${source%/}/$version/$filename" --output "$work/$filename"; then
+        printf '%s\n' '下载失败，尝试下一来源。' >&2
         continue
       fi
+      printf '%s\n' '正在校验 Node.js 安装包…' >&2
       if command -v sha256sum >/dev/null 2>&1; then
         hash=$(sha256sum "$work/$filename")
       else
@@ -70,6 +73,7 @@ if [ -z "$node_bin" ] || ! node_ready "$node_bin" || \
       printf '%s\n' '无法下载并校验 Node.js 运行时。' >&2
       exit 1
     fi
+    printf '%s\n' '正在解压 Node.js 安装包…' >&2
     tar -xf "$work/$filename" -C "$work"
     # Move into the cache only after extraction. A concurrent install may win.
     if ! mv "$work/$stem" "$cache/"; then

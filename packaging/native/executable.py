@@ -12,6 +12,7 @@ import subprocess
 import struct
 import tarfile
 import tempfile
+import time
 import urllib.request
 from zipfile import ZipFile
 
@@ -35,6 +36,34 @@ def verify_executable(entry, target):
         raise RuntimeError(f"启动器架构与 {target} 不符，请使用对应架构的编译器。")
 
 
+def download_archive(url, archive):
+    digest = hashlib.sha256()
+    received = 0
+    started = last_update = time.monotonic()
+    with urllib.request.urlopen(url, timeout=25) as response, archive.open("wb") as output:
+        size = response.headers.get("Content-Length", "")
+        total = int(size) if size.isascii() and size.isdigit() else 0
+
+        def report(now):
+            amount = f"{received / 1048576:.1f} MiB"
+            if total:
+                amount += f" / {total / 1048576:.1f} MiB（{received / total:.0%}）"
+            speed = received / max(now - started, 0.001) / 1048576
+            print(f"Node.js 下载进度：{amount}，平均 {speed:.1f} MiB/s", flush=True)
+
+        report(started)
+        while chunk := response.read1(256 * 1024):
+            output.write(chunk)
+            digest.update(chunk)
+            received += len(chunk)
+            now = time.monotonic()
+            if now - last_update >= 1:
+                report(now)
+                last_update = now
+        report(time.monotonic())
+    return digest.hexdigest()
+
+
 def download_runtime(target, directory):
     os_name, arch = target.split("-")
     node_os = "win" if os_name == "win32" else os_name
@@ -52,14 +81,9 @@ def download_runtime(target, directory):
     for source in sources:
         try:
             print(f"正在下载 Node.js {NODE_VERSION}（{source}）…", flush=True)
-            with urllib.request.urlopen(f"{source.rstrip('/')}/v{NODE_VERSION}/{filename}", timeout=25) as response, \
-                    archive.open("wb") as output:
-                shutil.copyfileobj(response, output)
-            digest = hashlib.sha256()
-            with archive.open("rb") as content:
-                for chunk in iter(lambda: content.read(1024 * 1024), b""):
-                    digest.update(chunk)
-            if digest.hexdigest() != expected:
+            actual = download_archive(f"{source.rstrip('/')}/v{NODE_VERSION}/{filename}", archive)
+            print("正在校验 Node.js 安装包…", flush=True)
+            if actual != expected:
                 raise ValueError("SHA-256 校验失败")
             break
         except (HTTPException, OSError, ValueError) as error:
@@ -67,6 +91,7 @@ def download_runtime(target, directory):
             print(f"Node.js 下载失败：{error}", flush=True)
     else:
         raise RuntimeError(f"无法下载并校验 {filename}")
+    print("正在解压 Node.js 安装包…", flush=True)
     if os_name == "win32":
         with ZipFile(archive) as bundle:
             bundle.extractall(directory)

@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
+$ProgressPreference = 'Continue'
 Set-Location -LiteralPath $PSScriptRoot
 
 function Test-Node($Executable) {
@@ -44,12 +44,20 @@ try {
             New-Item -ItemType Directory -Path $work | Out-Null
             try {
                 $archive = Join-Path $work $filename
+                $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
                 $mirror = if ($env:FATE_NODE_MIRROR) { $env:FATE_NODE_MIRROR } else { 'https://npmmirror.com/mirrors/node' }
                 $downloaded = $false
                 foreach ($source in @($mirror, 'https://nodejs.org/dist')) {
                     Write-Host "Downloading Node.js $version ($source)..."
                     try {
-                        Invoke-WebRequest -UseBasicParsing -TimeoutSec 180 -Uri "$($source.TrimEnd('/'))/$version/$filename" -OutFile $archive
+                        $url = "$($source.TrimEnd('/'))/$version/$filename"
+                        if ($curl) {
+                            & $curl.Source --fail --show-error --location --connect-timeout 8 --max-time 180 --output $archive $url
+                            if ($LASTEXITCODE -ne 0) { throw "Node.js download failed (curl exit code $LASTEXITCODE)." }
+                        } else {
+                            Invoke-WebRequest -UseBasicParsing -TimeoutSec 180 -Uri $url -OutFile $archive
+                        }
+                        Write-Host 'Verifying the Node.js archive...'
                         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ne $checksum) {
                             throw 'Node.js SHA-256 checksum mismatch.'
                         }
@@ -58,6 +66,7 @@ try {
                     } catch { Write-Warning $_.Exception.Message }
                 }
                 if (-not $downloaded) { throw 'Unable to download and verify Node.js.' }
+                Write-Host 'Extracting the Node.js archive...'
                 Expand-Archive -LiteralPath $archive -DestinationPath $work
                 try {
                     [IO.Directory]::Move((Join-Path $work $stem), $destination)

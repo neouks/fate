@@ -20,15 +20,23 @@ function checkNode() {
   }
 }
 
-async function run(executable, args, cwd, env) {
-  await new Promise((resolveRun, rejectRun) => {
-    const child = spawn(executable, args, { cwd, env, stdio: 'inherit' });
-    child.once('error', rejectRun);
-    child.once('exit', (code, signal) => {
-      if (code === 0) resolveRun();
-      else rejectRun(new Error(`${basename(executable)} 退出：${signal ?? code}`));
+async function run(executable, args, cwd, env, waitLabel) {
+  const started = Date.now();
+  const timer = waitLabel && setInterval(() => {
+    console.log(`${waitLabel}，已等待 ${Math.floor((Date.now() - started) / 1000)} 秒…`);
+  }, 10000);
+  try {
+    await new Promise((resolveRun, rejectRun) => {
+      const child = spawn(executable, args, { cwd, env, stdio: 'inherit' });
+      child.once('error', rejectRun);
+      child.once('close', (code, signal) => {
+        if (code === 0) resolveRun();
+        else rejectRun(new Error(`${basename(executable)} 退出：${signal ?? code}`));
+      });
     });
-  });
+  } finally {
+    if (timer) clearInterval(timer);
+  }
 }
 
 function npmCommand() {
@@ -53,7 +61,8 @@ async function installDependencies(cwd, env) {
     console.log(`正在安装前端依赖（${new URL(registry).host}）…`);
     try {
       await run(npm, [...entry, 'ci', '--include=dev', '--prefer-offline', '--no-audit', '--no-fund',
-        '--registry', registry, '--replace-registry-host', 'always', '--fetch-retries', '1', '--fetch-timeout', '15000'], cwd, env);
+        '--registry', registry, '--replace-registry-host', 'always', '--fetch-retries', '1', '--fetch-timeout', '15000',
+        '--loglevel', 'http', '--foreground-scripts'], cwd, env, '前端依赖安装进行中');
       return;
     } catch (error) {
       if (registry === official) throw error;
@@ -77,7 +86,8 @@ async function build() {
     delete env.NODE_ENV;
     await installDependencies(temporary, env);
     console.log('正在编译 Mock 界面...');
-    await run(process.execPath, [join(temporary, 'node_modules', 'next', 'dist', 'bin', 'next'), 'build', '--webpack'], temporary, env);
+    await run(process.execPath, [join(temporary, 'node_modules', 'next', 'dist', 'bin', 'next'), 'build', '--webpack'],
+      temporary, env, 'Mock 界面编译进行中');
     await stat(join(temporary, 'out', 'dashboard', 'index.html'));
 
     await mkdir(outputDir, { recursive: true });

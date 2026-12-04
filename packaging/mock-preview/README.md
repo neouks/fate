@@ -22,6 +22,8 @@ npm run start:mock -- --port 8090
 
 首次安装需要联网。依赖优先从 npmmirror 下载，失败时回退官方源。可设置 `FATE_NODE_MIRROR`（Node.js 下载目录的基地址）和 `FATE_NPM_REGISTRY`（npm 注册表）。非交互运行默认使用 8789 端口。
 
+下载 Node.js 时，终端会显示已下载大小和速度。下载源提供文件总大小时，也会显示百分比。npm 安装会显示包请求，安装和编译期间每 10 秒提示已等待时长。
+
 ## 重新构建
 
 生成 ZIP 需要 Fate 源码和 Python 3.10+。构建脚本会复用源码仓库的 Mock 构建流程。
