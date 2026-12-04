@@ -1,15 +1,11 @@
 import {createHash,randomUUID} from 'node:crypto';
 import type {Database} from '../db/index.js';
 import type {PoolClient} from 'pg';
+import {utf16Page} from '../unicode.js';
 
 export function outputPage(id:string,body:string,offset=0){
- const start=Math.min(body.length,Math.max(0,Math.floor(Number.isFinite(offset)?offset:0)));
- let end=Math.min(body.length,start+2000);
- // Preserve UTF-16 offsets for existing callers. The next page starts before
- // a full code point when the current boundary falls between its surrogates.
- const high=body.charCodeAt(end-1),low=body.charCodeAt(end);
- if(high>=0xd800&&high<=0xdbff&&low>=0xdc00&&low<=0xdfff)end--;
- return {ref:`output:${id}`,read:{items:[{ref:`output:${id}`,offset:start}]},output_ref:id,format:'json',offset_unit:'utf16',content:body.slice(start,end),offset:start,total:body.length,next_offset:end<body.length?end:null,
+ const page=utf16Page(body,offset,2000);
+ return {ref:`output:${id}`,read:{items:[{ref:`output:${id}`,offset:page.offset}]},output_ref:id,format:'json',offset_unit:'utf16',...page,
   hint:'content 为 JSON 原文片段；用 context_get 的 ref 和 next_offset（传入 offset）续读。'};
 }
 async function authorizationFingerprint(db:Database,taskID:number){

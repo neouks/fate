@@ -25,3 +25,14 @@ export function unicodeSlice(value:string,start=0,end=Infinity){
  }
  return value.slice(from,to);
 }
+
+/** Page a legacy UTF-16 cursor without emitting half of a surrogate pair. */
+export function utf16Page(value: string, offset: number, limit: number) {
+ const start = Math.min(value.length, Math.max(0, Math.floor(Number.isFinite(offset) ? offset : 0)));
+ let end = Math.min(value.length, start + limit);
+ const high = value.charCodeAt(end - 1), low = value.charCodeAt(end);
+ if (high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff) {
+  end = end > start + 1 ? end - 1 : end + 1;
+ }
+ return { content: value.slice(start, end), offset: start, total: value.length, next_offset: end < value.length ? end : null };
+}
