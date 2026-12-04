@@ -217,7 +217,7 @@ function groups(a: AssetRow, fields: readonly AssetDetailField[]) {
 export function assetGetTool(ctx: ToolRunContext) {
 	return domainTool<{
 		ids: number[];
-		fields?: string[];
+		fields?: AssetDetailField[];
 		field?: string;
 		index?: number;
 		offset?: number;
@@ -242,58 +242,43 @@ export function assetGetTool(ctx: ToolRunContext) {
 						minItems: 1, maxItems: 6, uniqueItems: true,
 						items: {
 							type: "string",
-							enum: [
-								"identity",
-								"fingerprint",
-								"dns",
-								"params",
-								"auth",
-								"extra",
-							],
+							enum: assetDetailFields,
 						},
 					},
 					field: {type:"string",pattern:"^(/|$)",description:"JSON Pointer；例如 /auth/0 需同时选择 fields:[auth]。空字符串读取已选分组索引。"},
-					index: { type: "integer", minimum: 0, description:"对象或数组成员偏移；改读子字段时重置为 0，优先使用返回的 read/next" },
-					offset: { type: "integer", minimum: 0 },
+					index: { type: "integer", minimum: 0, description:"对象或数组成员偏移，文本字段使用 offset" },
+					offset: { type: "integer", minimum: 0, description:"文本字段的 Unicode 字符偏移，对象或数组使用 index" },
 					max_chars: { type: "integer", minimum: 1, maximum: 24000, description:"整批正文字符上限，同时受序列化输出预算约束；按返回的 next 续读" },
 				},
 			},
 			readOnly: true,
 			async run(a, c) {
 				const ids = [...new Set(a.ids)],
-					fields = a.fields ?? ["identity", "fingerprint"];
+					fields: AssetDetailField[] = a.fields ?? ["identity", "fingerprint"];
 				if (
 					ids.length < 1 ||
 					ids.length > 5 ||
 					ids.some((id) => !Number.isSafeInteger(id) || id <= 0)
 				)
 					throw new Error("ids 须为1..5个正整数");
-				if (
-					fields.some(
-						(f) =>
-							![
-								"identity",
-								"fingerprint",
-								"dns",
-								"params",
-								"auth",
-								"extra",
-							].includes(f),
-					)
-				)
-					throw new Error("未知 fields");
+				if (!fields.length || new Set(fields).size !== fields.length || fields.some(f => !assetDetailFields.includes(f))) {
+					throw new ToolResultError('fields 必须包含不同的已声明分组', { error_code: 'ASSET_FIELDS_INVALID' });
+				}
 				if (a.field && !a.field.startsWith("/"))
 					throw new Error("field 必须为 JSON Pointer");
-				const budget = Math.min(24000, a.max_chars ?? 8000),
+				const budget = a.max_chars ?? 8000,
 					// Reserve output room for coordinates and partial-failure receipts.
 					share = Math.min(Math.floor(budget / ids.length),Math.floor(18000 / ids.length / 6));
 				if (
-					budget < 1 ||
+					!Number.isSafeInteger(budget) || budget < 1 || budget > 24000 ||
 					[a.index, a.offset].some(
-						(v) => v !== undefined && (!Number.isInteger(v) || v < 0),
+						(v) => v !== undefined && (!Number.isSafeInteger(v) || v < 0),
 					)
 				)
 					throw new Error("读取窗口无效");
+				if (!share) throw new ToolResultError('max_chars 小于资产项数，无法分配读取窗口', {
+					error_code: 'ASSET_READ_BUDGET_TOO_SMALL', minimum_max_chars: ids.length,
+				});
 				const rows =
 					c.taskID > 0
 						? (await queryAssets(c.db, { taskID: c.taskID, ids, limit: 5 }))
@@ -311,7 +296,6 @@ export function assetGetTool(ctx: ToolRunContext) {
 						);
 						const row = rows.find((r) => r.id === canonical);
 						if (!row) return { asset_id: id, error: "资产不可用" };
-						if (!share) return { asset_id: id, error: "正文预算不足" };
 						let value: any = groups(row, fields);
 						for (const part of (a.field ?? "").split("/").slice(1)) {
 							const k = part.replaceAll("~1", "/").replaceAll("~0", "~");
@@ -332,7 +316,7 @@ export function assetGetTool(ctx: ToolRunContext) {
 						if (value === undefined) {
 							out.error = "字段不存在或未选择所属 fields";
 							out.details = {error:out.error};
-							out.read_options = Object.keys(groups(row,["identity","fingerprint","dns","params","auth","extra"])).map(group=>({ids:[id],fields:[group],field:"/"+group,index:0,offset:0,max_chars:budget}));
+							out.read_options = assetDetailFields.map(group=>({ids:[id],fields:[group],field:"/"+group,index:0,offset:0,max_chars:budget}));
 							return out;
 						}
 						const next = {
@@ -343,12 +327,21 @@ export function assetGetTool(ctx: ToolRunContext) {
 							offset: a.offset ?? 0,
 							max_chars: budget,
 						};
+						const text = typeof value === 'string';
+						const collection = value !== null && typeof value === 'object';
+						if ((!text && next.offset > 0) || (!collection && next.index > 0)) {
+							out.error = '读取坐标与选定字段类型不匹配';
+							out.error_code = 'ASSET_READ_COORDINATE_INVALID';
+							out.read_options = [{ ...next, index: 0, offset: 0 }];
+							return out;
+						}
 						if (typeof value === "string") {
 							const total = unicodeLength(value),
 								offset = a.offset ?? 0;
 							out.details = {
 								value: unicodeSlice(value,offset,offset+share),
 								offset,
+								offset_unit: 'unicode_codepoints',
 								total_chars: total,
 							};
 							if (offset + share < total) {
@@ -362,6 +355,8 @@ export function assetGetTool(ctx: ToolRunContext) {
 							const index = a.index ?? 0,
 								per = Math.max(1, Math.floor(share / 20));
 							out.details = {
+								index,
+								total_entries: entries.length,
 								entries: entries.slice(index, index + 20).map(([key, v]) => {
 									const field =
 										(a.field ?? "") +
