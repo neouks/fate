@@ -12,9 +12,11 @@ import {prepareToolDeclarations} from './tool-declarations.js';
 import {platformPolicy} from '../pi/platform-policy.js';
 import {roleResources} from './resources.js';
 import {skillDir} from '../config/index.js';
+import os from 'node:os';
+import path from 'node:path';
 import type {Database} from '../db/index.js';
 import {toolCallStats,emptyToolCallStats} from '../db/tool-call-stats.js';
-const previewCwd='/tmp/fate-tool-preview';
+const previewCwd=path.join(os.tmpdir(),'fate-tool-preview');
 const native=()=>nativeToolDefinitions(previewCwd);
 /** Constructors only: no model, MCP connection, terminal process, or domain action. */
 export function roleDefinitions(db:Database,role:string,taskBound=true):ToolDefinition[]{

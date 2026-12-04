@@ -55,7 +55,7 @@ export class WebAccessHost {
     if (this.closed) { await this.stop(); throw new Error('网页工具会话已关闭'); }
     this.secrets = [...Object.values(config.keys), config.proxy];
     if (config.proxy) { const url = new URL(config.proxy); this.secrets.push(url.password, decodeURIComponent(url.password)); }
-    const env = Object.fromEntries(['PATH', 'TMPDIR', 'SYSTEMROOT', 'SystemRoot', 'SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS'].flatMap(key => process.env[key] ? [[key, process.env[key]!]] : []));
+    const env = Object.fromEntries(['PATH', 'TMPDIR', 'TEMP', 'TMP', 'SYSTEMROOT', 'SystemRoot', 'SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS'].flatMap(key => process.env[key] ? [[key, process.env[key]!]] : []));
     const worker = new Worker(this.entrypoint, {
       execArgv: [],
       env: { ...env, PI_CODING_AGENT_DIR: this.directory, PI_WEB_ACCESS_CACHE_ROOT: this.cacheRoot },
