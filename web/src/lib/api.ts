@@ -13,8 +13,6 @@ import {graphPageQuery,type GraphSelection,type GraphReply,type GraphFullReply,t
 // are passed through and formatted at the call site.
 
 import type { ChatMention } from "@/lib/chat-mentions";
-import { MOCK } from "@/lib/mock/enabled";
-import { mockHandle } from "@/lib/mock/handler";
 import {
   parseToolCallPage,
   type ToolCallFilter,
@@ -115,7 +113,6 @@ function getToken(): string | null {
 }
 
 export async function http<T>(path: string, init?: RequestInit): Promise<T> {
-  if (MOCK) return mockHandle<T>(init?.method ?? "GET", path, init?.body ?? null);
   const token = getToken();
   const r = await entryAwareFetch(`/api${path}`, {
     ...init,
@@ -413,7 +410,6 @@ export const api = {
 
   // ---- workspace file manager (workDir) ----
   workspaceUpload: async (dir: string, files: File[]) => {
-    if (MOCK) return { uploaded: files.length };
     const fd = new FormData();
     for (const f of files) fd.append("file", f);
     const token = getToken();
@@ -426,17 +422,12 @@ export const api = {
     return r.json() as Promise<{ uploaded: number }>;
   },
   workspaceDownload: async (path: string) => {
-    let blob: Blob;
-    if (MOCK) {
-      blob = new Blob([`（demo）${path} 的下载内容示例。`], { type: "text/plain" });
-    } else {
-      const token = getToken();
-      const r = await entryAwareFetch(`/api/workspace/download?path=${encodeURIComponent(path)}`, {
-        headers: { ...(token ? { "X-Fate-Token": token } : {}) },
-      });
-      if (!r.ok) throw new Error(`下载失败: ${r.status}`);
-      blob = await r.blob();
-    }
+    const token = getToken();
+    const r = await entryAwareFetch(`/api/workspace/download?path=${encodeURIComponent(path)}`, {
+      headers: { ...(token ? { "X-Fate-Token": token } : {}) },
+    });
+    if (!r.ok) throw new Error(`下载失败: ${r.status}`);
+    const blob = await r.blob();
     const objUrl = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = objUrl;
@@ -571,28 +562,19 @@ export const api = {
     if ((opts.scope === "filtered" || (opts.contextTask && opts.scope === "selected")) && opts.filters) {
       for (const [k, v] of findingFilterParams(opts.filters)) p.set(k, v);
     }
-    let blob: Blob, filename: string;
-    if (MOCK) {
-      const payload = await get<{ filename: string; bytes: Uint8Array }>(
-        `/exploration/findings/export?${p.toString()}`,
-      );
-      blob = new Blob([new Uint8Array(payload.bytes)]);
-      filename = payload.filename;
-    } else {
-      const token = getToken();
-      const r = await entryAwareFetch(`/api/exploration/findings/export?${p.toString()}`, {
-        headers: token ? { "X-Fate-Token": token } : {},
-      });
-      if (!r.ok) {
-        const body = await r.json().catch(() => null);
-        throw new Error(typeof body?.error === "string" ? body.error : `HTTP ${r.status}`);
-      }
-      blob = await r.blob();
-      // 文件名优先取后端 Content-Disposition,取不到则用默认名。
-      const disp = r.headers.get("Content-Disposition") ?? "";
-      const m = disp.match(/filename="?([^"]+)"?/);
-      filename = m?.[1] ?? `findings-export`;
+    const token = getToken();
+    const r = await entryAwareFetch(`/api/exploration/findings/export?${p.toString()}`, {
+      headers: token ? { "X-Fate-Token": token } : {},
+    });
+    if (!r.ok) {
+      const body = await r.json().catch(() => null);
+      throw new Error(typeof body?.error === "string" ? body.error : `HTTP ${r.status}`);
     }
+    const blob = await r.blob();
+    // 文件名优先取后端 Content-Disposition,取不到则用默认名。
+    const disp = r.headers.get("Content-Disposition") ?? "";
+    const m = disp.match(/filename="?([^"]+)"?/);
+    const filename = m?.[1] ?? `findings-export`;
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -832,15 +814,6 @@ export const api = {
   chatStatus: (taskId: string) => get<{ running: boolean }>(`/tasks/${taskId}/chat/status`),
   // 方式1 文件上传:落到会话/任务工作目录 uploads/，返回可供 agent Read 的相对路径。
   chatUpload: async (scope: "task" | "session" | "staging", id: string, files: File[]) => {
-    if (MOCK)
-      return {
-        attachments: files.map((f) => ({
-          name: f.name,
-          path: `uploads/${f.name}`,
-          size: f.size,
-          abs: `/mock/${f.name}`,
-        })),
-      };
     const fd = new FormData();
     for (const f of files) fd.append("file", f);
     const token = getToken();
@@ -1150,7 +1123,6 @@ export const api = {
   // uploadSkill installs a skill from a .zip (multipart). Surfaces the backend
   // error text (e.g. 已存在 / 缺少 SKILL.md) so the UI can show a precise message.
   uploadSkill: async (file: File, overwrite = false): Promise<{ name: string; files: number }> => {
-    if (MOCK) return { name: file.name.replace(/\.zip$/i, ""), files: 1 };
     const fd = new FormData();
     fd.append("file", file);
     const token = getToken();

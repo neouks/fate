@@ -1627,18 +1627,6 @@ export interface UpdateProgress {
 
 export interface HTTPAuthSettings { enabled: boolean; username: string; password_set: boolean; }
 
-// 通知模块已在重构中移除；保留最小类型供 mock 兼容层引用。
-export interface NotificationQuery {
-  task_id: number;
-  since_id?: number;
-}
-export interface NotificationSummary {
-  items: unknown[];
-  total: number;
-  unread: number;
-  counts: { findings: number; assets: number };
-}
-
 export type TaskFileCategory = 'work' | 'temporary' | 'attachment';
 export interface TaskFileEntry { ref:string; name:string; kind:'file'|'directory'; size:number; modified_at:string; version:string; origin:'attachment'|'work'; intent_id?:string; relative_path:string; category:TaskFileCategory; deletable:boolean; delete_reason:string|null }
 export interface FileContentPage { ref:string; version:string; offset:number; next_offset:number; total:number; has_more:boolean; binary:boolean; content:string; preview?:'text'|'image'|'binary'|'too_large' }

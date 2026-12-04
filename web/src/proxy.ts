@@ -4,9 +4,6 @@ import type { NextRequest } from "next/server";
 const AUTH_PAGES = ["/login", "/setup"];
 
 export function proxy(request: NextRequest) {
-  // Mock demo：无真实登录，放行所有页面（客户端 auth 守卫也会放行）。
-  if (process.env.NEXT_PUBLIC_MOCK === "1") return NextResponse.next();
-
   const { pathname } = request.nextUrl;
   const token = request.cookies.get("fate_token")?.value ?? request.cookies.get("series_token")?.value;
   const isAuthPage = AUTH_PAGES.some((p) => pathname === p || pathname.startsWith(`${p}/`));

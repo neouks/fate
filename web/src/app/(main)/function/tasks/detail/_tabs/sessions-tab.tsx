@@ -69,7 +69,6 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { api, sseUrl } from "@/lib/api";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
-import { MOCK } from "@/lib/mock/enabled";
 import { taskAssetSourceLabel, taskAssetTypeLabel } from "@/lib/task-assets";
 import { toolCallRevision } from "@/lib/tool-calls";
 import type {
@@ -692,7 +691,6 @@ export function SessionsTab({
   // guarded so a switch away can't corrupt the view.
   const loadSession = React.useCallback(
     (key: string) => {
-      if (MOCK) return; // MOCK preloads everything up front
       if (loadingKeysRef.current.has(key)) return; // already in flight (e.g. main on mount)
       loadingKeysRef.current.add(key);
       const token = (reqTokenRef.current[key] ?? 0) + 1;
@@ -891,45 +889,6 @@ export function SessionsTab({
         return next;
       });
     };
-
-    // MOCK demo: no SSE backend — pull one activity snapshot and bucket by session.
-    if (MOCK) {
-      setPlannerTodos([]);
-      api
-        .activity(taskId)
-        .then((r) => {
-          if (!alive) return;
-          const buckets: SessionStore = {};
-          for (const a of r.items) {
-            for(const k of auditSessionKeys(a,sessionKeyOf(a))){
-              if (!buckets[k]) buckets[k] = emptyState();
-              buckets[k].items.push(a);
-            }
-          }
-          for (const k of Object.keys(buckets)) {
-            const st = buckets[k];
-            st.items.sort((p, q) => p.seq - q.seq);
-            st.loaded = true;
-            st.hasMore = false;
-            st.earliestSeq = st.items.length ? st.items[0].seq : 0;
-            st.lastTs = lastMainActivity(st.items)?.ts ?? "";
-          }
-          buckets[mainSessionKey(0)] ??= { ...emptyState(), loaded: true };
-          buckets.system ??= { ...emptyState(), loaded: true };
-          buckets.plan ??= { ...emptyState(), loaded: true };
-          setStore(buckets);
-        })
-        .catch(() =>
-          setStore({
-            [mainSessionKey(0)]: { ...emptyState(), loaded: true },
-            system: { ...emptyState(), loaded: true },
-            plan: { ...emptyState(), loaded: true },
-          }),
-        );
-      return () => {
-        alive = false;
-      };
-    }
 
     const token = (reqTokenRef.current.mainboot ?? 0) + 1;
     reqTokenRef.current.mainboot = token;
@@ -1481,10 +1440,7 @@ export function SessionsTab({
     chatStatusRequestRef.current++;
     api
       .chat(text, taskId, atts.length > 0 ? atts : undefined, currentSeg,requestID)
-      .then(({ mode, reply }) => {
-        if (MOCK && reply) patchStore(sentKey, s => ({...s, items:mergeBySeq(s.items, [{
-          seq:-Date.now()-1, worker:"mainagent", main_seg:currentSeg, kind:"text", summary:reply, detail:reply, ts:new Date().toISOString(), turn_id:requestID,
-        }])}));
+      .then(({ mode }) => {
         chatStatusRequestRef.current++;
         setMainChatRunning(mode === "llm");
       })
@@ -1620,27 +1576,25 @@ export function SessionsTab({
               {completedCount !== null && (
                 <span className="text-xs text-muted-foreground">{completedCount.toLocaleString()} 个 Worker 已完成</span>
               )}
-              {!MOCK && (
-                <span
-                  className={cn(
-                    "inline-flex items-center gap-1 text-[10px]",
-                    sseLive ? "text-emerald-500" : "text-amber-500",
-                  )}
-                  title={sseLive ? "实时连接正常" : "实时连接中断，正在自动重连（历史仍可见）"}
-                >
-                  {sseLive ? (
-                    <>
-                      <span className="size-1 animate-pulse rounded-full bg-emerald-500" />
-                      实时
-                    </>
-                  ) : (
-                    <>
-                      <WifiOffIcon className="size-3" />
-                      重连中
-                    </>
-                  )}
-                </span>
-              )}
+              <span
+                className={cn(
+                  "inline-flex items-center gap-1 text-[10px]",
+                  sseLive ? "text-emerald-500" : "text-amber-500",
+                )}
+                title={sseLive ? "实时连接正常" : "实时连接中断，正在自动重连（历史仍可见）"}
+              >
+                {sseLive ? (
+                  <>
+                    <span className="size-1 animate-pulse rounded-full bg-emerald-500" />
+                    实时
+                  </>
+                ) : (
+                  <>
+                    <WifiOffIcon className="size-3" />
+                    重连中
+                  </>
+                )}
+              </span>
             </div>
             {taskTokens && (
               <Tooltip>
@@ -1663,7 +1617,7 @@ export function SessionsTab({
             className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!"
           >
             <div className="flex w-full flex-col gap-3 p-2">
-              <PlannerTodos key={taskId} todos={plannerTodos} connected={sseLive || MOCK} />
+              <PlannerTodos key={taskId} todos={plannerTodos} connected={sseLive} />
               {(["mainagent", "planner", "system", "worker"] as const).map((role) => {
                 const items = grouped[role];
                 if (!items.length) return null;

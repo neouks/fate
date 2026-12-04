@@ -14,7 +14,6 @@ export interface CurrentUser {
 export const auth = {
   getToken(): string | null {
     if (typeof window === "undefined") return null;
-    // Mock demo：无真实登录，返回一个假 token 让路由守卫放行、直接进主界面。
     const current = localStorage.getItem(TOKEN_KEY);
     if (current !== null) return current;
     const previous = localStorage.getItem(LEGACY_TOKEN_KEY);
@@ -22,7 +21,7 @@ export const auth = {
       this.setToken(previous);
       return previous;
     }
-    return process.env.NEXT_PUBLIC_MOCK === "1" ? "mock-demo" : null;
+    return null;
   },
 
   setToken(token: string): void {

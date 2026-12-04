@@ -1,6 +1,5 @@
 import type { LLMProfile, Task } from "./types";
 
-// The server and older mock payloads both occur in saved configurations.
 // Radix/combobox values must use a consistent string identity.
 export function settingsProfiles(profiles: LLMProfile[]): LLMProfile[] {
   return profiles.map((profile) => ({ ...profile, id: String(profile.id) }));
