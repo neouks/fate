@@ -77,21 +77,23 @@ def main():
     if mode == "local":
         sys.path.insert(0, str(ROOT / "packaging" / "local"))
         from database import configure_database
-        from node_runtime import ensure_node
+        from node_runtime import ensure_node, user_cache_dir
 
         env = configure_database(ROOT, env)
-        node = ensure_node(ROOT / "artifacts" / "node-runtime", env)
+        node = ensure_node(user_cache_dir(env) / "node-runtime", env,
+                           legacy_cache=ROOT / "artifacts" / "node-runtime")
         env["FATE_ROOT"] = str(ROOT)
         launcher = ROOT / "packaging/local/launcher.mjs"
         status = subprocess.run([node, str(launcher), "check"], cwd=ROOT, env=env, check=False)
         if status.returncode == 0:
             action = choose("本地服务", [
                 ("直接运行服务", "run"),
+                ("更新构建并运行（自动复用依赖）", "update"),
                 ("重新安装依赖并编译后运行", "rebuild"),
             ])
         else:
-            print("缺少后端依赖或构建产物，正在安装并编译…", flush=True)
-            action = "rebuild"
+            print("正在检查依赖并编译缺少的部署产物…", flush=True)
+            action = "update"
         if os.name == "nt":
             # The server receives Ctrl+C from the same console and drains its journals.
             with subprocess.Popen([node, str(launcher), action], cwd=ROOT, env=env) as service:

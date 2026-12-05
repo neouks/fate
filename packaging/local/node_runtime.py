@@ -82,7 +82,19 @@ def download_runtime(target, directory):
     return directory / stem
 
 
-def ensure_node(cache, env):
+def user_cache_dir(env):
+    override = env.get("FATE_CACHE_DIR", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    home = Path.home()
+    if platform.system() == "Windows":
+        return Path(env.get("LOCALAPPDATA") or home / "AppData" / "Local") / "Fate" / "Cache"
+    if platform.system() == "Darwin":
+        return home / "Library" / "Caches" / "Fate"
+    return Path(env.get("XDG_CACHE_HOME") or home / ".cache") / "fate"
+
+
+def ensure_node(cache, env, legacy_cache=None):
     def supported(binary):
         try:
             version = subprocess.check_output([str(binary), "-p", "process.versions.node"], text=True,
@@ -102,8 +114,14 @@ def ensure_node(cache, env):
         raise ValueError("当前平台不支持自动安装 Node.js，请安装 Node.js 22.19+（含 npm）。")
     bin_dir = Path(".") if host == "win32" else Path("bin")
     binary = "node.exe" if host == "win32" else "node"
-    destination = cache / f"node-v{NODE_VERSION}-{host}-{arch}"
+    runtime_name = f"node-v{NODE_VERSION}-{host}-{arch}"
+    destination = cache / runtime_name
     node = destination / bin_dir / binary
+    if legacy_cache is not None and not supported(node):
+        legacy_node = legacy_cache / runtime_name / bin_dir / binary
+        if supported(legacy_node):
+            env["PATH"] = str(legacy_node.parent) + os.pathsep + env.get("PATH", "")
+            return str(legacy_node)
     if not supported(node):
         cache.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".node-download-", dir=cache) as work:

@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -7,6 +8,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const root = path.resolve(process.env.FATE_ROOT || fileURLToPath(new URL('../../', import.meta.url)));
 const configPath = path.resolve(root, (process.env.FATE_CONFIG ?? process.env.SERIES_CONFIG) || 'config.json');
 const minimumNode = [22, 19, 0];
+const server = path.join(root, 'apps', 'server');
+const web = path.join(root, 'web');
 
 function nodeSupported() {
   const current = process.versions.node.split('.').map(Number);
@@ -54,6 +57,7 @@ async function installDependencies(name, args, cwd, options = {}) {
       npm_config_fetch_retries: '1',
       npm_config_fetch_timeout: '15000',
       npm_config_loglevel: 'http',
+      npm_config_prefer_offline: 'true',
     };
     const source = new URL(registry);
     console.log(`正在安装依赖（${source.host}${source.pathname}）…`);
@@ -64,7 +68,7 @@ async function installDependencies(name, args, cwd, options = {}) {
       } else {
         await packageManager(name, args, cwd, env, '依赖安装进行中');
       }
-      return env;
+      return;
     } catch (error) {
       if (index === sources.length - 1) throw error;
       console.error('当前 npm 源安装失败，尝试下一来源。');
@@ -72,29 +76,62 @@ async function installDependencies(name, args, cwd, options = {}) {
   }
 }
 
-function installServer() {
-  return installDependencies('npx', ['--yes', 'pnpm@12.14.0', 'install', '--frozen-lockfile',
-    '--reporter=append-only', '--filter', '@fate/server...'], root);
+function dependencyFingerprint(files) {
+  const hash = createHash('sha256');
+  hash.update(JSON.stringify([process.platform, process.arch, process.versions.modules]));
+  for (const file of files) {
+    hash.update(JSON.stringify([file, readFileSync(path.join(root, file), 'utf8').replaceAll('\r\n', '\n')]));
+  }
+  return hash.digest('hex');
 }
 
-async function build() {
-  const registry = await installServer();
+function hasDependencies(directory, includeDev = false) {
+  const manifest = JSON.parse(readFileSync(path.join(directory, 'package.json'), 'utf8'));
+  const dependencies = { ...manifest.dependencies, ...(includeDev ? manifest.devDependencies : {}) };
+  return Object.keys(dependencies).every(name => existsSync(path.join(directory, 'node_modules', name, 'package.json')));
+}
+
+async function ensureDependencies(label, directory, files, install, force) {
+  const stamp = path.join(directory, 'node_modules', '.fate-dependencies');
+  const fingerprint = dependencyFingerprint(files);
+  let saved;
+  try {
+    saved = readFileSync(stamp, 'utf8');
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  if (!force && saved === fingerprint && hasDependencies(directory, true)) {
+    console.log(`复用已安装的${label}依赖。`);
+    return;
+  }
+  rmSync(stamp, { force: true });
+  await install();
+  if (!hasDependencies(directory, true)) throw new Error(`${label}依赖安装不完整`);
+  writeFileSync(stamp, fingerprint);
+}
+
+async function build(force) {
+  const patches = readdirSync(path.join(root, 'patches')).filter(name => name.endsWith('.patch')).sort();
+  await ensureDependencies('后端', server, [
+    'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'apps/server/package.json',
+    ...patches.map(name => `patches/${name}`),
+  ], () => installDependencies('npx', ['--yes', 'pnpm@12.14.0', 'install', '--frozen-lockfile',
+    '--prefer-offline', '--prod=false', '--reporter=append-only', '--filter', '@fate/server...'], root), force);
   console.log('正在编译后端…');
-  await packageManager('npx', ['--yes', 'pnpm@12.14.0', '--dir', 'apps/server', 'build'], root, registry, '后端编译进行中');
-  await installDependencies('npm', ['ci', '--no-audit', '--no-fund', '--foreground-scripts'],
-    path.join(root, 'web'), { HUSKY: '0' });
+  await packageManager('npm', ['run', 'build'], server, {}, '后端编译进行中');
+
+  await ensureDependencies('前端', web, ['web/package.json', 'web/package-lock.json'],
+    () => installDependencies('npm', ['ci', '--include=dev', '--no-audit', '--no-fund', '--foreground-scripts'], web, { HUSKY: '0' }), force);
   console.log('正在编译前端…');
-  await packageManager('npm', ['run', 'build:static'], path.join(root, 'web'), {
+  await packageManager('npm', ['run', 'build:static'], web, {
     NEXT_TELEMETRY_DISABLED: '1',
   }, '前端编译进行中');
-  if (!existsSync(path.join(root, 'apps/server/dist/index.js')) ||
-      !existsSync(path.join(root, 'web/out/index.html'))) {
+  if (!readyToRun()) {
     throw new Error('Build finished without server or web output');
   }
 }
 
 function readyToRun() {
-  const server = path.join(root, 'apps/server');
   const required = [
     'apps/server/dist/index.js',
     'apps/server/dist/db/sql/schema.sql',
@@ -105,8 +142,7 @@ function readyToRun() {
   ];
   if (!required.every(file => existsSync(path.join(root, file)))) return false;
   const manifest = path.join(server, 'package.json');
-  const { dependencies } = JSON.parse(readFileSync(manifest, 'utf8'));
-  if (!Object.keys(dependencies).every(name => existsSync(path.join(server, 'node_modules', name, 'package.json')))) {
+  if (!hasDependencies(server)) {
     return false;
   }
   try {
@@ -143,8 +179,8 @@ function readConfig() {
   };
 }
 
-async function start(config, rebuild) {
-  if (rebuild) await build();
+async function start(config, command) {
+  if (command !== 'run') await build(command === 'rebuild');
   if (!readyToRun()) {
     throw new Error('缺少后端依赖或构建产物，请选择重新安装依赖并编译后运行。');
   }
@@ -170,10 +206,12 @@ try {
   const command = process.argv[2] || 'rebuild';
   if (command === 'check') {
     process.exitCode = readyToRun() ? 0 : 1;
-  } else if (command === 'run' || command === 'rebuild') {
-    await start(readConfig(), command === 'rebuild');
+  } else if (command === 'build') {
+    await build(false);
+  } else if (['run', 'update', 'rebuild'].includes(command)) {
+    await start(readConfig(), command);
   } else {
-    throw new Error('Usage: node launcher.mjs [check|run|rebuild]');
+    throw new Error('Usage: node launcher.mjs [check|build|run|update|rebuild]');
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);
