@@ -7,6 +7,7 @@ import {migrateWorkerFactPrompt,migrateWorkerInstructionCleanup} from './worker-
 import {migrateFindingWritePolicy} from './finding-prompt-migration.js';
 
 import {migratePlannerCapabilitiesPrompt} from './planner-prompt-migration.js';
+import {PLANNER_DEFAULT_PROMPT} from './planner-default-prompt.js';
 import {renderConstraints} from './constraint-policy.js';
 /** Versioned role defaults. pi owns the model/tool loop; the host owns domain invariants. */
 import {rebaseToolOutputAccess} from '../evidence/tool-outputs.js';
@@ -17,7 +18,7 @@ import {LEGACY_PROMPT_HASHES} from './prompt-legacy.js';
 import {migrateDirectWorkerToolDescriptions,migrateRetiredApprovalToolDescriptions} from './tool-descriptions.js';
 
 export const PROMPT_VERSION = SERIES_PROMPT_VERSION;
-export function builtinPromptVersion(role:string):string {return role==='reporter'?'reporter-natural-http-v2':PROMPT_VERSION;}
+export function builtinPromptVersion(role:string):string {return role==='planner'?'planner-reflection-v1':role==='reporter'?'reporter-natural-http-v2':PROMPT_VERSION;}
 // ARTEX 2f7c18c ReporterDefaultPrompt, before the context-tool migration.
 const ARTEX_REPORTER_PRE_CONTEXT_HASH = '8803227805c947bef6bdb761ed5d60539645940f8af2a91348902ad476f944a1';
 export const ARTEX_PREVIOUS_PROMPTS:Record<string,string>={"planner": "8b397ceb18a5a63770fe545b7edde4a1daabd8cccaa4e22a11b0030b7ad6b4b2", "worker": "aa2d9009c38989c1279aee7b28fbec30ca6834a9ff9dd23ed95ff80a64b89cf7", "mainagent": "2d2ae4905261136a9a007f7e3a01330af64f235594c726b29660d333d0d52a64", "goals": "2e7b25b77d5a12248c2bcf4f23a765a7a142bf15645544fd035f55d8add1cbfb", "auto": "63f7211f6531b906d5c1a345d2613167b0f3bd55f16bb05891a311287907847c", "pentest": "e9b5fa3f17a282b49366bc61c8d6a6492d3a3021abcae0f59587efb6c7a0f43a", "reporter": "2534f98321d3e0f4ce743a319c83652523f542dd023657f7d278bcadc6904a87", "retester": "fef0e8a005bdad2609b928ecab5025c8b924b6652ed2488ce6289044b905f2fe"};
@@ -27,7 +28,7 @@ export const BASE_PLANNER_PROMPT = SERIES_ROLE_PROMPTS.planner;
 export const BASE_WORKER_PROMPT = SERIES_ROLE_PROMPTS.worker;
 
 export const PRE_CONVERGENCE_PLANNER_PROMPT=BASE_PLANNER_PROMPT;
-export const PLANNER_PROMPT=BASE_PLANNER_PROMPT;
+export const PLANNER_PROMPT=PLANNER_DEFAULT_PROMPT;
 export const WORKER_PROMPT=BASE_WORKER_PROMPT;
 
 export const MAIN_PROMPT = SERIES_ROLE_PROMPTS.mainagent;
