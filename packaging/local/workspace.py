@@ -7,6 +7,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 
 
 def config_home(env, platform=None, home=None):
@@ -98,6 +99,15 @@ def _migrate(source, target, directory):
         _link(source, target, directory)
 
 
+def _recover_generated_output(source, target):
+    if not source.exists() or not target.exists() or _is_link(source):
+        return
+    abandoned = target.with_name(f"{target.name}.incomplete-{time.time_ns()}-{os.getpid()}")
+    _move(source, abandoned)
+    _link(source, target, True)
+    print(f"已保留中断构建产物：{abandoned}", flush=True)
+
+
 def prepare_workspace(root, env):
     """Move known non-source paths once; links keep existing local entry points valid."""
     root = Path(root).resolve()
@@ -125,9 +135,14 @@ def prepare_workspace(root, env):
         ("web/tsconfig.tsbuildinfo", "build/web/tsconfig.tsbuildinfo", False),
     )
     for source, destination, directory in paths:
-        _migrate(root / source, home / destination, directory)
+        old_path, new_path = root / source, home / destination
+        if source in ("web/out", "web/.next"):
+            _recover_generated_output(old_path, new_path)
+        _migrate(old_path, new_path, directory)
     for source in sorted((root / "web").glob(".next-*")):
-        _migrate(source, home / "build" / "web" / source.name, True)
+        target = home / "build" / "web" / source.name
+        _recover_generated_output(source, target)
+        _migrate(source, target, True)
     env.setdefault("FATE_CONFIG", str(home / "config.json"))
     return home
 

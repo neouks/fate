@@ -53,6 +53,22 @@ class WorkspaceTests(unittest.TestCase):
                 workspace._migrate(source, target, True)
             self.assertTrue(source.is_symlink())
 
+    def test_recovers_interrupted_static_export_without_overwriting_previous(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            root, home = base / "source", base / "settings"
+            (root / "web").mkdir(parents=True)
+            env = {"FATE_HOME": str(home), "FATE_CACHE_DIR": str(base / "cache")}
+            workspace.prepare_workspace(root, env)
+            source, target = root / "web/out", home / "build/web/out"
+            source.unlink()
+            source.mkdir()
+            (source / "index.html").write_text("partial")
+            (target / "index.html").write_text("complete")
+            workspace.prepare_workspace(root, env)
+            self.assertEqual((source / "index.html").read_text(), "complete")
+            self.assertTrue(any(path.name.startswith("out.incomplete-") for path in target.parent.iterdir()))
+
     def test_platform_config_paths(self):
         home = Path("/tmp/example-home")
         self.assertEqual(workspace.config_home({}, "darwin", home), home / "Library/Application Support/Fate")

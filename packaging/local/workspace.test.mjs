@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import {existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync} from 'node:fs';
+import {existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import {linkBuildModules,prepareWorkspace,publishBuildDirectory} from './workspace.mjs';
+import {linkBuildModules,prepareWorkspace,publishBuildDirectory,publishStaticOutput} from './workspace.mjs';
 
 test('moves runtime output while preserving source-relative entry points',t=>{
   const temp=mkdtempSync(path.join(tmpdir(),'fate workspace '));
@@ -50,4 +50,26 @@ test('preserves a broken legacy data link when no replacement exists',t=>{
   symlinkSync(path.join(temp,'missing'),path.join(root,'artifacts'),'dir');
   assert.throws(()=>prepareWorkspace(root,env),/旧链接目标不存在/);
   assert.equal(lstatSync(path.join(root,'artifacts')).isSymbolicLink(),true);
+});
+
+test('publishes static output and preserves an interrupted replacement',t=>{
+  const temp=mkdtempSync(path.join(tmpdir(),'fate static output '));
+  t.after(()=>rmSync(temp,{recursive:true,force:true}));
+  const root=path.join(temp,'source'),env={FATE_HOME:path.join(temp,'settings')};
+  mkdirSync(path.join(root,'web'),{recursive:true});
+  prepareWorkspace(root,env);
+  const source=path.join(root,'web','out'),target=path.join(env.FATE_HOME,'build','web','out');
+  unlinkSync(source);
+  mkdirSync(source);
+  writeFileSync(path.join(source,'index.html'),'complete');
+  publishStaticOutput(root,env);
+  assert.equal(readFileSync(path.join(target,'index.html'),'utf8'),'complete');
+  assert.equal(lstatSync(source).isSymbolicLink(),true);
+  unlinkSync(source);
+  mkdirSync(source);
+  writeFileSync(path.join(source,'index.html'),'partial');
+  prepareWorkspace(root,env);
+  assert.equal(readFileSync(path.join(source,'index.html'),'utf8'),'complete');
+  assert.equal(lstatSync(source).isSymbolicLink(),true);
+  assert.equal(readdirSync(path.dirname(target)).some(name=>name.startsWith('out.incomplete-')),true);
 });

@@ -44,6 +44,14 @@ function migrate(source,target,directory) {
     symlinkSync(target,source,process.platform==='win32'?'junction':directory?'dir':'file');
 }
 
+function recoverGeneratedOutput(source,target) {
+  if(!existsSync(source)||!existsSync(target)||lstatSync(source).isSymbolicLink())return;
+  const abandoned=`${target}.incomplete-${Date.now()}-${process.pid}`;
+  move(source,abandoned);
+  symlinkSync(target,source,process.platform==='win32'?'junction':'dir');
+  console.warn(`已保留中断构建产物：${abandoned}`);
+}
+
 export function prepareWorkspace(root,env=process.env) {
   const home=userConfigDir(env);
   mkdirSync(home,{recursive:true,mode:0o700});
@@ -59,8 +67,11 @@ export function prepareWorkspace(root,env=process.env) {
   ];
   for(const name of readdirSync(path.join(root,'web')))
     if(name.startsWith('.next-'))entries.push([`web/${name}`,`build/web/${name}`,true]);
-  for(const [source,target,directory] of entries)
-    migrate(path.join(root,source),path.join(home,target),directory);
+  for(const [source,target,directory] of entries) {
+    const oldPath=path.join(root,source),newPath=path.join(home,target);
+    if(source==='web/out'||source.startsWith('web/.next'))recoverGeneratedOutput(oldPath,newPath);
+    migrate(oldPath,newPath,directory);
+  }
   return home;
 }
 
@@ -100,11 +111,8 @@ export function ensureBuildDirectory(root,name,env=process.env) {
   migrate(path.join(root,'web',name),path.join(userConfigDir(env),'build','web',name),true);
 }
 
-export function publishBuildDirectory(root,name,env=process.env) {
-  if(!name.startsWith('.next')||path.basename(name)!==name)
-    throw new Error(`不支持的 Next 构建目录：${name}`);
-  const source=path.join(root,'web',name);
-  const target=path.join(userConfigDir(env),'build','web',name);
+function publishOutput(root,name,env) {
+  const source=path.join(root,'web',name),target=path.join(userConfigDir(env),'build','web',name);
   if(lstatSync(source).isSymbolicLink())return;
   const backup=`${target}.previous-${process.pid}`;
   if(existsSync(backup))throw new Error(`构建备份已存在：${backup}`);
@@ -119,4 +127,14 @@ export function publishBuildDirectory(root,name,env=process.env) {
     throw error;
   }
   if(backedUp)rmSync(backup,{recursive:true,force:true});
+}
+
+export function publishBuildDirectory(root,name,env=process.env) {
+  if(!name.startsWith('.next')||path.basename(name)!==name)
+    throw new Error(`不支持的 Next 构建目录：${name}`);
+  publishOutput(root,name,env);
+}
+
+export function publishStaticOutput(root,env=process.env) {
+  publishOutput(root,'out',env);
 }

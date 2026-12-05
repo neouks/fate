@@ -3,7 +3,7 @@ import {lstatSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {ensureBuildDirectory,linkBuildModules,publishBuildDirectory} from '../../packaging/local/workspace.mjs';
+import {ensureBuildDirectory,linkBuildModules,publishBuildDirectory,publishStaticOutput} from '../../packaging/local/workspace.mjs';
 
 const require=createRequire(import.meta.url);
 const cli=require.resolve('next/dist/bin/next');
@@ -23,6 +23,9 @@ export async function buildNext(staticExport) {
     build.once('error',reject);
     build.once('close',value=>resolve(value??1));
   });
-  if(code===0)publishBuildDirectory(root,name);
+  if(code===0) {
+    publishBuildDirectory(root,name);
+    if(staticExport)publishStaticOutput(root);
+  }
   return code;
 }
