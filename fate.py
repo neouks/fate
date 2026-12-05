@@ -1,4 +1,4 @@
-"""Run Fate from source or Docker."""
+"""Open the Fate deployment and release menu."""
 
 import os
 from pathlib import Path
@@ -67,7 +67,22 @@ def ensure_postgres_password(env):
 def main():
     if len(sys.argv) > 1:
         raise ValueError("请直接运行 fate.sh 或 fate.bat，通过菜单选择，无需命令行参数。")
-    print("Fate 服务启动")
+    print("Fate")
+    operation = choose("请选择操作", [("部署", "deploy"), ("发布 Release", "release")])
+    if operation == "release":
+        sys.path.insert(0, str(ROOT / "packaging" / "release"))
+        from release_bundle import TARGETS, package_release
+
+        target = choose("目标系统与架构", [(label, key) for key, label, _, _ in TARGETS])
+        kind = choose("交付类型", [("Docker 交付包", "docker"), ("本地源码构建包", "source")])
+        archive = package_release(ROOT, target, kind, ROOT / "artifacts" / "releases")
+        print(f"已生成 Release 交付包：{archive}（{archive.stat().st_size / 1048576:.2f} MiB）")
+        if kind == "docker":
+            print("解压后运行启动脚本，目标机器需安装 Docker 并可访问镜像仓库。")
+        else:
+            print("解压后运行 fate 脚本，目标机器按需安装 Node.js 和项目依赖。")
+        return
+
     mode = choose("部署方式", [("本地部署", "local"), ("Docker 部署", "docker")])
     env = os.environ.copy()
 
@@ -110,6 +125,8 @@ def main():
     if not shutil.which("docker"):
         raise ValueError("请先安装 Docker 和 Compose v2。")
     compose = ("docker", "compose", "--project-directory", ROOT, "-f", ROOT / "docker-compose.yml")
+    if (ROOT / "compose.platform.yaml").is_file():
+        compose += ("-f", ROOT / "compose.platform.yaml")
     run(*compose, "version")
     ensure_postgres_password(env)
     run(*compose, "config", "--quiet")

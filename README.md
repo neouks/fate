@@ -24,6 +24,8 @@ AI 自主渗透测试系统 —— TypeScript / Node 22 + [pi SDK](https://githu
 
 Windows 双击 `fate.bat`，或在终端运行它。两个入口均需要 Python 3.8 或更高版本。回车采用默认选项，菜单输入 `0` 退出。
 
+首层菜单选择「部署」或「发布 Release」。部署再选择本地或 Docker；发布先选择目标系统与架构，再选择 Docker 交付包或本地源码构建包，每次仅在 `artifacts/releases/` 生成所选的一种。Docker 包只含 Compose 配置、启动脚本和 `skills`，启动时拉取对应架构的镜像；默认 `latest` 可能与当前源码不同，正式交付应设置对应版本的 `FATE_IMAGE`。源码包保留本地构建所需的源码、锁文件、补丁和部署脚本，不含已安装依赖、构建缓存、配置密钥及数据库数据；目标机器首次启动需安装依赖。发布过程不编译二进制，也不上传远端 Release。
+
 - **本地部署**。准备 PostgreSQL 16+，按提示选择服务端口并配置数据库，或使用 `FATE_PG_DSN`。配置保存在 `config.json`。首次启动自动准备 Node.js、npm、pnpm 和前后端依赖，并编译后运行。更新代码后选「更新构建并运行」，前后端各自复用匹配锁文件和当前平台的依赖。已有构建产物时，「直接运行服务」会启动当前产物。依赖损坏时可选择重新安装。按 Ctrl+C 停止。
 - **Docker 部署**。需要 Docker 和 Compose v2。脚本从镜像仓库拉取 Fate 和 PostgreSQL，在 `.env` 中保存随机数据库密码，并在后台启动。默认 Fate 镜像为 `ghcr.io/neouks/fate:latest`，可通过 `FATE_IMAGE` 指定其他镜像。可用 `FATE_PORT` 修改访问端口，默认 `8787`。运行 `docker compose logs -f fate` 查看日志，`docker compose down` 停止服务。
 
