@@ -8,7 +8,6 @@ import { cacheSample, formatTokenCount, tokenBreakdown } from "@/lib/token-usage
 import { CacheHitValue, TokenSummary } from "@/components/token-summary";
 
 import * as React from "react";
-import {ConstraintSource} from "@/components/constraint-source";
 import {Badge} from "@/components/ui/badge";
 
 import {
@@ -703,7 +702,6 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                     <Badge className="w-fit" variant="outline">{c.kind === "allow" ? "允许／限定" : "限制／注意事项"}</Badge>
                     <div className="col-span-3 row-start-2 min-w-0 flex-1 break-words">
                       <p className="whitespace-pre-wrap">{c.text}</p>
-                      <ConstraintSource source={c.source} />
                     </div>
                     <Button
                       size="sm"
