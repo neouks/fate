@@ -3,7 +3,7 @@ import {mkdtempSync, mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync,
 import {homedir, tmpdir} from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import {dependencyCache, detachCachedModules, linkCachedModules, modulesLocation, publishModules, restoreCachedModules, userCacheDir} from './dependency-cache.mjs';
+import {dependencyCache, detachCachedModules, linkCachedModules, modulesLocation, publishModules, restoreCachedModules, userCacheDir, userConfigDir} from './dependency-cache.mjs';
 
 test('moves a pnpm workspace to cache without breaking relative package links',t=>{
   const temp=mkdtempSync(path.join(tmpdir(),'fate dependency cache '));
@@ -65,8 +65,35 @@ test('validates all workspace module directories before publishing either one',t
 });
 
 test('uses platform cache roots and honors the explicit cache directory',()=>{
-  assert.equal(userCacheDir({LOCALAPPDATA:'C:\\Temp'},'win32'),path.join('C:\\Temp','Fate','Cache'));
-  assert.equal(userCacheDir({XDG_CACHE_HOME:'/tmp/shared'},'linux'),'/tmp/shared/fate');
+  assert.equal(userCacheDir({APPDATA:'C:\\Temp'},'win32'),path.join('C:\\Temp','Fate','cache'));
+  assert.equal(userCacheDir({XDG_CONFIG_HOME:'/tmp/shared'},'linux'),'/tmp/shared/fate/cache');
+  assert.equal(userConfigDir({FATE_HOME:'/tmp/moveable'},'linux'),'/tmp/moveable');
   assert.equal(userCacheDir({FATE_CACHE_DIR:'/tmp/selected'},'linux'),'/tmp/selected');
   assert.equal(userCacheDir({FATE_CACHE_DIR:'~/fate-cache'},'linux'),path.join(homedir(),'fate-cache'));
+});
+
+test('rebinds a copied checkout with stale absolute dependency links',t=>{
+  const temp=mkdtempSync(path.join(tmpdir(),'fate portable dependencies '));
+  t.after(()=>rmSync(temp,{recursive:true,force:true}));
+  const root=path.join(temp,'checkout'),env={FATE_CACHE_DIR:path.join(temp,'cache')};
+  const {source,target}=modulesLocation(root,'web',env);
+  mkdirSync(target,{recursive:true});
+  mkdirSync(path.dirname(source),{recursive:true});
+  symlinkSync(path.join(temp,'missing-machine','node_modules'),source,'dir');
+  linkCachedModules(root,['web'],env);
+  assert.equal(readlinkSync(source),target);
+});
+
+test('replaces links through the old cache with direct configuration links',t=>{
+  const temp=mkdtempSync(path.join(tmpdir(),'fate direct cache '));
+  t.after(()=>rmSync(temp,{recursive:true,force:true}));
+  const root=path.join(temp,'checkout'),env={FATE_CACHE_DIR:path.join(temp,'new-cache')};
+  const {source,target}=modulesLocation(root,'web',env);
+  mkdirSync(target,{recursive:true});
+  mkdirSync(path.dirname(source),{recursive:true});
+  const oldCache=path.join(temp,'old-cache');
+  symlinkSync(env.FATE_CACHE_DIR,oldCache,'dir');
+  symlinkSync(path.join(oldCache,path.relative(env.FATE_CACHE_DIR,target)),source,'dir');
+  linkCachedModules(root,['web'],env);
+  assert.equal(readlinkSync(source),target);
 });

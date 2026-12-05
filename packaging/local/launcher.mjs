@@ -5,9 +5,11 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {detachCachedModules, linkCachedModules, publishModules, restoreCachedModules} from './dependency-cache.mjs';
+import {linkBuildModules,prepareWorkspace} from './workspace.mjs';
 
 const root = path.resolve(process.env.FATE_ROOT || fileURLToPath(new URL('../../', import.meta.url)));
-const configPath = path.resolve(root, (process.env.FATE_CONFIG ?? process.env.SERIES_CONFIG) || 'config.json');
+const home = prepareWorkspace(root);
+const configPath = path.resolve(root, (process.env.FATE_CONFIG ?? process.env.SERIES_CONFIG) || path.join(home,'config.json'));
 const minimumNode = [22, 19, 0];
 const server = path.join(root, 'apps', 'server');
 const web = path.join(root, 'web');
@@ -120,6 +122,7 @@ async function ensureDependencies(label, directory, files, modules, install, for
 
 async function build(force) {
   linkCachedModules(root,['.','apps/server','web']);
+  linkBuildModules(root);
   const patches = readdirSync(path.join(root, 'patches')).filter(name => name.endsWith('.patch')).sort();
   await ensureDependencies('后端', server, [
     'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'apps/server/package.json',
@@ -190,11 +193,14 @@ function readConfig() {
 
 async function start(config, command) {
   if (command !== 'run') await build(command === 'rebuild');
-  else linkCachedModules(root,['.','apps/server','web']);
+  else {
+    linkCachedModules(root,['.','apps/server','web']);
+    linkBuildModules(root);
+  }
   if (!readyToRun()) {
     throw new Error('缺少后端依赖或构建产物，请选择重新安装依赖并编译后运行。');
   }
-  const data = path.join(root, 'data');
+  const data = path.join(home, 'data');
   mkdirSync(data, { recursive: true });
   const entry = path.join(root, 'apps/server/dist/index.js');
   process.chdir(data);
