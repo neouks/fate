@@ -157,17 +157,9 @@ export default function ToolAccessPanel({ initialAgentKey }: { initialAgentKey?:
           reason: t.reason,
           change: (enabled: boolean) => void change(toolChanges([t], enabled, group.capability)),
         })),
-        extra: group.capability && (
+        extra: (group.capability || group.id === "search") && (
           <div className="flex flex-wrap items-center gap-2 pb-3">
-            {group.capability === "web_search" && !data.capabilities.web_search_enabled && (
-              <FieldDescription>
-                系统网络搜索已关闭。
-                <Button variant="link" size="sm" onClick={() => openSystemSettings("web-search")}>
-                  前往开启
-                </Button>
-              </FieldDescription>
-            )}
-            {!data.capabilities[group.capability] && group.items.some((t) => t.bound) && (
+            {group.capability && !data.capabilities[group.capability] && group.items.some((t) => t.bound) && (
               <Button
                 variant="outline"
                 size="sm"
@@ -177,12 +169,12 @@ export default function ToolAccessPanel({ initialAgentKey }: { initialAgentKey?:
                 开启此 Agent 的{group.name}能力
               </Button>
             )}
-            {group.capability === "web_search" && (
+            {group.id === "search" && (
               <Button variant="outline" size="sm" onClick={() => openSystemSettings("web-search")}>
                 配置搜索来源
               </Button>
             )}
-            <FieldDescription>勾选工具时自动开启对应能力。</FieldDescription>
+            {group.capability && <FieldDescription>勾选工具时自动开启对应能力。</FieldDescription>}
           </div>
         ),
         change: (enabled, entries) =>

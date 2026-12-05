@@ -239,7 +239,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
       platform().workers(),
       platform().getSetting("active_task"),
     ]);
-    return { ...await executionSettings(app.db),workers,web_search_enabled:await platform().getBool('web_search_enabled',false),web_search_backend:(await readPreferences(app.db)).default_source,llm_pool_enabled:await platform().getBool('llm_pool_enabled',false),llm_pool_bind_fallback:await platform().getBool('llm_pool_bind_fallback',false),runtime_resource_policy:await configuredRuntimeResources(app.db),
+    return { ...await executionSettings(app.db),workers,web_search_backend:(await readPreferences(app.db)).default_source,llm_pool_enabled:await platform().getBool('llm_pool_enabled',false),llm_pool_bind_fallback:await platform().getBool('llm_pool_bind_fallback',false),runtime_resource_policy:await configuredRuntimeResources(app.db),
       llm_record:await platform().getBool('llm_record',false),
       planner_context_budget_tokens:Number((await platform().getSetting('planner_context_budget_tokens'))??0),
       [WORKER_TOKEN_LIMIT]:await workerTokenLimit(app.db),
@@ -253,7 +253,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
     const b = (req.body ?? {}) as Record<string, unknown>;
     const out: Record<string, unknown> = {};
     if(!b||typeof b!=='object'||Array.isArray(b))return reply.code(400).send({error:'请求体必须为对象'});
-    const known=new Set([WORKER_TOKEN_LIMIT,...Object.keys(EXECUTION_DEFAULTS),'web_search_enabled','web_search_backend','llm_pool_enabled','llm_pool_bind_fallback','llm_record','runtime_resource_policy','pi_context_policy','task_concurrency_enabled','task_concurrency_limit','workers','active_task','planner_context_budget_tokens','worker_context_budget_tokens']);
+    const known=new Set([WORKER_TOKEN_LIMIT,...Object.keys(EXECUTION_DEFAULTS),'web_search_backend','llm_pool_enabled','llm_pool_bind_fallback','llm_record','runtime_resource_policy','pi_context_policy','task_concurrency_enabled','task_concurrency_limit','workers','active_task','planner_context_budget_tokens','worker_context_budget_tokens']);
     for(const key of Object.keys(b))if(!known.has(key))return reply.code(400).send({error:`不支持的设置：${key}`});
     for(const [key,value] of Object.entries(EXECUTION_DEFAULTS))if(b[key]!==undefined&&typeof b[key]!==typeof value)return reply.code(400).send({error:`${key} 类型无效`});
     try{
@@ -270,7 +270,6 @@ export function registerConfigRoutes(app: FastifyInstance): void {
       if(b.task_concurrency_enabled!==undefined&&typeof b.task_concurrency_enabled!=='boolean')throw new Error('task_concurrency_enabled 必须为布尔值');
     }catch(error){return reply.code(400).send({error:(error as Error).message});}
 
-    if(b.web_search_enabled!==undefined&&typeof b.web_search_enabled!=='boolean')return reply.code(400).send({error:'web_search_enabled 必须为布尔值'});
     if(b.web_search_backend!==undefined && b.web_search_backend!==(await readPreferences(app.db)).default_source) return reply.code(400).send({error:'请在网络搜索设置中一起保存启用来源和默认来源'});
     const poolKeys=['llm_pool_enabled','llm_pool_bind_fallback'] as const;
     for(const key of [...poolKeys,'llm_record'])if(b[key]!==undefined&&typeof b[key]!=='boolean')return reply.code(400).send({error:`${key} 必须为布尔值`});
@@ -291,7 +290,6 @@ export function registerConfigRoutes(app: FastifyInstance): void {
       if(b.workers!==undefined)await tx.platform().setWorkers(Number(b.workers));
       for(const key of [WORKER_TOKEN_LIMIT,'pi_context_policy','task_concurrency_enabled','task_concurrency_limit','active_task'])if(b[key]!==undefined)await tx.platform().setSetting(key,String(b[key]));
       for(const key of Object.keys(EXECUTION_DEFAULTS))if(b[key]!==undefined)await tx.platform().setSetting(key,String(b[key]).trim());
-      if(b.web_search_enabled!==undefined){await tx.platform().setSetting('web_search_enabled',String(b.web_search_enabled));out.web_search_enabled=b.web_search_enabled;}
       if(b.web_search_backend!==undefined)out.web_search_backend=b.web_search_backend;
       if(b.llm_record!==undefined)await tx.platform().setSetting('llm_record',String(b.llm_record));
       for(const key of poolKeys)if(b[key]!==undefined){await tx.platform().setSetting(key,String(b[key]));out[key]=b[key];out.applies='next_session';}

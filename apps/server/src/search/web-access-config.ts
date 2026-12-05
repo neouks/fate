@@ -128,22 +128,22 @@ export function extensionConfig(config: WebAccessConfig): Record<string, unknown
   };
 }
 export async function webSearchAllowed(db: Database, role: string) {
-  if (!await db.platform().getBool('web_search_enabled', false)) return false;
-  const agent = await db.platform().getAgentByKey(role); return agent?.webSearch === true && agent.enabled !== false;
+  const agent = await db.platform().getAgentByKey(role);
+  return agent?.enabled === true;
 }
 export async function webSearchSettings(db: Database) {
   const config = await readWebAccessConfig(db), effective = await resolvedConfig(db, config);
   const readySources = config.sources.filter(source => sourceReady(effective, source));
   const ready = config.default_source === 'auto' ? !!readySources.length : readySources.includes(config.default_source);
-  const enabled = await db.platform().getBool('web_search_enabled', false);
-  const agents = (await db.platform().listAgents()).filter(agent => agent.webSearch);
+  const agents = await db.platform().listAgents();
   const binding = (await db.query('SELECT enabled,agents FROM tools WHERE key=$1', ['web_search'])).rows[0];
-  return { implementation: 'pi-web-access', version: '0.48.0', web_search_enabled: enabled,
+  const boundAgents = agents.filter(agent => binding?.enabled !== false && (!binding || Array.isArray(binding.agents) && binding.agents.includes(agent.key)));
+  return { implementation: 'pi-web-access', version: '0.48.0',
     sources: config.sources, default_source: config.default_source, web_search_backend: config.default_source,
     providers: SOURCES.map(id => ({ id, label: PROVIDERS[id].label, needs_key: !!PROVIDERS[id].key && id !== 'exa', supports_key: !!PROVIDERS[id].key, ready: sourceReady(effective, id) })),
     keys_set: Object.fromEntries(SOURCES.map(source => [source, !!effective.keys[source]])),
     searxng_url: config.searxng_url, domain_filter: config.domain_filter ?? [], proxy_set: !!effective.proxy, ready,
-    agent_roles: agents.map(agent => agent.key), effective_agent_roles: enabled && ready ? agents.filter(agent => agent.enabled !== false && binding?.enabled !== false && (!binding || Array.isArray(binding.agents) && binding.agents.includes(agent.key))).map(agent => agent.key) : [],
-    migration_notice: await db.platform().getSetting('pi_web_access_migration_notice'),
+    agent_roles: boundAgents.map(agent => agent.key), effective_agent_roles: ready ? boundAgents.filter(agent => agent.enabled).map(agent => agent.key) : [],
+    migration_notice: await db.platform().getSetting('pi_web_access_migration_notice') ? '旧搜索来源已移除，默认使用 Exa；请检查供应商配置。原有凭证和历史记录保留。' : null,
   };
 }

@@ -25,7 +25,6 @@ import {
   FieldLegend,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
@@ -85,9 +84,8 @@ export default function WebSearchPanel() {
   useEffect(() => {
     if (active) void load();
   }, [load, active]);
-  function patch(enabled: boolean): WebSearchSettingsPatch {
+  function patch(): WebSearchSettingsPatch {
     return {
-      web_search_enabled: enabled,
       sources,
       default_source: preferred,
       api_keys: keys,
@@ -98,11 +96,11 @@ export default function WebSearchPanel() {
       clear_proxy: clearProxy,
     };
   }
-  async function save(enabled: boolean) {
+  async function save() {
     setBusy(true);
     setResult(null);
     try {
-      apply(await api.saveWebSearchSettings(patch(enabled)));
+      apply(await api.saveWebSearchSettings(patch()));
       toast.success("搜索配置已保存，下次调用生效");
     } catch (error) {
       toast.error(`保存失败：${(error as Error).message}`);
@@ -115,7 +113,7 @@ export default function WebSearchPanel() {
     setResult(null);
     try {
       setResult(
-        await api.testWebSearch({ ...patch(settings?.web_search_enabled ?? false), query, source: testSource }),
+        await api.testWebSearch({ ...patch(), query, source: testSource }),
       );
     } catch (error) {
       setResult({ ok: false, error: (error as Error).message });
@@ -184,15 +182,6 @@ export default function WebSearchPanel() {
       </CardHeader>
       <CardContent>
         <FieldGroup>
-          <Field orientation="horizontal">
-            <FieldLabel htmlFor="web-access-enabled">启用网络搜索</FieldLabel>
-            <Switch
-              id="web-access-enabled"
-              checked={settings?.web_search_enabled ?? false}
-              disabled={disabled || (!settings?.web_search_enabled && !!invalid)}
-              onCheckedChange={(value) => void save(value)}
-            />
-          </Field>
           {settings?.migration_notice && <FieldDescription>{settings.migration_notice}</FieldDescription>}
           <FieldSet>
             <FieldLegend>搜索供应商</FieldLegend>
@@ -406,16 +395,14 @@ export default function WebSearchPanel() {
             </Button>
             {settings && (
               <FieldDescription role="status">
-                {!settings.web_search_enabled
-                  ? "总开关已关闭"
-                  : !settings.ready
-                    ? "默认来源配置不完整"
-                    : settings.effective_agent_roles.length
-                      ? `当前可调用：${agents
-                          .filter(([role]) => settings.effective_agent_roles.includes(role))
-                          .map(([, name]) => name)
-                          .join("、")}`
-                      : "尚无可调用的 Agent，请前往工具授权开启搜索工具"}
+                {!settings.ready
+                  ? "默认来源配置不完整"
+                  : settings.effective_agent_roles.length
+                    ? `当前可调用：${agents
+                        .filter(([role]) => settings.effective_agent_roles.includes(role))
+                        .map(([, name]) => name)
+                        .join("、")}`
+                    : "尚无可调用的 Agent，请前往工具授权开启搜索工具"}
               </FieldDescription>
             )}
           </Field>
@@ -488,8 +475,8 @@ export default function WebSearchPanel() {
         ) : (
           <>
             <Button
-              disabled={disabled || (!!settings?.web_search_enabled && !!invalid)}
-              onClick={() => void save(settings!.web_search_enabled)}
+              disabled={disabled || !!invalid}
+              onClick={() => void save()}
             >
               保存搜索配置
             </Button>

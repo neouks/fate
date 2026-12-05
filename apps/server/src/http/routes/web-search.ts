@@ -10,7 +10,6 @@ export function registerWebSearchRoutes(app: FastifyInstance) {
   app.put('/api/settings/web-search', async (req, reply) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     if ('agent_roles' in body) return reply.code(400).send({ error: '请在工具授权中管理 Agent 的网络搜索权限' });
-    if (typeof body.web_search_enabled !== 'boolean') return reply.code(400).send({ error: '请提供有效的搜索开关' });
     let effective: WebAccessConfig | undefined;
     try {
       await app.db.transaction(async db => {
@@ -18,9 +17,8 @@ export function registerWebSearchRoutes(app: FastifyInstance) {
         effective = await readWebAccessConfig(db);
         const config = updateWebAccessConfig(effective, body);
         effective = await resolvedConfig(db, config);
-        if (body.web_search_enabled) searchSelection(effective, config.default_source);
+        searchSelection(effective, config.default_source);
         await db.platform().setSetting(WEB_ACCESS_SETTING, JSON.stringify(config));
-        await db.platform().setSetting('web_search_enabled', String(body.web_search_enabled));
         await db.platform().setSetting('pi_web_access_migration_notice', '');
       });
       return webSearchSettings(app.db);

@@ -31,7 +31,7 @@ export function webAccessTools(ctx: ToolRunContext): ToolDefinition[] {
           signal?.throwIfAborted();
           await ctx.hooks.assertOwnership?.(ctx.db);
           for (const name of new Set(['web_search', native.name])) await assertToolBinding(ctx.db, ctx.role, name);
-          if (!await webSearchAllowed(ctx.db, ctx.role)) throw new Error('网络搜索已关闭或当前 Agent 未获授权');
+          if (!await webSearchAllowed(ctx.db, ctx.role)) throw new Error('当前 Agent 已停用');
           const args = params as Record<string, unknown>;
           if (Object.keys(args).some(key => !allowed[native.name]!.includes(key))) throw new Error('网页工具包含平台不支持的参数');
           if (native.name === 'fetch_content') {

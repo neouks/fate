@@ -25,8 +25,7 @@ export async function migrateWebAccess(db: Database) {
       const config: WebAccessConfig = { sources: previous.default_source === 'deepseek' ? ['deepseek','exa'] : ['exa'], default_source: previous.default_source === 'deepseek' ? 'deepseek' : 'auto', keys: {}, proxy: '', searxng_url: '' };
       await tx.platform().setSetting(WEB_ACCESS_SETTING, JSON.stringify(config));
       if (changed) {
-        await tx.platform().setSetting('web_search_enabled', 'false');
-        await tx.platform().setSetting('pi_web_access_migration_notice', '旧搜索来源已移除，请选择新的供应商并测试后启用；原有凭证和历史记录保留。');
+        await tx.platform().setSetting('pi_web_access_migration_notice', '旧搜索来源已移除，默认使用 Exa；请检查供应商配置。原有凭证和历史记录保留。');
       }
     }
     await tx.platform().setSetting('pi_web_access_migrated_v1', 'true');

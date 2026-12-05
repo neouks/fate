@@ -1131,7 +1131,6 @@ export interface Settings {
   llm_record: boolean; // LLM 正文录制（默认关闭），每次请求开始时读取
   // Web search. brave_key_set / tavily_key_set reflect whether a key is stored
   // (the values are never returned). On PUT, send the corresponding field to set/clear.
-  web_search_enabled: boolean;
   web_search_backend: string; // pi-web-access 默认供应商，或 auto
   brave_key_set: boolean;
   tavily_key_set: boolean;
@@ -1273,7 +1272,6 @@ export interface Agent {
   llm_profile_id?: number | null; // 绑定的 LLM 配置；null/absent = 跟随任务/会话/全局
   max_turns?: number; // 0 = 无限制
   run_seconds?: number; // worker 单次运行墙钟上限(秒)；0 = 无限制
-  web_search?: boolean; // 是否启用网络搜索(受系统全局开关门控)
   interactive_shell?: boolean; // 是否启用交互式 shell(持久 PTY 会话工具族)
   // P3 触发后处理策略(仅自定义 agent 有意义)
   trigger_run_mode?: "serial" | "parallel"; // 串行排队 / 每次触发各自并发一个会话
@@ -1425,14 +1423,14 @@ export interface MissingSkill {
 // ---- Tools (内置工具目录) ----
 export interface AgentToolAccess {
   agent: { key: string; name: string; enabled: boolean };
-  capabilities: { web_search: boolean; interactive_shell: boolean; web_search_enabled: boolean };
+  capabilities: { interactive_shell: boolean };
   tools: Array<{ key: string; kind: string; source: string; registration_id: string; description: string;
     bound: boolean; enabled: boolean; available: boolean; reason?: string }>;
   mcp: Array<{ id: number; name: string; enabled: boolean; supported: boolean; mode: "none" | "all" | "selected";
     tools: Array<{ name: string; description: string; bound: boolean; available: boolean; cached: boolean }> }>;
 }
 export type AgentToolAccessPatch =
-  | { kind: "capability"; key: "web_search" | "interactive_shell"; enabled: boolean }
+  | { kind: "capability"; key: "interactive_shell"; enabled: boolean }
   | { kind: "tool"; key: string; registration_id: string; enabled: boolean }
   | { kind: "mcp"; server_id: number; mode: "none" | "all" | "selected" }
   | { kind: "mcp_tool"; server_id: number; tool: string; enabled: boolean };
@@ -1649,7 +1647,6 @@ export interface WebSearchSettings {
   version: string;
   agent_roles: string[];
   effective_agent_roles: string[];
-  web_search_enabled: boolean;
   web_search_backend: WebSearchSelection;
   sources: WebSearchSource[];
   default_source: WebSearchSelection;
@@ -1662,7 +1659,6 @@ export interface WebSearchSettings {
   migration_notice?: string;
 }
 export interface WebSearchSettingsPatch {
-  web_search_enabled: boolean;
   sources?: WebSearchSource[];
   default_source?: WebSearchSelection;
   api_keys?: Partial<Record<WebSearchSource, string>>;

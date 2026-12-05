@@ -11,15 +11,14 @@ const fail=(statusCode:number,message:string)=>Object.assign(new Error(message),
 export async function readAgentToolAccess(db:Database,key:string){
  const agent=await db.platform().getAgentByKey(key);
  if(!agent)throw fail(404,'Agent 不存在');
- const [preview,rows,servers,visibility,cached,webSearchEnabled]=await Promise.all([
+ const [preview,rows,servers,visibility,cached]=await Promise.all([
   previewRoleTools(db,key),db.query('SELECT key,description,agents,enabled,kind,registration_id FROM tools ORDER BY key'),
   db.query('SELECT id,name,enabled FROM mcp_servers ORDER BY name,id'),
   db.query("SELECT resource_id,mcp_tool_name,enabled FROM agent_visibility WHERE agent_id=$1 AND resource_kind='mcp'",[agent.id]),
   db.query('SELECT server_id,tool_name,description FROM mcp_tools_cache ORDER BY server_id,tool_name'),
-  db.platform().getBool('web_search_enabled',false),
  ]);
  const definitions=builtinDefinitions(db);
- return {agent:{key:agent.key,name:agent.name,enabled:agent.enabled},capabilities:{web_search:agent.webSearch,interactive_shell:agent.interactiveShell,web_search_enabled:webSearchEnabled},tools:rows.rows.flatMap(row=>{
+ return {agent:{key:agent.key,name:agent.name,enabled:agent.enabled},capabilities:{interactive_shell:agent.interactiveShell},tools:rows.rows.flatMap(row=>{
   const name=String(row.key),kind=String(row.kind),identity=toolIdentity(name,kind);
   if(['retired','unsupported'].includes(identity.implementation_status))return [];
   const state=effectiveToolState({...row,key:name,kind},preview),definition=definitions.get(name);
@@ -46,7 +45,7 @@ async function applyAccessChange(tx:Database,key:string,agentID:unknown,value:un
  if(!['tool','mcp','mcp_tool','capability'].includes(String(b.kind)))throw fail(400,'无效授权类型');
  if(b.kind!=='mcp'&&typeof b.enabled!=='boolean')throw fail(400,'enabled 必须为布尔值');
   if(b.kind==='capability'){
-   if(b.key!=='web_search'&&b.key!=='interactive_shell')throw fail(400,'无效工具能力开关');
+   if(b.key!=='interactive_shell')throw fail(400,'无效工具能力开关');
    await tx.query(`UPDATE agents SET ${b.key}=$2 WHERE id=$1`,[agentID,b.enabled]);
    return;
   }

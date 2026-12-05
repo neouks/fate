@@ -137,7 +137,6 @@ export interface Agent {
   llmProfileID: number | null;
   maxTurns: number;
   runSeconds: number;
-  webSearch: boolean;
   interactiveShell: boolean;
   wrapupPrompt: string;
   wrapupMaxTurns: number;
@@ -254,7 +253,7 @@ const PROFILE_COLS_KEY = PROFILE_COLS.replace(
 
 const AGENT_COLS =
   `id,key,name,COALESCE(description,'') AS description,role,builtin,enabled,COALESCE(max_turns,0) AS max_turns,` +
-  `COALESCE(run_seconds,600) AS run_seconds,COALESCE(web_search,false) AS web_search,` +
+  `COALESCE(run_seconds,600) AS run_seconds,` +
   `COALESCE(interactive_shell,false) AS interactive_shell,` +
   `COALESCE(wrapup_prompt,'') AS wrapup_prompt,COALESCE(wrapup_max_turns,0) AS wrapup_max_turns,` +
   `COALESCE(task_timeout_wrapup_prompt,'') AS task_timeout_wrapup_prompt,` +
@@ -353,7 +352,6 @@ export class PlatformStore {
         : Number(row["llm_profile_id"]),
       maxTurns: Number(row["max_turns"] ?? 0),
       runSeconds: Number(row["run_seconds"] ?? 600),
-      webSearch: row["web_search"] === true,
       interactiveShell: row["interactive_shell"] === true,
       wrapupPrompt: String(row["wrapup_prompt"] ?? ""),
       wrapupMaxTurns: Number(row["wrapup_max_turns"] ?? 0),

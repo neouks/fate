@@ -1,7 +1,7 @@
 import type { AgentToolAccess, AgentToolAccessPatch } from "@/lib/types";
 
 type Tool = AgentToolAccess["tools"][number];
-export type Capability = "web_search" | "interactive_shell";
+export type Capability = "interactive_shell";
 const groups: Array<{ id: string; name: string; capability?: Capability; tools: Record<string, string> }> = [
   {
     id: "files",
@@ -31,7 +31,6 @@ const groups: Array<{ id: string; name: string; capability?: Capability; tools: 
   {
     id: "search",
     name: "网络搜索",
-    capability: "web_search",
     tools: { web_search: "搜索网络", fetch_content: "获取网页内容", get_search_content: "读取搜索结果" },
   },
   {
@@ -111,7 +110,7 @@ export function groupTools(tools: Tool[]) {
 export function toolLabel(tool: Tool) {
   return tool.kind === "builtin" ? (groups.find((g) => tool.key in g.tools)?.tools[tool.key] ?? tool.key) : tool.key;
 }
-/** Granting a capability's tools also opens its Agent gate, in the same transaction. */
+/** Granting interactive shell tools also opens its Agent gate in the same transaction. */
 export function toolChanges(tools: Tool[], enabled: boolean, capability?: Capability): AgentToolAccessPatch[] {
   return [
     ...(enabled && capability ? [{ kind: "capability" as const, key: capability, enabled: true }] : []),
