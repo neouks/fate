@@ -177,6 +177,49 @@ export async function aggregateUsage(db:Database,scope:UsageScope&{days?:number;
  return rows.map(r=>({...r,...usageDTO(r)}));
 }
 
+type UsageRow=Awaited<ReturnType<typeof aggregateUsage>>[number];
+const taskListUsageCaches=new WeakMap<object,{
+ rows:Map<number,{version:string;row?:UsageRow}>;
+ pending:Map<string,Promise<void>>;
+}>();
+
+/** The ledger and visibility triggers bump this version for every affected task. */
+export async function taskListUsage(db:Database,taskIDs:number[]):Promise<Map<number,UsageRow>>{
+ const ids=[...new Set(taskIDs)];
+ if(!ids.length)return new Map();
+ let cache=taskListUsageCaches.get(db.pool);
+ if(!cache){cache={rows:new Map(),pending:new Map()};taskListUsageCaches.set(db.pool,cache);}
+ const taskListUsageCache=cache.rows,taskListUsagePending=cache.pending;
+ const versions=(await db.query<{scope_id:string;version:string}>(
+  "SELECT scope_id,version FROM stream_usage_versions WHERE scope='task' AND scope_id=ANY($1::bigint[])",[ids])).rows;
+ const current=new Map(versions.map(row=>[Number(row.scope_id),String(row.version)]));
+ const stale=ids.filter(id=>taskListUsageCache.get(id)?.version!==(current.get(id)??'0'));
+ if(stale.length){
+  const key=stale.map(id=>`${id}:${current.get(id)??'0'}`).sort().join(',');
+  let pending=taskListUsagePending.get(key);
+  if(!pending){
+   pending=(async()=>{
+    const rows=await aggregateUsage(db,{taskIDs:stale},'task');
+    const byID=new Map(rows.map(row=>[Number(row.bucket),row]));
+    for(const id of stale){
+     const version=current.get(id)??'0';
+     if(BigInt(taskListUsageCache.get(id)?.version??'0')>BigInt(version))continue;
+     taskListUsageCache.delete(id);
+     taskListUsageCache.set(id,{version,row:byID.get(id)});
+    }
+    while(taskListUsageCache.size>512)taskListUsageCache.delete(taskListUsageCache.keys().next().value!);
+   })();
+   taskListUsagePending.set(key,pending);
+   void pending.finally(()=>{if(taskListUsagePending.get(key)===pending)taskListUsagePending.delete(key);}).catch(()=>{});
+  }
+  await pending;
+ }
+ return new Map(ids.flatMap(id=>{
+  const row=taskListUsageCache.get(id)?.row;
+  return row?[[id,row] as const]:[];
+ }));
+}
+
 /** Uncertain old totals are disclosed separately, never added on top of requests. */
 export async function unverifiedUsageHistory(db:Database,scope:UsageScope={}){
  const rows=(await db.query(`WITH ${CANONICAL_USAGE_CTE} SELECT l.request_id,l.task_id,l.conversation_id,l.role,l.source,l.usage,l.input_semantics,l.created_at
