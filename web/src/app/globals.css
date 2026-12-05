@@ -897,6 +897,10 @@ html.dark[data-theme-preset="default"] {
 [data-slot="tabs-list"] { background: var(--muted); border-radius: 5px; padding: 2px; box-shadow: none; }
 [data-slot="tabs-trigger"] { border-radius: 3px; box-shadow: none; font-weight: 500; }
 [data-slot="tabs-trigger"][data-state="active"] { background: var(--card); box-shadow: 0 1px 2px color-mix(in oklch, var(--foreground) 6%, transparent); }
+.goal-completion-control[data-slot="toggle-group"] { gap: 2px; padding: 2px; border-radius: 5px; background: var(--muted); }
+.goal-completion-control [data-slot="toggle-group-item"] { height: 22px; min-width: 36px; padding: 0 6px; border: 0; border-radius: 3px; background: transparent; box-shadow: none; color: var(--muted-foreground); font-size: 11px; font-weight: 500; }
+.goal-completion-control [data-slot="toggle-group-item"]:hover:not([data-state="on"]):not(:disabled) { background: color-mix(in oklch, var(--card) 65%, transparent); color: var(--foreground); }
+.goal-completion-control [data-slot="toggle-group-item"][data-state="on"] { background: var(--card); color: var(--foreground); box-shadow: 0 1px 2px color-mix(in oklch, var(--foreground) 8%, transparent); }
 [data-slot="card"] { border: 1px solid var(--border); border-radius: 8px; box-shadow: none; }
 [data-slot="card-header"] { gap: 5px; }
 [data-slot="badge"] { border-radius: 4px; font-weight: 500; }

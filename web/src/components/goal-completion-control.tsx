@@ -18,10 +18,10 @@ export function GoalCompletionControl({
       <TooltipTrigger asChild>
         <ToggleGroup
           type="single"
-          variant="outline"
+          variant="default"
           size="sm"
-          spacing={0}
-          className="shrink-0"
+          spacing={1}
+          className="goal-completion-control shrink-0"
           value={value}
           onValueChange={(next) => {
             if (next === "AND" || next === "OR") onChange(next);

@@ -507,7 +507,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                 }}
                 disabled={goalBusy}
               />
-              <InputGroupAddon align="inline-end">
+              <InputGroupAddon align="inline-end" className="py-0">
                 <GoalCompletionControl value={goalOperator} onChange={setDraftGoalOperator} disabled={goalBusy || !goalsLoaded} />
               </InputGroupAddon>
             </InputGroup>
