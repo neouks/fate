@@ -456,11 +456,13 @@ function WorkerAssetBadge({ assets }: { assets: IntentAsset[] }) {
 
 export function SessionsTab({
   taskId,
+  visible = true,
   processOpen, onProcessOpenChange,
   onOpenSettings,
   workerExecutionAllowed = true,
 }: {
   taskId: string;
+  visible?: boolean;
   processOpen: boolean;
   onProcessOpenChange: (open: boolean) => void;
   workerExecutionAllowed?: boolean;
@@ -664,6 +666,8 @@ export function SessionsTab({
   const [sessionTokens, setSessionTokens] = React.useState<Record<string, SessionTokenUsage>>({});
   // Refs backing SSE/loading without re-render churn.
   const snapshotRef = React.useRef(0); // task-level snapshot cursor → SSE since=
+  const lastStreamCursorRef = React.useRef<number | null>(null);
+  const bootTaskRef = React.useRef<string | null>(null);
   const esRef = React.useRef<ReturnType<typeof openActivityStream> | null>(null);
   // Transient provider text is separate from the durable, sequence-numbered transcript.
   const [streaming, setStreaming] = React.useState<StreamSnapshot[]>([]);
@@ -757,6 +761,7 @@ export function SessionsTab({
 
   // ── task token total (whole task, all agents) ───────────────────────────────────
   React.useEffect(() => {
+    if (!visible) return;
     let alive = true;
     const load = () =>
       api
@@ -775,9 +780,10 @@ export function SessionsTab({
       alive = false;
       clearInterval(t);
     };
-  }, [taskId]);
+  }, [taskId, visible]);
 
   React.useEffect(() => {
+    if (!visible) return;
     let alive = true;
     setMainChatRunning(null);
     const load = () => {
@@ -798,14 +804,15 @@ export function SessionsTab({
       alive = false;
       clearInterval(timer);
     };
-  }, [taskId]);
+  }, [taskId, visible]);
 
   // Re-render on a timer so "streaming" liveness recomputes as activity goes stale.
   const [tick, setTick] = React.useState(() => Date.now());
   React.useEffect(() => {
+    if (!visible) return;
     const id = setInterval(() => setTick(Date.now()), 1500);
     return () => clearInterval(id);
-  }, []);
+  }, [visible]);
 
   // ── first load + single task SSE ────────────────────────────────────────────────
   // On task open: load Main's latest page, take the task-level snapshot cursor from
@@ -814,24 +821,32 @@ export function SessionsTab({
   // by session_key. EventSource auto-reconnects and (via our `id:` lines → Last-Event-
   // ID) resumes from the DB, so a dropped realtime link self-heals; seq-merge dedups.
   React.useEffect(() => {
-    setStore({});
-    setPlannerTodos(null);
-    setIntents([]);
-    setIntentAssets([]);
-    setOlderIntentAssets([]);
-    setOlderIntents([]);
-    setFirstIntentsHasMore(false);
-    setOlderIntentsHasMore(false);
-    setHasLoadedOlderIntentsPage(false);
-    setTaskTokens(null);
-    setSessionTokens({});
+    if (!visible) return;
+    const resumeCursor = bootTaskRef.current === taskId ? lastStreamCursorRef.current : null;
+    if (bootTaskRef.current !== taskId) {
+      bootTaskRef.current = taskId;
+      setStore({});
+      setPlannerTodos(null);
+      setIntents([]);
+      setIntentAssets([]);
+      setOlderIntentAssets([]);
+      setOlderIntents([]);
+      setFirstIntentsHasMore(false);
+      setOlderIntentsHasMore(false);
+      setHasLoadedOlderIntentsPage(false);
+      setCompletedCount(null);
+      setTaskTokens(null);
+      setSessionTokens({});
+      firstIntentsRef.current = [];
+      setActiveId(PLANNER_ID); // a stale worker id from the previous task must not leak in
+      setMainSegs([{ seq: 0, created_at: "" }]);
+      setCurrentSeg(0);
+      snapshotRef.current = 0;
+      lastStreamCursorRef.current = null;
+      llmToastSeqRef.current = new Set();
+      reqTokenRef.current = {};
+    }
     setSseLive(false);
-    setActiveId(PLANNER_ID); // a stale worker id from the previous task must not leak in
-    setMainSegs([{ seq: 0, created_at: "" }]);
-    setCurrentSeg(0);
-    snapshotRef.current = 0;
-    llmToastSeqRef.current = new Set();
-    reqTokenRef.current = {};
     // Reserve the initial main key so the active-session effect (which fires for main on
     // mount) won't double-load it and pre-empt the SSE opened here.
     loadingKeysRef.current = new Set([mainSessionKey(0)]);
@@ -841,6 +856,7 @@ export function SessionsTab({
     const flushActivities = () => {
       flushTimer = undefined;
       if (!alive || !pending.length) return;
+      lastStreamCursorRef.current = pending.reduce((cursor,item)=>Math.max(cursor,item.seq),lastStreamCursorRef.current ?? 0);
       const batches = new Map<string, Activity[]>();
       for (const activity of pending) {
         for(const key of auditSessionKeys(activity,sessionKeyOf(activity))){
@@ -913,7 +929,10 @@ export function SessionsTab({
       })
       .then((r) => {
         if (!alive || reqTokenRef.current.mainboot !== token) return;
-        snapshotRef.current = r.snapshotCursor;
+        if (resumeCursor === null) {
+          snapshotRef.current = r.snapshotCursor;
+          lastStreamCursorRef.current = r.snapshotCursor;
+        }
         patchStore(bootKey, (s) => {
           const items = mergeBySeq(r.items, s.items);
           return {
@@ -927,7 +946,7 @@ export function SessionsTab({
           };
         });
         // Open the single task SSE from the snapshot cursor.
-        let streamCursor=r.snapshotCursor;
+        let streamCursor=resumeCursor ?? r.snapshotCursor;
         esRef.current = openActivityStream(
           ()=>sseUrl(`/api/exploration/activity/stream?task=${encodeURIComponent(taskId)}&since=${streamCursor}`), es=>{
         es.addEventListener("planner_todos", event => {
@@ -994,9 +1013,10 @@ export function SessionsTab({
       setStreaming([]);
       esRef.current = null;
     };
-  }, [taskId, patchStore, transcriptPositions]);
+  }, [taskId, visible, patchStore, transcriptPositions]);
 
   React.useEffect(() => {
+    if (!visible) return;
     let active = true;
     let inFlight = false;
     const controller = new AbortController();
@@ -1022,17 +1042,13 @@ export function SessionsTab({
       controller.abort();
       clearInterval(timer);
     };
-  }, [taskId]);
+  }, [taskId, visible]);
 
   // ── worker (intent) session list — paged, poll first page lightly ───────────────
   React.useEffect(() => {
+    if (!visible) return;
     let active = true;
     let inFlight = false;
-    firstIntentsRef.current = [];
-    setIntents([]);
-    setOlderIntents([]);
-    setFirstIntentsHasMore(false);
-    setOlderIntentsHasMore(false);
     const load = () => {
       if (inFlight) return;
       inFlight = true;
@@ -1072,7 +1088,7 @@ export function SessionsTab({
       active = false;
       clearInterval(t);
     };
-  }, [taskId]);
+  }, [taskId, visible]);
 
   const loadOlderIntents = React.useCallback(() => {
     if (loadingOlderIntents) return;
@@ -1349,10 +1365,11 @@ export function SessionsTab({
   // biome-ignore lint/correctness/useExhaustiveDependencies: cache updates must not reactivate a session.
   React.useEffect(() => {
     activeKeyRef.current = visibleKey;
+    if (!visible) return;
     const state = store[visibleKey];
     if (!state || (!state.loaded && !state.loading)) loadSession(visibleKey);
     else if (state.unread) patchStore(visibleKey, (s) => ({ ...s, unread: 0 }));
-  }, [visibleKey, currentSeg]);
+  }, [visibleKey, currentSeg, visible]);
 
   // Main agent is the human↔orchestrator CONSOLE: only the conversation (user msgs +
   // the main agent's own replies/steps). Planner session shows planner steps; a
@@ -1647,7 +1664,7 @@ export function SessionsTab({
                       )}
                       {role === "worker" && (
                         <div className="ml-auto flex shrink-0 items-center gap-1">
-                          <WorkerQueue key={taskId} taskId={taskId} disabled={controllingIntent !== null} />
+                          {visible && processOpen && <WorkerQueue key={taskId} taskId={taskId} disabled={controllingIntent !== null} />}
                           {selectableWorkers.length > 0 && !workerSelectionMode && (
                             <Button
                               size="icon-sm"
@@ -1798,7 +1815,7 @@ export function SessionsTab({
                   </div>
                 );
               })}
-              <RelatedSessions taskId={taskId} onSelect={(row) => {
+              <RelatedSessions taskId={taskId} visible={visible && processOpen} onSelect={(row) => {
                 if (focused || invalidFocus) clearFocus();
                 setRelatedSession(row);
                 if (!window.matchMedia("(min-width:1280px)").matches) onProcessOpenChange(false);
@@ -1959,7 +1976,7 @@ export function SessionsTab({
 </ConversationPane>
 
   );
-  const detail = relatedSession && !focused
+  const detail = !visible ? undefined : relatedSession && !focused
     ? <RelatedSessionDetail key={relatedSession.id} row={relatedSession} />
     : !isMain ? processDetail : undefined;
   return <HumanInputsContext.Provider value={humanInputs}><TooltipProvider delayDuration={300}>

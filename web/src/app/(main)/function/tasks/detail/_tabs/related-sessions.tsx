@@ -13,9 +13,10 @@ import {
   MessageScrollerContent,
   MessageScrollerButton,
 } from "@/components/ui/message-scroller";
-export function RelatedSessions({ taskId, onSelect }: { taskId: string; onSelect: (row: Conversation) => void }) {
+export function RelatedSessions({ taskId, visible = true, onSelect }: { taskId: string; visible?: boolean; onSelect: (row: Conversation) => void }) {
   const [rows, setRows] = React.useState<Conversation[]>([]);
   React.useEffect(() => {
+    if (!visible) return;
     let live = true;
     const load = () =>
       api
@@ -30,7 +31,7 @@ export function RelatedSessions({ taskId, onSelect }: { taskId: string; onSelect
       live = false;
       clearInterval(timer);
     };
-  }, [taskId]);
+  }, [taskId, visible]);
   if (!rows.length) return null;
   return (
     <div className="flex flex-col gap-1 border-t p-2">

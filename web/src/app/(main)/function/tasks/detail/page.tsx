@@ -382,14 +382,15 @@ function TaskDetailInner() {
           <SessionsTab
             key={id}
             taskId={id}
+            visible={tab === "sessions" && section === "chat"}
             processOpen={processOpen && tab === "sessions" && section === "chat" && panel !== "settings"}
             onProcessOpenChange={setProcessOpen}
             onOpenSettings={()=>navigate({panel:"settings"})}
             workerExecutionAllowed={!task.paused && !task.queued && !task.pause_pending && task.status === "running"}
           />
           </div>
-          {visitedSections.includes("overview") && <div hidden={section !== "overview"} className="task-scroll-panel min-h-0 flex-1"><OverviewTab taskId={id} /></div>}
-          {visitedSections.includes("broadcast") && <div hidden={section !== "broadcast"} className="task-scroll-panel min-h-0 flex-1"><BroadcastTab taskId={id} /></div>}
+          {visitedSections.includes("overview") && <div hidden={section !== "overview"} className="task-scroll-panel min-h-0 flex-1"><OverviewTab taskId={id} visible={tab === "sessions" && section === "overview"} /></div>}
+          {visitedSections.includes("broadcast") && <div hidden={section !== "broadcast"} className="task-scroll-panel min-h-0 flex-1"><BroadcastTab taskId={id} visible={tab === "sessions" && section === "broadcast"} /></div>}
         </section>
         {tab === "profiles" && (
           <section aria-label="资产画像" className="task-scroll-panel">

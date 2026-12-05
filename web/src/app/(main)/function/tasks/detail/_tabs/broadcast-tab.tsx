@@ -335,7 +335,7 @@ function BroadcastRow({ node, taskId, now, fresh }: { node: TaskNode; taskId: st
   );
 }
 
-export function BroadcastTab({ taskId }: { taskId: string }) {
+export function BroadcastTab({ taskId, visible = true }: { taskId: string; visible?: boolean }) {
   const [groupByIntent, setGroupByIntent] = React.useState(true);
   const [kinds, setKinds] = React.useState<ExploreKind[]>([]);
   const [queryInput, setQueryInput] = React.useState("");
@@ -364,10 +364,11 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
   const grouped = groupByIntent && !query && kinds.length === 0;
 
   React.useEffect(() => {
+    if (!visible) return;
     setNow(Date.now());
     const t = setInterval(() => setNow(Date.now()), 30000);
     return () => clearInterval(t);
-  }, []);
+  }, [visible]);
 
   // 输入防抖:打字停 300ms 才真正查询,并回到第一页。
   React.useEffect(() => {
@@ -380,6 +381,7 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
   }, [queryInput,query]);
 
   React.useEffect(() => {
+    if (!visible) return;
     let alive = true;
     let rendered = false; // 本次查询是否已经把内容渲染出来过
     // 换任务/筛选/排序 = 换了一条播报流:清掉「新」标记和未读基线。翻页不算换流,
@@ -433,7 +435,7 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
       alive = false;
       next.stop();
     };
-  }, [taskId, page, size, kinds, query, order, live, atLive, grouped]);
+  }, [taskId, page, size, kinds, query, order, live, atLive, grouped, visible]);
 
   const toggleKind = (kind: ExploreKind) => {
     setKinds((cur) => (cur.includes(kind) ? cur.filter((k) => k !== kind) : [...cur, kind]));
