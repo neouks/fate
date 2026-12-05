@@ -75,6 +75,7 @@ function auxiliaryPool(primary:pg.Pool,max:number,name:string){
 
 export class Database {
   readonly pool: pg.Pool;
+  private transactionQueryTail: Promise<void> = Promise.resolve();
 
   constructor(pool: pg.Pool, readonly transactionClient?: pg.PoolClient, private readonly pools=poolsFor(pool)) {
     this.pool = pool;
@@ -82,7 +83,11 @@ export class Database {
 
   query<T extends Record<string, unknown> = Record<string, unknown>>(text: string, values?: unknown[]) {
     this.pools.queries++;
-    return (this.transactionClient ?? this.pool).query<T>(text, values).catch(error=>{this.pools.queryErrors++;throw error;});
+    const result = this.transactionClient
+      ? this.transactionQueryTail.then(() => this.transactionClient!.query<T>(text, values))
+      : this.pool.query<T>(text, values);
+    if (this.transactionClient) this.transactionQueryTail = result.then(() => undefined, () => undefined);
+    return result.catch(error=>{this.pools.queryErrors++;throw error;});
   }
 
   /** Short lease/stop commands must not queue behind graph queries or session locks. */
@@ -108,12 +113,14 @@ export class Database {
   async transaction<T>(fn: (db: Database) => Promise<T>): Promise<T> {
     if (this.transactionClient) return fn(this);
     const client = await this.pool.connect();
+    const tx = new Database(this.pool, client, this.pools);
     try {
       await client.query("BEGIN");
-      const result = await fn(new Database(this.pool, client,this.pools));
+      const result = await fn(tx);
+      await tx.transactionQueryTail;
       await client.query("COMMIT");
       return result;
-    } catch (error) { await client.query("ROLLBACK"); throw error; }
+    } catch (error) { await tx.transactionQueryTail; await client.query("ROLLBACK"); throw error; }
     finally { client.release(); }
   }
 
