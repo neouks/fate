@@ -122,18 +122,19 @@ async function ensureDependencies(label, directory, files, modules, install, for
 
 async function build(force) {
   linkCachedModules(root,['.','apps/server','web']);
-  linkBuildModules(root);
   const patches = readdirSync(path.join(root, 'patches')).filter(name => name.endsWith('.patch')).sort();
   await ensureDependencies('后端', server, [
     'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'apps/server/package.json',
     ...patches.map(name => `patches/${name}`),
   ], ['.','apps/server'], () => installDependencies('npx', ['--yes', 'pnpm@12.14.0', 'install', '--frozen-lockfile',
     '--prefer-offline', '--prod=false', '--reporter=append-only', '--filter', '@fate/server...'], root), force);
+  linkBuildModules(root);
   console.log('正在编译后端…');
   await packageManager('npm', ['run', 'build'], server, {}, '后端编译进行中');
 
   await ensureDependencies('前端', web, ['web/package.json', 'web/package-lock.json'], ['web'],
     () => installDependencies('npm', ['ci', '--include=dev', '--no-audit', '--no-fund', '--foreground-scripts'], web, { HUSKY: '0' }), force);
+  linkBuildModules(root);
   console.log('正在编译前端…');
   await packageManager('npm', ['run', 'build:static'], web, {
     NEXT_TELEMETRY_DISABLED: '1',
@@ -160,9 +161,12 @@ function readyToRun() {
   try {
     // A copied or interrupted install can have a manifest but no usable native binding.
     createRequire(manifest)('node-pty');
+    if (!existsSync(path.join(home, 'build', 'server', 'node_modules', '@earendil-works', 'pi-ai', 'package.json'))) {
+      throw new Error('构建目录无法访问 @earendil-works/pi-ai');
+    }
     return true;
   } catch (error) {
-    console.error(`无法加载终端依赖 node-pty：${error.message}`);
+    console.error(`无法加载后端运行依赖：${error.message}`);
     return false;
   }
 }
@@ -221,6 +225,8 @@ try {
   if (!nodeSupported()) throw new Error('Node.js 22.19.0 or newer is required');
   const command = process.argv[2] || 'rebuild';
   if (command === 'check') {
+    linkCachedModules(root,['.','apps/server','web']);
+    linkBuildModules(root);
     process.exitCode = readyToRun() ? 0 : 1;
   } else if (command === 'cache-deps') {
     linkCachedModules(root,['.','apps/server','web']);

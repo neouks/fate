@@ -1,4 +1,4 @@
-import {cpSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync} from 'node:fs';
+import {cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {userConfigDir} from './dependency-cache.mjs';
 
@@ -65,17 +65,33 @@ export function prepareWorkspace(root,env=process.env) {
 }
 
 export function linkBuildModules(root,env=process.env) {
-  const source=path.join(userConfigDir(env),'build','web','node_modules');
-  const target=path.join(root,'web','node_modules');
+  linkModules(path.join(userConfigDir(env),'build','web','node_modules'),path.join(root,'web','node_modules'));
+  linkModules(path.join(userConfigDir(env),'build','server','node_modules'),path.join(root,'apps','server','node_modules'));
+  const serverManifest=path.join(root,'apps','server','package.json');
+  const buildManifest=path.join(userConfigDir(env),'build','server','package.json');
+  if(existsSync(serverManifest)) {
+    const content=readFileSync(serverManifest);
+    if(existsSync(buildManifest) && readFileSync(buildManifest).equals(content))return;
+    mkdirSync(path.dirname(buildManifest),{recursive:true});
+    const temporary=`${buildManifest}.tmp-${process.pid}`;
+    try {
+      writeFileSync(temporary,content,{flag:'wx'});
+      renameSync(temporary,buildManifest);
+    } finally {rmSync(temporary,{force:true});}
+  }
+}
+
+function linkModules(source,target) {
   if(!existsSync(target))return;
+  const resolvedTarget=realpathSync(target);
   mkdirSync(path.dirname(source),{recursive:true});
   let linked=false;
   try {linked=lstatSync(source).isSymbolicLink();}
   catch(error) {if(error.code!=='ENOENT')throw error;}
-  if(linked && realpathIfExists(source)===realpathSync(target))return;
+  if(linked && realpathIfExists(source)===resolvedTarget)return;
   if(linked)unlinkSync(source);
   else if(existsSync(source))throw new Error(`构建依赖路径已有内容：${source}`);
-  symlinkSync(target,source,process.platform==='win32'?'junction':'dir');
+  symlinkSync(resolvedTarget,source,process.platform==='win32'?'junction':'dir');
 }
 
 export function ensureBuildDirectory(root,name,env=process.env) {
