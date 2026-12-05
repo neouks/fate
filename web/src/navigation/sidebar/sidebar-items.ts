@@ -1,6 +1,7 @@
 import {
   Bot,
   Brain,
+  BookOpen,
   Bug,
   Globe,
   LayoutDashboard,
@@ -56,6 +57,7 @@ export const sidebarItems: NavGroup[] = [
       { title: "Skill", url: SYSTEM_PAGE_PATHS.skills, icon: Sparkles },
       { title: "工具", url: SYSTEM_PAGE_PATHS.tools, icon: Wrench },
       { title: "MCP", url: SYSTEM_PAGE_PATHS.mcp, icon: Plug },
+      { title: "字典", url: "/system/dictionaries", icon: BookOpen },
     ],
   },
 ];

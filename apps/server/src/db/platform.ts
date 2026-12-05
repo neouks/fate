@@ -923,6 +923,7 @@ export async function seedBuiltins(db: Database): Promise<void> {
    ['add_hint',HINT_DESCRIPTION,['mainagent','planner','auto']],
    ['context_search','检索授权探索节点、执行结果与冷图原文',['worker','planner','mainagent','pentest','auto','goals','reporter']],
    ['context_get','按稳定引用分页读取节点详情与血缘',['worker','planner','mainagent','pentest','auto','goals','reporter']],
+   ['dictionary_lookup','按分类、标签分页查询用户维护的用户名或密码字典',['worker','planner']],
    ['read_tool_output','续读完整工具 JSON 原文',['goals','planner','mainagent','worker','auto','pentest','reporter']],
    ['http_request','执行授权 HTTP 请求并保存证据',['worker','pentest']],
    ['traffic_search','检索当前任务已保存的 HTTP 流量',['worker','planner','mainagent','pentest','reporter']],

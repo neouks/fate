@@ -43,6 +43,7 @@ import { registerMcpMgmtRoutes } from "./routes/mcp-mgmt.js";
 import { registerCustomToolRoutes } from "./routes/custom-tools.js";
 import { registerFindingsExtraRoutes } from "./routes/findings-extra.js";
 import { registerSshRoutes } from "./routes/ssh.js";
+import { registerDictionaryRoutes } from './routes/dictionaries.js';
 
 declare module "fastify" {
   interface FastifyInstance {
@@ -166,6 +167,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   registerAgentConfigRoutes(app);
   registerMcpMgmtRoutes(app);
   registerCustomToolRoutes(app);
+  registerDictionaryRoutes(app);
   void app.register(registerSshRoutes);
   registerFindingsExtraRoutes(app);
 
