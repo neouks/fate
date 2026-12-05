@@ -44,7 +44,7 @@ export async function startRecordingGateway(db:Database,host:string,port:number,
     ctx.proxyToServerRequestOptions.headers=Object.fromEntries(Object.entries(clean(req.headers)).filter(([,v])=>v!==undefined).map(([k,v])=>[k,Array.isArray(v)?v.join(', '):String(v)]));
    }
    // Only tagged traffic has a trustworthy task attribution. Read recording switch per request.
-   if(scope.tagged&&await db.platform().getBool('traffic_capture',false)){
+   if(scope.tagged&&await db.platform().getBool('traffic_capture',true)){
     const request=captureBody(),response=captureBody();
     const method=req.method??'GET';
     const reqHead=recordedHead(`${method} ${req.url??'/'} HTTP/${req.httpVersion}`,req.rawHeaders);

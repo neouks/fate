@@ -240,7 +240,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
       platform().getSetting("active_task"),
     ]);
     return { ...await executionSettings(app.db),workers,web_search_backend:(await readPreferences(app.db)).default_source,llm_pool_enabled:await platform().getBool('llm_pool_enabled',false),llm_pool_bind_fallback:await platform().getBool('llm_pool_bind_fallback',false),runtime_resource_policy:await configuredRuntimeResources(app.db),
-      llm_record:await platform().getBool('llm_record',false),
+      llm_record:await platform().getBool('llm_record',true),
       planner_context_budget_tokens:Number((await platform().getSetting('planner_context_budget_tokens'))??0),
       [WORKER_TOKEN_LIMIT]:await workerTokenLimit(app.db),
       worker_context_budget_tokens:Number((await platform().getSetting('worker_context_budget_tokens'))??0),

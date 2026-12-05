@@ -1127,8 +1127,8 @@ export interface TrafficHost {
 // ---- App settings (runtime toggles) ----
 export interface Settings {
   traffic_capture: boolean;
-  agent_traffic_binding: boolean; // Agent 自动绑定流量证据，默认关闭
-  llm_record: boolean; // LLM 正文录制（默认关闭），每次请求开始时读取
+  agent_traffic_binding: boolean; // Agent 自动绑定流量证据，默认开启
+  llm_record: boolean; // LLM 正文录制（默认开启），每次请求开始时读取
   // Web search. brave_key_set / tavily_key_set reflect whether a key is stored
   // (the values are never returned). On PUT, send the corresponding field to set/clear.
   web_search_backend: string; // pi-web-access 默认供应商，或 auto

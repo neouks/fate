@@ -113,7 +113,7 @@ export function meterProvider(db:Database,provider:Provider,profile:{id:number;n
       }
       const audit=await tx.query(`INSERT INTO llm_request_attempts(request_id,task_id,conversation_id,role,profile_id,model,status,purpose,runtime_id,usage)
        VALUES($1,$2,$3,$4,$5,$6,'running',$7,$8,$9::jsonb) RETURNING id,
-       EXISTS(SELECT 1 FROM settings WHERE key=$10 AND value IN ('true','1')) AS record_bodies`,[requestID,scope.taskID||null,scope.conversationID??null,scope.role,profile.id>0?profile.id:null,model.id,scope.purpose,scope.runtimeID??null,JSON.stringify(reservation()),LLM_RECORD_SETTING]);
+       COALESCE((SELECT value IN ('true','1') FROM settings WHERE key=$10),true) AS record_bodies`,[requestID,scope.taskID||null,scope.conversationID??null,scope.role,profile.id>0?profile.id:null,model.id,scope.purpose,scope.runtimeID??null,JSON.stringify(reservation()),LLM_RECORD_SETTING]);
       await tx.query(`UPDATE llm_usage_ledger SET profile_name=$2,intent_id=$3,main_seg=$4,turn_id=$5,scope_key=COALESCE(runtime_id,$5,request_id) WHERE request_id=$1`,
        [requestID,profile.name,scope.intentID??null,scope.mainSegment??null,scope.turnID??null]);return audit;
      });

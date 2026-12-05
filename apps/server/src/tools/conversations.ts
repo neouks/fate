@@ -131,7 +131,7 @@ export function conversationDomainTools(ctx:ToolRunContext,engine:Pick<Engine,'a
      }
      const repro=proposed===undefined?await expandTrafficPackets(c.db,structuredClone(f.reproduction) as Reproduction|null,Number(f.task_id)):await prepareReproduction(c.db,proposed,{taskID:Number(f.task_id),evidence:String(f.evidence),findingNodeID:Number(f.node_id)},true);
      if(a.reproduction!==undefined){
-      if(reporter&&!await c.db.platform().getBool('agent_traffic_binding',false)){
+      if(reporter&&!await c.db.platform().getBool('agent_traffic_binding',true)){
        const existing=new Set((await findingEvidence(c.db,a.finding_id)).bindings.map(binding=>binding.snapshot.id));
        if(repro?.steps.some(step=>step.traffic_id&&!existing.has(step.traffic_id)))
         throw new ToolResultError('Reporter 绑定已关闭，请使用已绑定流量或由用户在漏洞详情绑定。',{code:'REPORT_TRAFFIC_BINDING_DISABLED'});

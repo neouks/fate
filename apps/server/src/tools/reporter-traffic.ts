@@ -17,7 +17,7 @@ export function reporterTrafficTools(ctx:ToolRunContext){
    role:{type:'string',enum:TRAFFIC_ROLES},note:{type:'string',maxLength:2000},
   },required:['finding_id','evidence_version','traffic_id']},
   async run(args,c){
-   if(!await c.db.platform().getBool('agent_traffic_binding',false))throw new Error('Reporter 绑定已关闭，可在漏洞详情人工绑定');
+   if(!await c.db.platform().getBool('agent_traffic_binding',true))throw new Error('Reporter 绑定已关闭，可在漏洞详情人工绑定');
    const f=await finding(c,args.finding_id);
    const result=await bindEvidence(c.db,args.finding_id,[args],Number(f.task_id),{version:args.evidence_version});
    return {finding_id:result.finding_id,evidence_version:result.version,changed:result.changed,traffic_id:args.traffic_id};

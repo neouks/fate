@@ -20,7 +20,7 @@ export async function applyToolBindings<T extends { name: string }>(db: import("
     if ('description' in tool) Object.assign(tool, {description:roleToolDescription(tool.name,effectiveToolDescription(tool.name, String(tool.description ?? ''), description),role)});
   }
   const searchAllowed = tools.some(t=>(WEB_TOOLS as readonly string[]).includes(t.name)) ? await webSearchAllowed(db,role) : false;
-  const autoTraffic=tools.some(t=>REPORTER_TRAFFIC_TOOLS.includes(t.name))?await db.platform().getBool('agent_traffic_binding',false):false;
+  const autoTraffic=tools.some(t=>REPORTER_TRAFFIC_TOOLS.includes(t.name))?await db.platform().getBool('agent_traffic_binding',true):false;
   return tools.filter((t) => {
     if(REPORTER_TRAFFIC_TOOLS.includes(t.name)&&!autoTraffic)return false;
     if((WEB_TOOLS as readonly string[]).includes(t.name)&&!searchAllowed)return false;

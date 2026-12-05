@@ -28,8 +28,8 @@ import type { GlobalProxyProbeResult, Settings } from "@/lib/types";
 
 
 export default function SystemSettingsPage() {
-  const [trafficCapture, setTrafficCapture] = React.useState(false);
-  const [agentTrafficBinding, setAgentTrafficBinding] = React.useState(false);
+  const [trafficCapture, setTrafficCapture] = React.useState(true);
+  const [agentTrafficBinding, setAgentTrafficBinding] = React.useState(true);
   const [globalProxyInput, setGlobalProxyInput] = React.useState("");
   const [savingGlobalProxy, setSavingGlobalProxy] = React.useState(false);
   const [testingGlobalProxy, setTestingGlobalProxy] = React.useState(false);

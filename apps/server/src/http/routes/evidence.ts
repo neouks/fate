@@ -29,7 +29,7 @@ export function registerEvidenceRoutes(app:FastifyInstance){
   const count=await db.query(`SELECT count(*) n ${from}${filter}`,args);
   const order=q.order==='asc'?'ASC':'DESC',sort=q.sort==='resp_len'?'s.resp_len':q.sort==='status'?'s.status':'s.captured_at';
   const rows=await db.query(`SELECT s.id,s.captured_at AS ts,e.host,s.method,s.url,s.status,s.content_type,s.resp_len,e.task_id,s.intent_id,e.truncated,s.capture_source,s.request_state,s.response_state,s.req_len ${from}${filter} ORDER BY ${sort} ${order},s.id LIMIT ${size} OFFSET ${page*size}`,args);
-  return {enabled:true,capture_mode:'task_proxy_and_http_request',capture_enabled:await db.platform().getBool('traffic_capture',false),page,size,total:Number(count.rows[0]?.n),exchanges:rows.rows.map(r=>({...r,ts:new Date(Number(r.ts)).toISOString(),resp_len:Number(r.resp_len),capture:packetMetadata(r)}))};
+  return {enabled:true,capture_mode:'task_proxy_and_http_request',capture_enabled:await db.platform().getBool('traffic_capture',true),page,size,total:Number(count.rows[0]?.n),exchanges:rows.rows.map(r=>({...r,ts:new Date(Number(r.ts)).toISOString(),resp_len:Number(r.resp_len),capture:packetMetadata(r)}))};
  });
  app.get('/api/traffic/exchange',async req=>{
   const q=req.query as {id:string;task?:string};

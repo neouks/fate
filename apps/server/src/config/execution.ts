@@ -4,7 +4,7 @@ import {spawn} from 'node:child_process';
 import {createBashToolDefinition,type ToolDefinition} from '@earendil-works/pi-coding-agent';
 import type {Database} from '../db/index.js';
 
-export const EXECUTION_DEFAULTS={traffic_capture:false,agent_traffic_binding:false,constraints_inject_planner:true,constraints_inject_worker:true,global_proxy:'',python_interpreter:'',shell_mode:'auto'};
+export const EXECUTION_DEFAULTS={traffic_capture:true,agent_traffic_binding:true,constraints_inject_planner:true,constraints_inject_worker:true,global_proxy:'',python_interpreter:'',shell_mode:'auto'};
 export type ShellMode='auto'|'bash'|'gitbash'|'powershell'|'pwsh'|'wsl'|'cmd';
 export interface ShellChoice {mode:ShellMode;path:string;args:string[];interactiveArgs:string[];interactive:boolean;}
 function executable(name:string){
