@@ -258,6 +258,10 @@ function ProfileSheet({
   const [supportsImages,setSupportsImages]=React.useState(false);
   const [streaming, setStreaming] = React.useState(true); // true=流式(默认);false=非流式
   const [maxTokens, setMaxTokens] = React.useState("0"); // 单次回复输出上限;0=不发送
+  const [tokenMode, setTokenMode] = React.useState<'default' | 'custom'>('default');
+  const [detection, setDetection] = React.useState<{key: string; value: number | null; source?: string; error?: string} | null>(null);
+  const [detecting, setDetecting] = React.useState(false);
+  const [detectNonce, setDetectNonce] = React.useState(0);
   const [maxTokensField, setMaxTokensField] = React.useState(NONE); // 上限用哪个字段名;NONE=max_tokens
   const [sessionHeaderKey, setSessionHeaderKey] = React.useState(""); // 自定义会话头名;空=不发送
   const [retry, setRetry] = React.useState<LLMRetryOverride>(ZERO_OVERRIDE); // 本配置的重试覆盖;全 0=跟随全局
@@ -289,6 +293,8 @@ function ProfileSheet({
     setStreaming(profile?.streaming ?? true);
     setSupportsImages(profile?.supports_images??false);
     setMaxTokens(String(profile?.max_tokens ?? 0));
+    setTokenMode((profile?.max_tokens ?? 0) > 0 ? 'custom' : 'default');
+    setDetection(null);
     setMaxTokensField(fromStore(profile?.max_tokens_field));
     setSessionHeaderKey(profile?.session_header_key ?? "");
     setRetry(profile?.retry ?? ZERO_OVERRIDE);
@@ -306,6 +312,31 @@ function ProfileSheet({
   }, [model]);
 
   const profileId = profile ? Number(profile.id) : undefined;
+  const detectionKey = JSON.stringify([format, model.trim(), baseUrl.trim(), proxy.trim(), apiKey.trim(), profileId]);
+  const activeDetection = detection?.key === detectionKey ? detection : null;
+  const cachedMaxTokens = (profile && profile.model === model.trim() && profile.format === format &&
+    (profile.base_url ?? '') === baseUrl.trim() && (profile.proxy ?? '') === proxy.trim() && !apiKey.trim()
+    ? profile.detected_max_tokens || 0 : 0);
+  const detectedMaxTokens = activeDetection ? activeDetection.error ? cachedMaxTokens : activeDetection.value ?? 0 : cachedMaxTokens;
+
+  React.useEffect(() => {
+    if (!open || !model.trim() || !baseUrl.trim()) { setDetecting(false); return; }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setDetecting(true);
+      try {
+        const result = await api.detectLLMOutputLimit({format, model: model.trim(), base_url: baseUrl.trim(),
+          api_key: apiKey.trim(), proxy: proxy.trim(), profile_id: profileId});
+        if (!cancelled) setDetection({key: detectionKey, value: result.max_tokens, source: result.source,
+          error: result.ok ? undefined : result.error});
+      } catch (error) {
+        if (!cancelled) setDetection({key: detectionKey, value: null, error: (error as Error).message});
+      } finally {
+        if (!cancelled) setDetecting(false);
+      }
+    }, 500);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [open, detectionKey, detectNonce, format, model, baseUrl, apiKey, proxy, profileId]);
 
   async function loadModels() {
     if (loadingModels) return;
@@ -329,7 +360,7 @@ function ProfileSheet({
 
   async function previewConfiguration() {
     try {
-      const r=await api.previewLLM({model,format,thinking_type:toStore(thinkingType),reasoning_effort:toStore(effort),context_window_k:Number(cw),max_tokens:Number(maxTokens),
+      const r=await api.previewLLM({model,format,thinking_type:toStore(thinkingType),reasoning_effort:toStore(effort),context_window_k:Number(cw),max_tokens:tokenMode === 'custom' ? Number(maxTokens) : 0,detected_max_tokens:detectedMaxTokens,
         max_tokens_field:format==='openai'?toStore(maxTokensField):'',streaming,supports_images:supportsImages,rate_per_second:Number(rps),rate_per_minute:Number(rpm),session_header_key:sessionHeaderKey.trim(),proxy:proxy.trim()});
       toast.info('实际配置 · 下次会话装配生效', {duration:12000,description:`思考：${r.mode==='disabled'?'关闭':r.mode==='default'?'供应商默认':r.effort}；窗口 ${r.contextWindow/1000}K；输出上限 ${r.outputLimit??'供应商默认'}；字段 ${r.outputField}；${r.streaming?'流式':'非流式'}；请求间隔至少 ${Math.ceil(r.minRequestIntervalMs)}ms。窗口是本地容量声明，未验证供应商容量。`});
     } catch(e) {toast.error(`配置无效：${(e as Error).message}`);}
@@ -352,7 +383,7 @@ function ProfileSheet({
         profileId,
         streaming,
         sessionHeaderKey.trim(),
-        {context_window_k:Number(cw),max_tokens:Number(maxTokens),max_tokens_field:format==='openai'?toStore(maxTokensField):'',supports_images:supportsImages},
+        {context_window_k:Number(cw),max_tokens:tokenMode === 'custom' ? Number(maxTokens) : 0,detected_max_tokens:detectedMaxTokens,max_tokens_field:format==='openai'?toStore(maxTokensField):'',supports_images:supportsImages},
       );
       // 回复内容一并展示：看得见模型确实说了话，才算和会话里跑通是一回事。
       if (r.ok)
@@ -370,6 +401,10 @@ function ProfileSheet({
   async function save() {
     if (!name.trim() || !model.trim()) {
       toast.error("请填写名称与模型");
+      return;
+    }
+    if (tokenMode === 'custom' && (!Number.isSafeInteger(Number(maxTokens)) || Number(maxTokens) <= 0)) {
+      toast.error('自定义输出上限必须是大于 0 的整数');
       return;
     }
     if (saving) return;
@@ -392,7 +427,8 @@ function ProfileSheet({
         pool_exclude: poolExclude,
         streaming,
         supports_images:supportsImages,
-        max_tokens: Math.max(0, Number(maxTokens) || 0),
+        max_tokens: tokenMode === 'custom' ? Number(maxTokens) : 0,
+        detected_max_tokens: detectedMaxTokens,
         // 字段名开关只对 openai(Chat Completions) 有意义，其它格式一律回落到默认；
         // 后端也会再做一次同样的归一化，这里只是别让 UI 送出自相矛盾的值。
         max_tokens_field: format === "openai" ? toStore(maxTokensField) : "",
@@ -630,27 +666,31 @@ function ProfileSheet({
           </div>
 
           <div className="grid gap-3 rounded-lg border p-3">
-            <div className="flex flex-col items-stretch gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center justify-between gap-3">
               <div className="grid gap-0.5">
-                <Label htmlFor="p-max-tokens" className="text-sm">
-                  输出上限 · max tokens
-                </Label>
-                <p className="text-muted-foreground text-xs">
-                  单次回复最多生成多少 token。填 0 时 DeepSeek 和 Anthropic 默认 8192，其他 OpenAI 兼容模型使用供应商默认值。连接测试最多生成 4096。
-                  这与上面的「上下文窗口」是两回事：那是模型总容量，只在本地用来算压缩阈值。
-                  设太小会让推理模型在思考阶段就被截断，一个字答案都出不来。
-                </p>
+                <Label className="text-sm">模型输出上限 · max_tokens</Label>
+                <p className="text-muted-foreground text-xs">{detecting ? '正在查询模型元数据…' : activeDetection?.error
+                  ? `检测失败：${activeDetection.error}${cachedMaxTokens > 0 ? `；保留已保存值 ${cachedMaxTokens.toLocaleString()}` : ''}` : detectedMaxTokens > 0
+                  ? `检测到 ${detectedMaxTokens.toLocaleString()} tokens${activeDetection?.source ? ` · ${activeDetection.source}` : ' · 已保存结果'}`
+                  : '供应商未提供输出上限，当前值未知'}</p>
               </div>
-              <Input
-                id="p-max-tokens"
-                type="number"
-                min={0}
-                className="w-28 shrink-0"
-                value={maxTokens}
-                onChange={(e) => setMaxTokens(e.target.value)}
-                placeholder="0"
-              />
+              <Button type="button" variant="ghost" size="icon" title="重新检测输出上限" aria-label="重新检测输出上限"
+                disabled={detecting || !model.trim() || !baseUrl.trim()} onClick={() => setDetectNonce(value => value + 1)}>
+                <RefreshCwIcon className={cn('size-4', detecting && 'animate-spin')} />
+              </Button>
             </div>
+            <Tabs value={tokenMode} onValueChange={value => setTokenMode(value as 'default' | 'custom')}>
+              <TabsList className="w-full">
+                <TabsTrigger value="default" className="flex-1">模型默认</TabsTrigger>
+                <TabsTrigger value="custom" className="flex-1">自定义</TabsTrigger>
+              </TabsList>
+            </Tabs>
+            {tokenMode === 'custom' && <div className="grid gap-1.5">
+              <Label htmlFor="p-max-tokens" className="text-xs">单次回复输出上限</Label>
+              <Input id="p-max-tokens" type="number" min={1} step={1} value={maxTokens}
+                onChange={event => setMaxTokens(event.target.value)} placeholder="输入 token 数" />
+            </div>}
+            <p className="text-muted-foreground text-xs">默认模式使用检测值；供应商未提供时沿用现有协议默认行为。上下文窗口是模型总容量，与输出上限不同。</p>
             <div className="flex flex-col items-stretch gap-4 border-t pt-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="grid gap-0.5">
                 <Label className="text-sm">上限字段名</Label>

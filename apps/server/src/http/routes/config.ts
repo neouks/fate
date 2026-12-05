@@ -23,6 +23,7 @@ import { readdirSync, readFileSync, writeFileSync, mkdirSync, statSync } from "n
 import path from "node:path";
 import type { FastifyInstance } from "fastify";
 import { describeModelError, profileFetch, testProfileConnection, type ProfileLike } from "../../pi/providerFromProfile.js";
+import { detectModelOutputLimit } from "../../pi/model-output-limit.js";
 import type { Agent, LLMProfile } from "../../db/platform.js";
 import { ActiveLLMProfileDeleteError, LLMProfileNotFoundError } from "../../db/platform.js";
 import {validateServerTransport} from '../../pi/mcpTransport.js';
@@ -52,6 +53,7 @@ function profileDTO(p: LLMProfile): Record<string, unknown> {
     pool_exclude: p.poolExclude,
     streaming: p.streaming,
     max_tokens: p.maxTokens,
+    detected_max_tokens: p.detectedMaxTokens,
     max_tokens_field: p.maxTokensField,
     session_header_key: p.sessionHeaderKey,
     retry: p.retry,
@@ -123,6 +125,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
           baseURL: bodyBase || String(r["base_url"] ?? ""),
           apiKey: bodyKey || String(r["api_key"] ?? "").trim(),
           contextWindowK: Number(b["context_window_k"] ?? r["context_window_k"] ?? 0), maxTokens: Number(b["max_tokens"] ?? r["max_tokens"] ?? 0),
+          detectedMaxTokens: Number(b["detected_max_tokens"] ?? r["detected_max_tokens"] ?? 0),
           thinkingType: String(b["thinking_type"] ?? r["thinking_type"] ?? ""),
           format: String(b["format"] ?? b["provider"] ?? r["format"] ?? "openai").trim(),
           reasoningEffort: String(b["reasoning_effort"] ?? r["reasoning_effort"] ?? ""),
@@ -139,7 +142,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
       profile = {
         id: 0, name: String(b["name"] ?? "probe"),
         model: String(b["model"] ?? "").trim(), baseURL: String(b["base_url"] ?? "").trim(), apiKey: String(b["api_key"] ?? "").trim(),
-        contextWindowK: Number(b["context_window_k"] ?? 0), maxTokens: Number(b["max_tokens"] ?? 0),
+        contextWindowK: Number(b["context_window_k"] ?? 0), maxTokens: Number(b["max_tokens"] ?? 0), detectedMaxTokens: Number(b["detected_max_tokens"] ?? 0),
         thinkingType: String(b["thinking_type"] ?? ""),
         format: String(b["format"] ?? b["provider"] ?? "openai").trim(),
         reasoningEffort: String(b["reasoning_effort"] ?? ""),
@@ -230,6 +233,20 @@ export function registerConfigRoutes(app: FastifyInstance): void {
     }
   });
 
+  app.post('/api/llm/model-output-limit', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const profileID = Number(b.profile_id) || 0;
+    const saved = profileID > 0 ? await platform().profileByID(profileID) : null;
+    if (profileID > 0 && !saved) return { ok: false, max_tokens: null, error: '模型配置不存在' };
+    return detectModelOutputLimit({
+      model: String(b.model ?? saved?.model ?? '').trim(),
+      baseURL: String(b.base_url ?? saved?.baseURL ?? '').trim(),
+      apiKey: String(b.api_key ?? '').trim() || saved?.apiKey || '',
+      format: String(b.format ?? saved?.format ?? 'openai').trim(),
+      proxy: String(b.proxy ?? saved?.proxy ?? '').trim(),
+    });
+  });
+
   const platform = () => app.db.platform();
 
   // ─── settings KV（保留键的最小面）─────────────────────────────────────────
@@ -310,7 +327,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
   app.post('/api/llm/preview',async req=>{
     const b=(req.body??{}) as Record<string,unknown>;
     const p={model:String(b.model??''),format:String(b.format??'openai'),thinkingType:String(b.thinking_type??''),reasoningEffort:String(b.reasoning_effort??''),
-      contextWindowK:Number(b.context_window_k??0),maxTokens:Number(b.max_tokens??0),maxTokensField:String(b.max_tokens_field??''),
+      contextWindowK:Number(b.context_window_k??0),maxTokens:Number(b.max_tokens??0),detectedMaxTokens:Number(b.detected_max_tokens??0),maxTokensField:String(b.max_tokens_field??''),
       ratePerSecond:Number(b.rate_per_second??0),ratePerMinute:Number(b.rate_per_minute??0),sessionHeaderKey:String(b.session_header_key??''),proxy:String(b.proxy??'')};
     validateProfilePolicy(p);
     return {...profilePolicy(p),streaming:b.streaming!==false,supportsImages:b.supports_images===true,
@@ -349,6 +366,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
       poolExclude: b["pool_exclude"] === true,
       streaming: b["streaming"] !== false,
       maxTokens: Number(b["max_tokens"] ?? 0),
+      detectedMaxTokens: Number(b["detected_max_tokens"] ?? 0),
       maxTokensField: typeof b["max_tokens_field"] === "string" ? b["max_tokens_field"] : "",
       sessionHeaderKey: typeof b["session_header_key"] === "string" ? b["session_header_key"] : "",
       retry: {

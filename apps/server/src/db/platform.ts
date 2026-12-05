@@ -67,6 +67,7 @@ export interface LLMProfile {
   poolExclude: boolean;
   streaming: boolean;
   maxTokens: number;
+  detectedMaxTokens: number;
   maxTokensField: string;
   sessionHeaderKey: string;
   retry: RetryOverride;
@@ -93,6 +94,7 @@ export interface LLMProfileInput {
   poolExclude?: boolean;
   streaming?: boolean;
   maxTokens?: number;
+  detectedMaxTokens?: number;
   maxTokensField?: string;
   sessionHeaderKey?: string;
   retry?: Partial<{ connect: Partial<RetryRule>; empty: Partial<RetryRule>; stream: Partial<RetryRule> }>;
@@ -243,7 +245,7 @@ const PROFILE_COLS = "supports_images," +
   `COALESCE(api_key_hint,'') AS api_key_hint,` +
   `rate_per_second,rate_per_minute,context_window_k,COALESCE(reasoning_effort,'') AS reasoning_effort,is_default,` +
   `priority,pool_exclude,COALESCE(thinking_type,'') AS thinking_type,` +
-  `COALESCE(streaming,true) AS streaming,COALESCE(max_tokens,0) AS max_tokens,` +
+  `COALESCE(streaming,true) AS streaming,COALESCE(max_tokens,0) AS max_tokens,COALESCE(detected_max_tokens,0) AS detected_max_tokens,` +
   `COALESCE(max_tokens_field,'') AS max_tokens_field,` +
   `COALESCE(session_header_key,'') AS session_header_key,` + PROFILE_RETRY_COLS;
 const PROFILE_COLS_KEY = PROFILE_COLS.replace(
@@ -639,6 +641,7 @@ export class PlatformStore {
       thinkingType: String(row["thinking_type"] ?? ""),
       streaming: row["streaming"] !== false,
       maxTokens: Number(row["max_tokens"] ?? 0),
+      detectedMaxTokens: Number(row["detected_max_tokens"] ?? 0),
       maxTokensField: String(row["max_tokens_field"] ?? ""),
       sessionHeaderKey: String(row["session_header_key"] ?? ""),
       retry: {
@@ -716,15 +719,15 @@ export class PlatformStore {
       const res = await this.db.query<{ id: string }>(
         `INSERT INTO llm_profiles(name,format,base_url,proxy,model,api_key,api_key_hint,rate_per_second,
            rate_per_minute,context_window_k,reasoning_effort,priority,pool_exclude,thinking_type,streaming,
-           max_tokens,max_tokens_field,session_header_key,retry_connect_attempts,retry_connect_interval_ms,
+           max_tokens,detected_max_tokens,max_tokens_field,session_header_key,retry_connect_attempts,retry_connect_interval_ms,
            retry_empty_attempts,retry_empty_interval_ms,retry_stream_attempts,retry_stream_interval_ms)
-         VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),$5,NULLIF($6,''),NULLIF($7,''),$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
+         VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),$5,NULLIF($6,''),NULLIF($7,''),$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
          RETURNING id`,
         [
           p.name, p.format, p.baseURL ?? "", p.proxy ?? "", p.model, p.apiKey ?? "", hint,
           p.ratePerSecond ?? 0, p.ratePerMinute ?? 0, p.contextWindowK ?? 0, p.reasoningEffort ?? "",
           p.priority ?? 0, p.poolExclude ?? false, p.thinkingType ?? "", p.streaming ?? true,
-          p.maxTokens ?? 0, p.maxTokensField ?? "", sessionHeaderKey, ...retryVals,
+          p.maxTokens ?? 0, p.detectedMaxTokens ?? 0, p.maxTokensField ?? "", sessionHeaderKey, ...retryVals,
         ],
       );
       return Number(res.rows[0]!.id);
@@ -733,15 +736,15 @@ export class PlatformStore {
       await this.db.query(
         `UPDATE llm_profiles SET name=$1,format=$2,base_url=NULLIF($3,''),proxy=NULLIF($4,''),model=$5,
            rate_per_second=$6,rate_per_minute=$7,context_window_k=$8,reasoning_effort=$9,priority=$10,
-           pool_exclude=$11,thinking_type=$12,streaming=$13,max_tokens=$14,max_tokens_field=$15,
-           session_header_key=$16,retry_connect_attempts=$17,retry_connect_interval_ms=$18,
-           retry_empty_attempts=$19,retry_empty_interval_ms=$20,retry_stream_attempts=$21,retry_stream_interval_ms=$22
-         WHERE id=$23`,
+           pool_exclude=$11,thinking_type=$12,streaming=$13,max_tokens=$14,detected_max_tokens=$15,max_tokens_field=$16,
+           session_header_key=$17,retry_connect_attempts=$18,retry_connect_interval_ms=$19,
+           retry_empty_attempts=$20,retry_empty_interval_ms=$21,retry_stream_attempts=$22,retry_stream_interval_ms=$23
+         WHERE id=$24`,
         [
           p.name, p.format, p.baseURL ?? "", p.proxy ?? "", p.model,
           p.ratePerSecond ?? 0, p.ratePerMinute ?? 0, p.contextWindowK ?? 0, p.reasoningEffort ?? "",
           p.priority ?? 0, p.poolExclude ?? false, p.thinkingType ?? "", p.streaming ?? true,
-          p.maxTokens ?? 0, p.maxTokensField ?? "", sessionHeaderKey, ...retryVals, p.id,
+          p.maxTokens ?? 0, p.detectedMaxTokens ?? 0, p.maxTokensField ?? "", sessionHeaderKey, ...retryVals, p.id,
         ],
       );
       return p.id;
@@ -750,14 +753,14 @@ export class PlatformStore {
       `UPDATE llm_profiles SET name=$1,format=$2,base_url=NULLIF($3,''),proxy=NULLIF($4,''),model=$5,
          api_key=$6,api_key_hint=$7,rate_per_second=$8,rate_per_minute=$9,context_window_k=$10,
          reasoning_effort=$11,priority=$12,pool_exclude=$13,thinking_type=$14,streaming=$15,max_tokens=$16,
-         max_tokens_field=$17,session_header_key=$18,retry_connect_attempts=$19,retry_connect_interval_ms=$20,
-         retry_empty_attempts=$21,retry_empty_interval_ms=$22,retry_stream_attempts=$23,retry_stream_interval_ms=$24
-       WHERE id=$25`,
+         detected_max_tokens=$17,max_tokens_field=$18,session_header_key=$19,retry_connect_attempts=$20,retry_connect_interval_ms=$21,
+         retry_empty_attempts=$22,retry_empty_interval_ms=$23,retry_stream_attempts=$24,retry_stream_interval_ms=$25
+       WHERE id=$26`,
       [
         p.name, p.format, p.baseURL ?? "", p.proxy ?? "", p.model, p.apiKey, hint,
         p.ratePerSecond ?? 0, p.ratePerMinute ?? 0, p.contextWindowK ?? 0, p.reasoningEffort ?? "",
         p.priority ?? 0, p.poolExclude ?? false, p.thinkingType ?? "", p.streaming ?? true,
-        p.maxTokens ?? 0, p.maxTokensField ?? "", sessionHeaderKey, ...retryVals, p.id,
+        p.maxTokens ?? 0, p.detectedMaxTokens ?? 0, p.maxTokensField ?? "", sessionHeaderKey, ...retryVals, p.id,
       ],
     );
     return p.id;

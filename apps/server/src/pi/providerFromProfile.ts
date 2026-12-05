@@ -23,6 +23,7 @@ export interface ProfileLike {
   apiKey: string;
   contextWindowK: number;
   maxTokens: number;
+  detectedMaxTokens?: number;
   thinkingType?: string;
   reasoningEffort?: string;
   format?: string;
@@ -84,7 +85,7 @@ function configuredStreams(module:unknown,profile:ProfileLike,api:string){
         const body=applyDeepSeekThinking(next as Record<string,unknown>,profile,original,api);
         const requested=Number(original.maxTokens);
         const explicitLimit=Number.isFinite(requested)&&requested>0;
-        if (!explicitLimit && !profile.maxTokens && api === 'anthropic-messages' && !policy.deepseek) {
+        if (!explicitLimit && !profile.maxTokens && !profile.detectedMaxTokens && api === 'anthropic-messages' && !policy.deepseek) {
           if(profile.streaming!==false)observe?.(body);
           return body;
         }
@@ -130,7 +131,7 @@ export function buildModelSource(profile: ProfileLike): Promise<ModelSource> {
     input: profile.supportsImages ? ["text", "image"] : ["text"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow,
-    maxTokens: profile.maxTokens > 0 ? profile.maxTokens : 8192,
+    maxTokens: profile.maxTokens > 0 ? profile.maxTokens : (profile.detectedMaxTokens ?? 0) > 0 ? profile.detectedMaxTokens! : 8192,
     // 思考档位：profile.thinking_type 非空即启用（pi 统一档位映射到 provider 原生参数）。
     reasoning: policy.deepseek || thinkingLevel !== "off",
     ...(policy.deepseek ? {thinkingLevelMap:{xhigh:'max'},compat:api==='openai-completions'

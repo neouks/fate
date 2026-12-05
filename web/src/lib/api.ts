@@ -864,7 +864,7 @@ export const api = {
     profile_id?: number,
     streaming = true, // 用该配置真实的收发模式来测，别让"流式能通、非流式不通"漏到会话里
     session_header_key = "", // 非空=测试请求也带该自定义会话头
-    options: {context_window_k?:number;max_tokens?:number;max_tokens_field?:string;supports_images?:boolean} = {},
+    options: {context_window_k?:number;max_tokens?:number;detected_max_tokens?:number;max_tokens_field?:string;supports_images?:boolean} = {},
   ) =>
     // reply = 模型实际回复(已截断);一个字都不回的配置后端直接判失败
     post<{ ok: boolean; error?: string; latency_ms?: number; model?: string; reply?: string }>("/llm/test", {
@@ -900,6 +900,7 @@ export const api = {
     pool_exclude?: boolean; // true=不作为故障转移目标
     streaming?: boolean; // true(默认)=流式 | false=非流式
     max_tokens?: number; // 单次回复输出上限；0=不发送，由服务端默认值决定
+    detected_max_tokens?: number;
     max_tokens_field?: string; // ""=max_tokens(默认) | "max_completion_tokens"（仅 openai 格式）
     session_header_key?: string; // 非空=每次请求带该 HTTP 头，头值=当前会话 session id；""=不发送
     retry?: Partial<LLMRetryOverride>; // 本配置的重试覆盖；各项留 0 = 跟随全局重试策略
@@ -919,6 +920,8 @@ export const api = {
       proxy,
       profile_id,
     }),
+  detectLLMOutputLimit: (input: {format: string; model: string; base_url: string; api_key: string; proxy: string; profile_id?: number}) =>
+    post<{ok: boolean; max_tokens: number | null; source?: string; error?: string}>("/llm/model-output-limit", input),
 
   // ---- agents ----
   agents: () => get<{ agents: Agent[] }>("/agents").then((r) => arr(r.agents)),

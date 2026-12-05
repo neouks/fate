@@ -2,6 +2,7 @@
 export interface ProfilePolicyInput {
   model: string; format?: string; thinkingType?: string; reasoningEffort?: string;
   contextWindowK: number; maxTokens: number; maxTokensField?: string;
+  detectedMaxTokens?: number;
   ratePerSecond?: number; ratePerMinute?: number; sessionHeaderKey?: string; proxy?: string;
 }
 export const isDeepSeekHybrid = (model: string) => /^deepseek-(?:flash|v4(?:\.1)?-(?:flash|pro))$/i.test(model.trim());
@@ -36,7 +37,7 @@ export function profilePolicy(p: ProfilePolicyInput) {
     : ['max','ultra'].includes(effort) ? 'xhigh' : effort;
   return {version:'profile-v2', deepseek, mode, effort, level:level as 'off'|'minimal'|'low'|'medium'|'high'|'xhigh',
     contextWindow:p.contextWindowK > 0 ? p.contextWindowK * 1000 : 128_000,
-    outputLimit:p.maxTokens > 0 ? p.maxTokens : deepseek || p.format === 'anthropic' ? 8192 : null,
+    outputLimit:p.maxTokens > 0 ? p.maxTokens : (p.detectedMaxTokens ?? 0) > 0 ? p.detectedMaxTokens! : deepseek || p.format === 'anthropic' ? 8192 : null,
     application:'next_session', rateScope:'profile', legacyThinking:legacy};
 }
 export function validateProfilePolicy(p: ProfilePolicyInput) {
@@ -49,6 +50,7 @@ export function validateProfilePolicy(p: ProfilePolicyInput) {
     if (!Number.isFinite(value) || value < 0 || value > max || (key !== '每秒请求数' && key !== '每分钟请求数' && !Number.isInteger(value))) bad(`${key} 必须在 0–${max} 范围内`);
   }
   if (p.contextWindowK > 0 && p.maxTokens > p.contextWindowK*1000) bad('输出上限不能超过上下文窗口');
+  if (!Number.isSafeInteger(p.detectedMaxTokens ?? 0) || (p.detectedMaxTokens ?? 0) < 0 || (p.detectedMaxTokens ?? 0) > 1_000_000) bad('检测到的输出上限无效');
   if (p.maxTokensField && (p.format !== 'openai' || !['max_tokens','max_completion_tokens'].includes(p.maxTokensField))) bad('输出字段覆盖仅支持 OpenAI 的 max_tokens/max_completion_tokens');
   const header=p.sessionHeaderKey?.trim();
   if(header && (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(header) || /^(authorization|proxy-authorization|x-api-key|api-key|host|content-type|content-length|connection|transfer-encoding|cookie)$/i.test(header))) bad('会话请求头无效或与认证/传输请求头冲突');
