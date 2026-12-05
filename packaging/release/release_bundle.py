@@ -39,7 +39,7 @@ def regular_files(directory):
             raise ValueError(f"发布目录包含链接：{entry}")
         if (entry.name.startswith(".") or entry.name == "__pycache__" or
                 entry.name.endswith((".pyc", ".tsbuildinfo", ".test.ts", ".test.tsx",
-                                     ".spec.ts", ".spec.tsx"))):
+                                     ".spec.ts", ".spec.tsx", ".test.mjs", ".spec.mjs"))):
             continue
         if stat.S_ISDIR(info.st_mode):
             yield from regular_files(entry)

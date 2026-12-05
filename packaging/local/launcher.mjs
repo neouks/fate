@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import {detachCachedModules, linkCachedModules, publishModules, restoreCachedModules} from './dependency-cache.mjs';
 
 const root = path.resolve(process.env.FATE_ROOT || fileURLToPath(new URL('../../', import.meta.url)));
 const configPath = path.resolve(root, (process.env.FATE_CONFIG ?? process.env.SERIES_CONFIG) || 'config.json');
@@ -91,7 +92,7 @@ function hasDependencies(directory, includeDev = false) {
   return Object.keys(dependencies).every(name => existsSync(path.join(directory, 'node_modules', name, 'package.json')));
 }
 
-async function ensureDependencies(label, directory, files, install, force) {
+async function ensureDependencies(label, directory, files, modules, install, force) {
   const stamp = path.join(directory, 'node_modules', '.fate-dependencies');
   const fingerprint = dependencyFingerprint(files);
   let saved;
@@ -105,22 +106,30 @@ async function ensureDependencies(label, directory, files, install, force) {
     return;
   }
   rmSync(stamp, { force: true });
-  await install();
-  if (!hasDependencies(directory, true)) throw new Error(`${label}依赖安装不完整`);
-  writeFileSync(stamp, fingerprint);
+  detachCachedModules(root,modules);
+  try {
+    await install();
+    if (!hasDependencies(directory, true)) throw new Error(`${label}依赖安装不完整`);
+    writeFileSync(stamp, fingerprint);
+  } catch(error) {
+    restoreCachedModules(root,modules);
+    throw error;
+  }
+  publishModules(root,modules);
 }
 
 async function build(force) {
+  linkCachedModules(root,['.','apps/server','web']);
   const patches = readdirSync(path.join(root, 'patches')).filter(name => name.endsWith('.patch')).sort();
   await ensureDependencies('后端', server, [
     'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'apps/server/package.json',
     ...patches.map(name => `patches/${name}`),
-  ], () => installDependencies('npx', ['--yes', 'pnpm@12.14.0', 'install', '--frozen-lockfile',
+  ], ['.','apps/server'], () => installDependencies('npx', ['--yes', 'pnpm@12.14.0', 'install', '--frozen-lockfile',
     '--prefer-offline', '--prod=false', '--reporter=append-only', '--filter', '@fate/server...'], root), force);
   console.log('正在编译后端…');
   await packageManager('npm', ['run', 'build'], server, {}, '后端编译进行中');
 
-  await ensureDependencies('前端', web, ['web/package.json', 'web/package-lock.json'],
+  await ensureDependencies('前端', web, ['web/package.json', 'web/package-lock.json'], ['web'],
     () => installDependencies('npm', ['ci', '--include=dev', '--no-audit', '--no-fund', '--foreground-scripts'], web, { HUSKY: '0' }), force);
   console.log('正在编译前端…');
   await packageManager('npm', ['run', 'build:static'], web, {
@@ -181,6 +190,7 @@ function readConfig() {
 
 async function start(config, command) {
   if (command !== 'run') await build(command === 'rebuild');
+  else linkCachedModules(root,['.','apps/server','web']);
   if (!readyToRun()) {
     throw new Error('缺少后端依赖或构建产物，请选择重新安装依赖并编译后运行。');
   }
@@ -206,12 +216,15 @@ try {
   const command = process.argv[2] || 'rebuild';
   if (command === 'check') {
     process.exitCode = readyToRun() ? 0 : 1;
+  } else if (command === 'cache-deps') {
+    linkCachedModules(root,['.','apps/server','web']);
+    console.log('项目依赖已迁入用户缓存目录。');
   } else if (command === 'build') {
     await build(false);
   } else if (['run', 'update', 'rebuild'].includes(command)) {
     await start(readConfig(), command);
   } else {
-    throw new Error('Usage: node launcher.mjs [check|build|run|update|rebuild]');
+    throw new Error('Usage: node launcher.mjs [check|cache-deps|build|run|update|rebuild]');
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);

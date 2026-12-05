@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict';
+import {mkdtempSync, mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync, lstatSync} from 'node:fs';
+import {homedir, tmpdir} from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import {dependencyCache, detachCachedModules, linkCachedModules, modulesLocation, publishModules, restoreCachedModules, userCacheDir} from './dependency-cache.mjs';
+
+test('moves a pnpm workspace to cache without breaking relative package links',t=>{
+  const temp=mkdtempSync(path.join(tmpdir(),'fate dependency cache '));
+  t.after(()=>rmSync(temp,{recursive:true,force:true}));
+  const root=path.join(temp,'checkout');
+  const env={FATE_CACHE_DIR:path.join(temp,'cache')};
+  const store=path.join(root,'node_modules','.pnpm','sample','node_modules','sample');
+  const serverModules=path.join(root,'apps','server','node_modules');
+  mkdirSync(store,{recursive:true});
+  mkdirSync(serverModules,{recursive:true});
+  writeFileSync(path.join(store,'package.json'),'{}');
+  symlinkSync('../../../node_modules/.pnpm/sample/node_modules/sample',path.join(serverModules,'sample'),'dir');
+
+  linkCachedModules(root,['.','apps/server'],env);
+  assert.equal(lstatSync(path.join(root,'node_modules')).isSymbolicLink(),true);
+  assert.equal(lstatSync(serverModules).isSymbolicLink(),true);
+  assert.equal(readFileSync(path.join(serverModules,'sample','package.json'),'utf8'),'{}');
+  assert.equal(readlinkSync(path.join(serverModules,'sample')),'../../../node_modules/.pnpm/sample/node_modules/sample');
+  assert.equal(dependencyCache(root,env).startsWith(path.join(temp,'cache','dependencies')),true);
+
+  detachCachedModules(root,['.','apps/server'],env);
+  assert.equal(lstatSync(modulesLocation(root,'.',env).target).isDirectory(),true);
+  mkdirSync(path.join(root,'node_modules'),{recursive:true});
+  mkdirSync(serverModules,{recursive:true});
+  writeFileSync(path.join(root,'node_modules','version'),'updated');
+  publishModules(root,['.','apps/server'],env);
+  assert.equal(readFileSync(path.join(root,'node_modules','version'),'utf8'),'updated');
+  assert.equal(lstatSync(serverModules).isSymbolicLink(),true);
+});
+
+test('restores the previous install after a failed replacement',t=>{
+  const temp=mkdtempSync(path.join(tmpdir(),'fate dependency rollback '));
+  t.after(()=>rmSync(temp,{recursive:true,force:true}));
+  const root=path.join(temp,'checkout');
+  const env={FATE_CACHE_DIR:path.join(temp,'cache')};
+  const modules=path.join(root,'web','node_modules');
+  mkdirSync(modules,{recursive:true});
+  writeFileSync(path.join(modules,'version'),'previous');
+  linkCachedModules(root,['web'],env);
+  detachCachedModules(root,['web'],env);
+  mkdirSync(modules,{recursive:true});
+  writeFileSync(path.join(modules,'version'),'partial');
+  restoreCachedModules(root,['web'],env);
+  assert.equal(readFileSync(path.join(modules,'version'),'utf8'),'previous');
+  assert.equal(lstatSync(modules).isSymbolicLink(),true);
+});
+
+test('validates all workspace module directories before publishing either one',t=>{
+  const temp=mkdtempSync(path.join(tmpdir(),'fate dependency pair '));
+  t.after(()=>rmSync(temp,{recursive:true,force:true}));
+  const root=path.join(temp,'checkout');
+  const env={FATE_CACHE_DIR:path.join(temp,'cache')};
+  const rootModules=path.join(root,'node_modules');
+  mkdirSync(rootModules,{recursive:true});
+  writeFileSync(path.join(rootModules,'version'),'new');
+  assert.throws(()=>publishModules(root,['.','apps/server'],env),/依赖安装目录不存在/);
+  assert.equal(readFileSync(path.join(rootModules,'version'),'utf8'),'new');
+  assert.equal(lstatSync(rootModules).isSymbolicLink(),false);
+});
+
+test('uses platform cache roots and honors the explicit cache directory',()=>{
+  assert.equal(userCacheDir({LOCALAPPDATA:'C:\\Temp'},'win32'),path.join('C:\\Temp','Fate','Cache'));
+  assert.equal(userCacheDir({XDG_CACHE_HOME:'/tmp/shared'},'linux'),'/tmp/shared/fate');
+  assert.equal(userCacheDir({FATE_CACHE_DIR:'/tmp/selected'},'linux'),'/tmp/selected');
+  assert.equal(userCacheDir({FATE_CACHE_DIR:'~/fate-cache'},'linux'),path.join(homedir(),'fate-cache'));
+});

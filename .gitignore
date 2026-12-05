@@ -5,7 +5,7 @@
 /artifacts/
 
 # Local dependencies, runtime state and generated output.
-**/node_modules/
+**/node_modules
 /apps/server/data/
 /apps/server/dist/
 /apps/server/dist-*/

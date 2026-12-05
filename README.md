@@ -33,7 +33,7 @@ Windows 双击 `fate.bat`，或在终端运行它。两个入口均需要 Python
 
 升级时保留配置、`data/` 和 PostgreSQL 数据。
 
-自动下载的 Node.js 保存在用户缓存目录的 `node-runtime` 下。默认位置为 Windows 的 `%LOCALAPPDATA%\Fate\Cache`、macOS 的 `~/Library/Caches/Fate`，以及 Linux 的 `$XDG_CACHE_HOME/fate`（默认 `~/.cache/fate`）。可通过 `FATE_CACHE_DIR` 自定义位置。旧源码目录里的 `artifacts/node-runtime` 仍可继续使用。npm 和 pnpm 使用各自的包缓存和存储，新的源码目录会用缓存生成本地 `node_modules`。首次使用新版启动器更新时会校验并安装一次依赖，之后只在对应依赖发生变化或缺少时安装。
+自动下载的 Node.js 和项目依赖保存在用户缓存目录，分别位于 `node-runtime` 与 `dependencies` 下。默认位置为 Windows 的 `%LOCALAPPDATA%\Fate\Cache`、macOS 的 `~/Library/Caches/Fate`，以及 Linux 的 `$XDG_CACHE_HOME/fate`（默认 `~/.cache/fate`）。可通过 `FATE_CACHE_DIR` 自定义位置。项目内的 `node_modules` 是指向缓存的目录链接；启动器在本地运行或构建时迁移已有依赖，仅在锁文件变化或依赖缺失时重新安装。这会缩小项目目录本身，但缓存仍占用磁盘空间；删除缓存后需重新构建安装依赖。旧源码目录里的 `artifacts/node-runtime` 仍可继续使用。
 
 正式版本使用 `主版本.次版本.修订号`（当前为 `0.7.1`），Git 标签使用 `v0.7.1` 格式。
 后端默认读取 `apps/server/package.json` 的版本；发布日期与 Git 提交号单独保存在发布记录中，不拼接到页面版本号。
