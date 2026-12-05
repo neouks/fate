@@ -54,7 +54,7 @@ export function defaultEngineConfig(): EngineConfig {
     debounceMs: 800,
     heartbeatMs: 600_000,
     workerMaxTurns: 30,
-    workerMaxDurationMs: 20 * 60_000,
+    workerMaxDurationMs: 40 * 60_000,
     plannerMaxTurns: 4,
     mainMaxTurns: 15,
   };

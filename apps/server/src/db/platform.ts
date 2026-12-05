@@ -800,7 +800,7 @@ interface BuiltinAgent {
   vars: PromptVar[];
   /** 建行时的默认交互式 shell 开关；ON CONFLICT 不覆盖用户后续手动开关。 */
   interactiveShell: boolean;
-  /** 建行时的单次 run 墙钟上限(秒)；null=用种子默认(1200)，0=不限时。 */
+  /** 建行时的单次 run 墙钟上限(秒)；null=用种子默认，0=不限时。 */
   runSeconds: number | null;
 }
 
@@ -841,7 +841,7 @@ const BUILTIN_AGENTS: BuiltinAgent[] = [
       { name: "ProxyAddr", description: "记录代理地址(驱动 if 双文案)", example: "127.0.0.1:8080", source: "runtime" },
       { name: "WorkerName", description: "worker 自我标识(可选)", example: "worker-1", source: "runtime" },
     ],
-    interactiveShell: false, runSeconds: null,
+    interactiveShell: false, runSeconds: 2400,
   },
   // Auto:内置「平台操作」agent。不参与渗透编排循环,经对话页驱动,用工具操作平台。
   {

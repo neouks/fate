@@ -887,6 +887,10 @@ ALTER TABLE agents ADD COLUMN IF NOT EXISTS trigger_max_parallel INTEGER NOT NUL
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS llm_profile_id BIGINT REFERENCES llm_profiles(id) ON DELETE SET NULL;
 -- run_seconds 单次 run 墙钟默认 600→1200:只改列默认(影响将来新插入的行),不动旧库存量行。
 ALTER TABLE agents ALTER COLUMN run_seconds SET DEFAULT 1200;
+-- 仅升级 Worker 的旧默认值；标记防止用户日后手动设回 600/1200 秒时再次被改动。
+UPDATE agents SET run_seconds=2400 WHERE key='worker' AND run_seconds IN (600,1200)
+  AND NOT EXISTS (SELECT 1 FROM settings WHERE key='worker_run_seconds_default_2400_v1');
+INSERT INTO settings(key,value) VALUES ('worker_run_seconds_default_2400_v1','true') ON CONFLICT (key) DO NOTHING;
 CREATE INDEX IF NOT EXISTS idx_agents_llm_profile ON agents(llm_profile_id) WHERE llm_profile_id IS NOT NULL;
 DROP TRIGGER IF EXISTS trg_agents_upd ON agents;
 CREATE TRIGGER trg_agents_upd BEFORE UPDATE ON agents
