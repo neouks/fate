@@ -1,15 +1,17 @@
 .DS_Store
 /.env
 /config.json
-/data/
-/artifacts/
+/data
+/artifacts
 
 # Local dependencies, runtime state and generated output.
 **/node_modules
-/apps/server/data/
-/apps/server/dist/
+**/__pycache__/
+**/*.pyc
+/apps/server/data
+/apps/server/dist
 /apps/server/dist-*/
-/.playwright-mcp/
+/.playwright-mcp
 **/coverage/
 **/test-results/
 **/playwright-report/

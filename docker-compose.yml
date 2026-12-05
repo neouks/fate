@@ -24,7 +24,7 @@ services:
     ports:
       - "${FATE_BIND:-127.0.0.1}:${FATE_PORT:-8787}:8787"
     volumes:
-      - ./data:/app/data
+      - ${FATE_DATA_DIR:-./data}:/app/data
       - ./skills:/app/skills
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8787/api/health >/dev/null"]

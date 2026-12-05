@@ -27,10 +27,13 @@ def choose(title, options):
         print("请输入菜单中的编号。")
 
 
-def ensure_postgres_password(env):
+def ensure_postgres_password(env, home):
     if env.get("POSTGRES_PASSWORD"):
+        dotenv = home / ".env"
+        if not dotenv.exists():
+            dotenv.touch(mode=0o600)
         return
-    dotenv = ROOT / ".env"
+    dotenv = home / ".env"
     try:
         with os.fdopen(os.open(dotenv, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as file:
             file.write(f"POSTGRES_PASSWORD={secrets.token_hex(24)}\n")
@@ -52,7 +55,7 @@ def ensure_postgres_password(env):
         lines.append(value)
     temporary = None
     try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=ROOT,
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=home,
                                          prefix=".fate-env-", delete=False) as file:
             temporary = Path(file.name)
             os.chmod(temporary, 0o600)
@@ -69,13 +72,18 @@ def main():
         raise ValueError("请直接运行 fate.sh 或 fate.bat，通过菜单选择，无需命令行参数。")
     print("Fate")
     operation = choose("请选择操作", [("部署", "deploy"), ("发布 Release", "release")])
+    sys.path.insert(0, str(ROOT / "packaging" / "local"))
+    from workspace import prepare_workspace
+
+    env = os.environ.copy()
+    home = prepare_workspace(ROOT, env)
     if operation == "release":
         sys.path.insert(0, str(ROOT / "packaging" / "release"))
         from release_bundle import TARGETS, package_release
 
         target = choose("目标系统与架构", [(label, key) for key, label, _, _ in TARGETS])
         kind = choose("交付类型", [("Docker 交付包", "docker"), ("本地源码构建包", "source")])
-        archive = package_release(ROOT, target, kind, ROOT / "artifacts" / "releases")
+        archive = package_release(ROOT, target, kind, home / "artifacts" / "releases")
         print(f"已生成 Release 交付包：{archive}（{archive.stat().st_size / 1048576:.2f} MiB）")
         if kind == "docker":
             print("解压后运行启动脚本，目标机器需安装 Docker 并可访问镜像仓库。")
@@ -84,8 +92,6 @@ def main():
         return
 
     mode = choose("部署方式", [("本地部署", "local"), ("Docker 部署", "docker")])
-    env = os.environ.copy()
-
     def run(*command, **options):
         return subprocess.run([str(part) for part in command], cwd=ROOT, env=env, check=True, **options)
 
@@ -124,11 +130,12 @@ def main():
 
     if not shutil.which("docker"):
         raise ValueError("请先安装 Docker 和 Compose v2。")
-    compose = ("docker", "compose", "--project-directory", ROOT, "-f", ROOT / "docker-compose.yml")
+    env["FATE_DATA_DIR"] = str(home / "data")
+    compose = ("docker", "compose", "--project-directory", ROOT, "--env-file", home / ".env", "-f", ROOT / "docker-compose.yml")
     if (ROOT / "compose.platform.yaml").is_file():
         compose += ("-f", ROOT / "compose.platform.yaml")
+    ensure_postgres_password(env, home)
     run(*compose, "version")
-    ensure_postgres_password(env)
     run(*compose, "config", "--quiet")
     print("正在拉取 Fate 和 PostgreSQL 镜像…", flush=True)
     try:

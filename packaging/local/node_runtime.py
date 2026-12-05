@@ -86,12 +86,8 @@ def user_cache_dir(env):
     override = env.get("FATE_CACHE_DIR", "").strip()
     if override:
         return Path(override).expanduser().resolve()
-    home = Path.home()
-    if platform.system() == "Windows":
-        return Path(env.get("LOCALAPPDATA") or home / "AppData" / "Local") / "Fate" / "Cache"
-    if platform.system() == "Darwin":
-        return home / "Library" / "Caches" / "Fate"
-    return Path(env.get("XDG_CACHE_HOME") or home / ".cache") / "fate"
+    from workspace import config_home
+    return config_home(env) / "cache"
 
 
 def ensure_node(cache, env, legacy_cache=None):
