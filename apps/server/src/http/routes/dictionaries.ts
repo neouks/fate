@@ -1,6 +1,5 @@
 import type { FastifyInstance } from 'fastify';
 
-type Kind = 'username' | 'password';
 const MAX_IMPORT_BYTES = 4 * 1024 * 1024;
 const MAX_IMPORT_LINES = 50_000;
 
@@ -17,13 +16,11 @@ function boundedText(raw: unknown, label: string, max: number, required = false)
 }
 function collectionInput(raw: unknown) {
   const body = (raw ?? {}) as Record<string, unknown>;
-  const kind = body.kind;
-  if (kind !== 'username' && kind !== 'password') throw Object.assign(new Error('类型须为用户名或密码'), {statusCode: 400});
   const tags = body.tags;
   if (!Array.isArray(tags) || tags.length > 20 || tags.some(tag => typeof tag !== 'string')) throw Object.assign(new Error('标签须为最多 20 个文本项'), {statusCode: 400});
   return {
-    name: boundedText(body.name, '名称', 120, true), kind: kind as Kind,
-    category: boundedText(body.category ?? '', '分类', 80),
+    name: boundedText(body.name, '名称', 120, true),
+    categoryID: body.category_id === null || body.category_id === undefined ? null : positiveID(body.category_id),
     description: boundedText(body.description ?? '', '说明', 500),
     tags: [...new Set(tags.map(tag => boundedText(tag, '标签', 40, true)))],
   };
@@ -48,27 +45,68 @@ export function registerDictionaryRoutes(app: FastifyInstance): void {
     if (req.url.startsWith('/api/dictionaries')) reply.header('Cache-Control', 'no-store');
     return payload;
   });
-  const overview = `SELECT d.id,d.name,d.kind,d.category,d.tags,d.description,d.created_at,d.updated_at,
-    (SELECT count(*)::int FROM dictionary_entries e WHERE e.dictionary_id=d.id) AS entry_count FROM dictionaries d`;
+  const overview = `SELECT d.id,d.name,d.category_id,c.name AS category,d.tags,d.description,d.created_at,d.updated_at,
+    (SELECT count(*)::int FROM dictionary_entries e WHERE e.dictionary_id=d.id) AS entry_count
+    FROM dictionaries d LEFT JOIN dictionary_categories c ON c.id=d.category_id`;
+
+  app.get('/api/dictionary-categories', async () => {
+    const rows=await app.db.query(`SELECT c.id,c.name,c.created_at,c.updated_at,
+      (SELECT count(*)::int FROM dictionaries d WHERE d.category_id=c.id) AS dictionary_count
+      FROM dictionary_categories c ORDER BY c.name`);
+    return {items:rows.rows.map(row=>({...row,id:Number(row.id)}))};
+  });
+
+  app.post('/api/dictionary-categories', async (req, reply) => {
+    const name=boundedText((req.body as {name?:unknown})?.name,'分类名称',80,true);
+    try {
+      const result=await app.db.query('INSERT INTO dictionary_categories(name,nkey) VALUES($1,$2) RETURNING id,name',
+        [name,name.toLowerCase()]);
+      return reply.code(201).send({...result.rows[0],id:Number(result.rows[0]!.id)});
+    } catch(error) {
+      if((error as {code?:string}).code==='23505')return reply.code(409).send({error:'分类名称已存在'});
+      throw error;
+    }
+  });
+
+  app.patch('/api/dictionary-categories/:id', async (req, reply) => {
+    const id=positiveID((req.params as {id:string}).id);
+    const name=boundedText((req.body as {name?:unknown})?.name,'分类名称',80,true);
+    try {
+      const result=await app.db.query(`UPDATE dictionary_categories SET name=$2,nkey=$3,updated_at=now()
+        WHERE id=$1 RETURNING id,name`,[id,name,name.toLowerCase()]);
+      if(!result.rowCount)return reply.code(404).send({error:'分类不存在'});
+      return {...result.rows[0],id};
+    } catch(error) {
+      if((error as {code?:string}).code==='23505')return reply.code(409).send({error:'分类名称已存在'});
+      throw error;
+    }
+  });
+
+  app.delete('/api/dictionary-categories/:id', async (req, reply) => {
+    const id=positiveID((req.params as {id:string}).id);
+    const result=await app.db.query('DELETE FROM dictionary_categories WHERE id=$1',[id]);
+    if(!result.rowCount)return reply.code(404).send({error:'分类不存在'});
+    return {deleted:true};
+  });
 
   app.get('/api/dictionaries', async req => {
     const q = req.query as Record<string, unknown>;
-    const kind = q.kind === 'username' || q.kind === 'password' ? q.kind : null;
     const search = typeof q.search === 'string' ? q.search.slice(0, 120) : '';
-    const rows = await app.db.query(`${overview} WHERE ($1::text IS NULL OR d.kind=$1)
-      AND ($2='' OR d.name ILIKE '%'||$2||'%' OR d.category ILIKE '%'||$2||'%' OR EXISTS
-        (SELECT 1 FROM unnest(d.tags) tag WHERE tag ILIKE '%'||$2||'%')) ORDER BY d.updated_at DESC,d.id DESC`, [kind, search]);
-    return {items: rows.rows.map(row=>({...row,id:Number(row.id)}))};
+    const rows = await app.db.query(`${overview} WHERE ($1='' OR d.name ILIKE '%'||$1||'%'
+      OR c.name ILIKE '%'||$1||'%' OR EXISTS
+        (SELECT 1 FROM unnest(d.tags) tag WHERE tag ILIKE '%'||$1||'%')) ORDER BY d.updated_at DESC,d.id DESC`, [search]);
+    return {items: rows.rows.map(row=>({...row,id:Number(row.id),category_id:row.category_id===null?null:Number(row.category_id)}))};
   });
 
   app.post('/api/dictionaries', async (req, reply) => {
     const data = collectionInput(req.body);
     try {
-      const result = await app.db.query(`INSERT INTO dictionaries(name,kind,category,tags,description)
-        VALUES($1,$2,$3,$4,$5) RETURNING id`, [data.name,data.kind,data.category,data.tags,data.description]);
+      const result = await app.db.query(`INSERT INTO dictionaries(name,category_id,tags,description)
+        VALUES($1,$2,$3,$4) RETURNING id`, [data.name,data.categoryID,data.tags,data.description]);
       return reply.code(201).send({id: Number(result.rows[0]!.id)});
     } catch (error) {
       if ((error as {code?: string}).code === '23505') return reply.code(409).send({error:'字典名称已存在'});
+      if ((error as {code?: string}).code === '23503') return reply.code(400).send({error:'分类不存在'});
       throw error;
     }
   });
@@ -77,13 +115,14 @@ export function registerDictionaryRoutes(app: FastifyInstance): void {
     const id = positiveID((req.params as {id: string}).id);
     const data = collectionInput(req.body);
     try {
-      const result = await app.db.query(`UPDATE dictionaries SET name=$2,kind=$3,category=$4,tags=$5,
-        description=$6,updated_at=now() WHERE id=$1 RETURNING id`,
-      [id,data.name,data.kind,data.category,data.tags,data.description]);
+      const result = await app.db.query(`UPDATE dictionaries SET name=$2,category_id=$3,tags=$4,
+        description=$5,updated_at=now() WHERE id=$1 RETURNING id`,
+      [id,data.name,data.categoryID,data.tags,data.description]);
       if (!result.rowCount) return reply.code(404).send({error:'字典不存在'});
       return {id};
     } catch (error) {
       if ((error as {code?: string}).code === '23505') return reply.code(409).send({error:'字典名称已存在'});
+      if ((error as {code?: string}).code === '23503') return reply.code(400).send({error:'分类不存在'});
       throw error;
     }
   });
