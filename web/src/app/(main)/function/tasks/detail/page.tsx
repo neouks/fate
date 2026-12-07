@@ -21,6 +21,7 @@ import {
   PauseIcon,
   PlayIcon,
   RadioIcon,
+  ChevronDownIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -37,6 +38,13 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { ModelPicker } from "@/components/model-picker";
@@ -77,6 +85,11 @@ const TABS = [
   { value: "graph", label: "探索", icon: NetworkIcon },
   { value: "files", label: "文件", icon: FolderIcon },
   { value: "traffic", label: "流量", icon: ArrowLeftRightIcon },
+];
+const TASK_SECTIONS = [
+  { value: "chat", label: "对话" },
+  { value: "overview", label: "任务详情" },
+  { value: "broadcast", label: "播报" },
 ];
 
 function mergeTaskStats(task: Task, stats: Stats | null): Task {
@@ -358,15 +371,39 @@ function TaskDetailInner() {
         </div>
         <Tabs ref={tabNav} value={tab} onValueChange={setTab} className="task-header-tabs min-w-0 overflow-x-auto">
           <TabsList aria-label="任务导航">
-            {TABS.map(({ value, label, icon: Icon }) => (
-              <TabsTrigger value={value} key={value}>
-                <Icon data-icon="inline-start" aria-hidden="true" />
-                {label}
-                {value === "findings" && findingCount !== null && (
-                  <span className="ml-1 rounded-md bg-muted px-1.5 text-xs tabular-nums">{findingCount}</span>
-                )}
-              </TabsTrigger>
-            ))}
+            {TABS.map(({ value, label, icon: Icon }) =>
+              value === "sessions" ? (
+                <DropdownMenu key={value}>
+                  <DropdownMenuTrigger asChild>
+                    <TabsTrigger value={value} data-state={tab === value ? "active" : "inactive"} aria-label="任务视图">
+                      <Icon data-icon="inline-start" aria-hidden="true" />
+                      {tab === value ? TASK_SECTIONS.find((item) => item.value === section)?.label : label}
+                      <ChevronDownIcon data-icon="inline-end" aria-hidden="true" />
+                    </TabsTrigger>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="min-w-36">
+                    <DropdownMenuRadioGroup
+                      value={section}
+                      onValueChange={(value) => navigate({ tab: "sessions", section: value, panel: null, finding: null })}
+                    >
+                      {TASK_SECTIONS.map((item) => (
+                        <DropdownMenuRadioItem key={item.value} value={item.value}>
+                          {item.label}
+                        </DropdownMenuRadioItem>
+                      ))}
+                    </DropdownMenuRadioGroup>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              ) : (
+                <TabsTrigger value={value} key={value}>
+                  <Icon data-icon="inline-start" aria-hidden="true" />
+                  {label}
+                  {value === "findings" && findingCount !== null && (
+                    <span className="ml-1 rounded-md bg-muted px-1.5 text-xs tabular-nums">{findingCount}</span>
+                  )}
+                </TabsTrigger>
+              )
+            )}
           </TabsList>
         </Tabs>
         <div className="task-header-actions flex shrink-0 items-center justify-end gap-1">
@@ -405,13 +442,6 @@ function TaskDetailInner() {
       </header>
       <div className="min-h-0 flex-1 overflow-hidden">
         <section hidden={tab !== "sessions"} className="flex h-full min-h-0 flex-col">
-          <Tabs value={section} onValueChange={(value) => navigate({ tab: "sessions", section: value, panel: null })} className="shrink-0 border-b bg-card px-3 lg:px-5">
-            <TabsList variant="line" aria-label="任务内容">
-              <TabsTrigger value="chat">对话</TabsTrigger>
-              <TabsTrigger value="overview">任务详情</TabsTrigger>
-              <TabsTrigger value="broadcast">播报</TabsTrigger>
-            </TabsList>
-          </Tabs>
           <div hidden={section !== "chat"} className="min-h-0 flex-1">
           <SessionsTab
             key={id}
