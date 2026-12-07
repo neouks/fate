@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import os from 'node:os';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { customWorkerTools, renderToolTemplate } from './custom.js';
 import { BASH_COMMAND_SCHEMA } from './custom-bash.js';
@@ -61,4 +61,24 @@ test('custom Bash uses operator timeout, reports failure and honours cancellatio
   const controller = new AbortController();
   controller.abort();
   await assert.rejects(tool!.execute('cancel',{command:'sleep 5'},controller.signal,undefined,undefined as never));
+});
+
+
+test('selected file path reaches model and each executor without leaking across tools',async t=>{
+  const cwd=await mkdtemp(path.join(os.tmpdir(),'fate tool paths '));t.after(()=>rm(cwd,{recursive:true,force:true}));
+  const firstPath=path.join(cwd,"Tool 'One'.sh"),secondPath=path.join(cwd,'Tool Two.sh');
+  await writeFile(firstPath,'printf selected-one');await writeFile(secondPath,'printf selected-two');
+  const {db,row}=customDatabase();
+  Object.assign(row.exec,{tool_path:firstPath});
+  const [first]=await customWorkerTools(runContext(db,1,1,'worker'),cwd);
+  assert.ok(first!.description.includes(JSON.stringify(firstPath)));
+  const one=await first!.execute('one',{command:'bash "$TOOL_PATH"'},undefined,undefined,undefined as never);
+  assert.match(JSON.stringify(one.content),/selected-one/);
+  Object.assign(row.exec,{tool_path:secondPath});
+  const [second]=await customWorkerTools(runContext(db,1,1,'worker'),cwd);
+  const two=await second!.execute('two',{command:'bash "$TOOL_PATH"'},undefined,undefined,undefined as never);
+  assert.match(JSON.stringify(two.content),/selected-two/);
+  await rm(secondPath);
+  const missing=await second!.execute('missing',{command:'echo should-not-run'},undefined,undefined,undefined as never);
+  assert.equal(missing.isError,true);assert.match(JSON.stringify(missing.content),/不存在.*命令未执行/);
 });

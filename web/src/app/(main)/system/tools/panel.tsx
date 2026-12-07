@@ -19,6 +19,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { api } from "@/lib/api";
+import { ServerFilePicker } from "@/components/server-file-picker";
 import { openSystemSettings } from "@/lib/system-settings";
 import type { CustomToolKind, Tool, RoleToolPreview } from "@/lib/types";
 
@@ -388,6 +389,7 @@ export default function ToolsPage() {
 
 type ExecState = {
   when_to_use: string;
+  tool_path: string;
   code: string;
   method: string;
   url: string;
@@ -421,6 +423,7 @@ function CustomToolDialog({
   );
   const [ex, setEx] = React.useState<ExecState>({
     when_to_use: "",
+    tool_path: "",
     code: "",
     method: "GET",
     url: "",
@@ -455,6 +458,7 @@ function CustomToolDialog({
       setKind("bash");
       setEx({
         when_to_use: "",
+        tool_path: "",
         code: "",
         method: "GET",
         url: "",
@@ -475,6 +479,7 @@ function CustomToolDialog({
     setKind(t.kind === "script" || t.kind === "http" ? t.kind : "bash");
     setEx({
       when_to_use: String(e.when_to_use ?? ""),
+      tool_path: String(e.tool_path ?? ""),
       code: String(e.code ?? ""),
       method: String(e.method ?? "GET"),
       url: String(e.url ?? ""),
@@ -492,7 +497,7 @@ function CustomToolDialog({
   function buildExec(): Record<string, unknown> {
     const t = ex.timeout_ms ? Number(ex.timeout_ms) : undefined;
     const previous = tool?.kind === kind ? { ...tool.exec } : {};
-    if (kind === "bash") return { when_to_use: ex.when_to_use.trim(), timeout_ms: t };
+    if (kind === "bash") return { when_to_use: ex.when_to_use.trim(), timeout_ms: t, tool_path: ex.tool_path };
     if (kind === "script") return { ...previous, code: ex.code, timeout_ms: t };
     let headers: Record<string, string> = {};
     if (ex.headers.trim()) {
@@ -520,6 +525,7 @@ function CustomToolDialog({
       return;
     }
     if (kind === "bash") {
+      if (!ex.tool_path) { toast.error("请选择工具文件"); return; }
       if (!description.trim() || !ex.when_to_use.trim()) {
         toast.error("请填写工具用法/说明和何时调用");
         return;
@@ -591,6 +597,7 @@ function CustomToolDialog({
     testAbort.current = controller;
     let params: Record<string, unknown> = {};
     if (kind === "bash") {
+      if (!ex.tool_path) { toast.error("请选择工具文件"); return; }
       if (!paramsText.trim()) { toast.error("请填写测试 Bash 命令行"); return; }
       const timeout = Number(ex.timeout_ms);
       if (!Number.isInteger(timeout) || timeout < 100 || timeout > 300000) {
@@ -661,6 +668,18 @@ function CustomToolDialog({
                 </SelectGroup></SelectContent>
               </Select>
             </Field>
+            {kind === "bash" && <Field>
+              <FieldLabel htmlFor="custom-tool-path">工具绝对路径</FieldLabel>
+              <div className="flex items-start gap-2">
+                <Input id="custom-tool-path" readOnly value={ex.tool_path} placeholder="请选择服务器上的工具文件" />
+                <ServerFilePicker value={ex.tool_path} disabled={testing} onSelect={tool_path=>{
+                  setEx(previous=>({...previous,tool_path}));
+                  setTestResult(null);
+                  if (!paramsText.trim()) setParamsText('"$TOOL_PATH" --help');
+                }} />
+              </div>
+              <FieldDescription>模型和测试命令可用 {'"$TOOL_PATH"'} 引用此文件；脚本需在前面填写解释器。</FieldDescription>
+            </Field>}
             <Field>
               <FieldLabel htmlFor="custom-tool-description">工具用法/说明</FieldLabel>
               <Textarea id="custom-tool-description" rows={4} value={description}

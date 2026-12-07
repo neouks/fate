@@ -2,7 +2,8 @@ import {pythonInterpreter,runProgram} from '../../config/execution.js';
 import {targetProxy} from '../../egress/upstream.js';
 import {targetFetch} from '../../evidence/target-transport.js';
 import {CUSTOM_TOOL_KINDS} from '../../agent/tool-registry.js';
-import {BASH_COMMAND_SCHEMA,bashCommand,bashTimeout,customBashExecutor} from '../../tools/custom-bash.js';
+import {BASH_COMMAND_SCHEMA,bashCommand,bashTimeout,customBashExecutor,validateToolPath,toolPathEnvironment} from '../../tools/custom-bash.js';
+import {registerToolFileRoutes} from './tool-files.js';
 // 批次 C5：自定义工具（tools 表 kind!=builtin 行）CRUD + 一次性测试执行。
 // 对齐前端 web/src/lib/api.ts 的 createCustomTool/updateCustomTool/deleteCustomTool/testCustomTool。
 // GET /api/tools 已由 routes/config.ts 返回全部行（含 custom），此处不重复注册。
@@ -24,7 +25,7 @@ interface CustomToolInput {
 }
 
 /** 从请求体解析自定义工具字段（宽松：缺省按零值）。 */
-function parseToolBody(b: Record<string, unknown>, forCreate: boolean): CustomToolInput | { error: string } {
+async function parseToolBody(b: Record<string, unknown>, forCreate: boolean): Promise<CustomToolInput | { error: string }> {
   if('agents' in b)return {error:'请在工具授权中管理 Agent 绑定'};
   const key = typeof b["key"] === "string" ? b["key"].trim() : "";
   if (forCreate) {
@@ -48,7 +49,7 @@ function parseToolBody(b: Record<string, unknown>, forCreate: boolean): CustomTo
     if (!parsed.description.trim()) return { error: "请填写工具用法/说明" };
     if (typeof parsed.exec.when_to_use !== "string" || !parsed.exec.when_to_use.trim()) return { error: "请填写何时调用" };
     try {
-      parsed.exec = { when_to_use: parsed.exec.when_to_use.trim(), timeout_ms: bashTimeout(parsed.exec.timeout_ms) };
+      parsed.exec = { when_to_use: parsed.exec.when_to_use.trim(), timeout_ms: bashTimeout(parsed.exec.timeout_ms),tool_path:await validateToolPath(parsed.exec.tool_path) };
     } catch (error) { return { error: (error as Error).message }; }
     parsed.schema = structuredClone(BASH_COMMAND_SCHEMA);
   }
@@ -68,12 +69,13 @@ function testWorkdir(app: FastifyInstance, directory: string): string {
 
 export function registerCustomToolRoutes(app: FastifyInstance): void {
   const db = () => app.db;
+  registerToolFileRoutes(app);
 
   // ─── CRUD ─────────────────────────────────────────────────────────────────
 
   app.post("/api/tools/custom", async (req, reply) => {
     const b = (req.body ?? {}) as Record<string, unknown>;
-    const parsed = parseToolBody(b, true);
+    const parsed = await parseToolBody(b, true);
     if ("error" in parsed) return reply.code(400).send({ error: parsed.error });
     const created = await db().query(
       `INSERT INTO tools(key, system, description, schema, agents, enabled, kind, exec)
@@ -99,7 +101,7 @@ export function registerCustomToolRoutes(app: FastifyInstance): void {
     const cur = await db().query(`SELECT system,registration_id FROM tools WHERE key=$1`, [key]);
     if (cur.rows.length === 0) return reply.code(404).send({ error: `工具 ${key} 不存在` });
     if (cur.rows[0]!["system"] === true) return reply.code(400).send({ error: "内置工具不可用自定义工具接口修改" });
-    const parsed = parseToolBody({ ...b, key }, false);
+    const parsed = await parseToolBody({ ...b, key }, false);
     if ("error" in parsed) return reply.code(400).send({ error: parsed.error });
     const updated = await db().query(
       `UPDATE tools SET description=$2, schema=$3::jsonb, enabled=$4, kind=$5, exec=$6::jsonb WHERE key=$1 AND registration_id=$7 RETURNING key`,
@@ -149,7 +151,7 @@ export function registerCustomToolRoutes(app: FastifyInstance): void {
         const cwd = testWorkdir(app, '');
         const proxy = await targetProxy(db());
         const env = Object.fromEntries(Object.entries({...process.env,HTTP_PROXY:proxy,HTTPS_PROXY:proxy,ALL_PROXY:proxy,http_proxy:proxy,https_proxy:proxy,all_proxy:proxy}).filter((entry):entry is [string,string]=>entry[1]!==undefined));
-        const tool = customBashExecutor(cwd, env);
+        const tool = customBashExecutor(cwd, await toolPathEnvironment(exec,env));
         if (action === 'check') return { output: 'Bash 解释器可用，命令未执行', is_error: false };
         mkdirSync(cwd, { recursive: true });
         const result = await tool.execute('custom-bash-test', { command, timeout: timeout / 1000 }, controller.signal, undefined, undefined as never);

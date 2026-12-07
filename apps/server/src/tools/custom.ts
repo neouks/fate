@@ -1,5 +1,5 @@
 import {pythonInterpreter,runProgram} from '../config/execution.js';
-import {BASH_COMMAND_SCHEMA,bashCommand,bashDescription,bashTimeout,customBashExecutor} from './custom-bash.js';
+import {BASH_COMMAND_SCHEMA,bashCommand,bashDescription,bashTimeout,customBashExecutor,toolPathEnvironment} from './custom-bash.js';
 import {isBashTimeout} from '../db/operation-interruption.js';
 import {evidenceRequest} from "../evidence/http.js";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -37,7 +37,6 @@ export async function customWorkerTools(ctx: ToolRunContext, cwd: string, guard?
   if (!catalog.length) return [];
   const env=executionEnv??Object.fromEntries(Object.entries(process.env).filter((e):e is [string,string]=>e[1]!==undefined));
   // Native session bash may use PowerShell/cmd; custom Bash always uses Bash.
-  let shell: ToolDefinition | undefined;
   return catalog
     .map((tool) => ({ ...defineTool({
       name: tool.key, label: tool.key, description: tool.kind === 'bash' ? bashDescription(tool.description,tool.exec) : tool.description,
@@ -70,7 +69,13 @@ export async function customWorkerTools(ctx: ToolRunContext, cwd: string, guard?
         }
         const command = bashCommand(args);
         await check("bash", { command, custom_tool: tool.key });
-        shell ??= customBashExecutor(cwd,env);
+        let bashEnv: Record<string,string>;
+        try { bashEnv = await toolPathEnvironment(spec,env); }
+        catch (error) {
+          signal?.throwIfAborted();
+          return {isError:true,content:[{type:'text' as const,text:(error as Error).message+'；命令未执行。'}],details:{outcome:'invalid_tool_path'}};
+        }
+        const shell = customBashExecutor(cwd,bashEnv);
         try {
           return await shell.execute(callID, { command, timeout: bashTimeout(spec.timeout_ms) / 1000 }, signal, update, extensionContext);
         } catch (error) {
