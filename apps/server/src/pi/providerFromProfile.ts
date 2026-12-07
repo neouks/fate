@@ -60,11 +60,35 @@ export function describeModelError(error: unknown, apiKey: string): string {
   detail = detail.replace(/Bearer\s+[^\s"',}]+/gi, 'Bearer [REDACTED]').replace(/sk-[A-Za-z0-9_-]+/g, '[REDACTED]');
   const status = Number((error as { status?: number } | null)?.status)
     || Number(detail.match(/^(?:HTTP\s+)?(\d{3})(?:\b|:)/)?.[1]);
-  const reason = status === 401
+  const reason = /user quota is not enough|insufficient_quota|余额不足|额度不足/i.test(detail)
+    ? '模型服务账户余额或额度不足，请在中转服务补充额度。'
+    : status === 401
     ? '模型服务认证失败（HTTP 401），请检查 API Key、服务地址和协议是否匹配；这不是系统登录失效。'
     : status === 403 ? '模型服务拒绝访问（HTTP 403），请检查密钥权限及模型访问权限。'
     : '';
   return `${reason}${reason ? ' 服务返回：' : ''}${detail.slice(0, 1500)}`;
+}
+
+async function missingProfileModel(profile: ProfileLike): Promise<string | undefined> {
+  const transport=literalBaseURL(profile.baseURL);
+  const fetcher=transport.changed
+    ? literalFetch(transport.marker,profileFetch(profile.proxy),profileDispatcher(profile.proxy))
+    : profileFetch(profile.proxy);
+  const headers:Record<string,string>={Accept:'application/json'};
+  if(profile.format==='anthropic'){
+    headers['anthropic-version']='2023-06-01';
+    headers['x-api-key']=profile.apiKey;
+  }else headers.Authorization=`Bearer ${profile.apiKey}`;
+  try {
+    const res=await fetcher(`${transport.sdkURL.replace(/\/$/,'')}/models`,{headers,signal:AbortSignal.timeout(5_000)});
+    if(!res.ok)return;
+    const body=await res.json() as {data?:Array<{id?:unknown}>};
+    const models=body.data?.map(item=>item.id).filter((id):id is string=>typeof id==='string')??[];
+    if(!models.length||models.includes(profile.model))return;
+    const related=models.filter(id=>id.toLowerCase().includes(profile.model.split('-')[0]?.toLowerCase()??''));
+    const suggestions=(related.length?related:models).slice(0,8).join('、');
+    return `模型 ${profile.model} 未出现在服务端模型列表中；可用模型包括：${suggestions}。请在配置中选择服务端实际提供的模型。`;
+  } catch { /* Model listings are optional; keep the original completion error. */ }
 }
 
 function configuredStreams(module:unknown,profile:ProfileLike,api:string,transport:ReturnType<typeof literalBaseURL>){
@@ -208,6 +232,15 @@ export async function testProfileConnection(
       diagnostic: `本次测试输出上限为 ${maxTokens} Token，要求返回固定 JSON。测试范围为文本连通性与响应格式。`,
     };
   } catch (err) {
-    return { ok: false, latency_ms: Date.now() - start, model: profile.model, error: describeModelError(err, profile.apiKey.trim()) };
+    const detail=describeModelError(err,profile.apiKey.trim());
+    if(profile.streaming!==false && /unmarshal_response_body_failed/i.test(detail)){
+      const fallback=await testProfileConnection({...profile,streaming:false},db);
+      if(fallback.ok)return {ok:false,latency_ms:Date.now()-start,model:profile.model,
+        error:'模型服务的流式响应解析失败，但非流式请求成功。请在该模型配置中关闭「流式输出」后重新测试。'};
+    }
+    const modelHint=/\b(?:400|404|500|503)\b|unmarshal_response_body_failed|无可用渠道/i.test(detail)
+      ? await missingProfileModel(profile) : undefined;
+    return { ok: false, latency_ms: Date.now() - start, model: profile.model,
+      error: modelHint ? `${modelHint} 服务原始错误：${detail}` : detail };
   }
 }

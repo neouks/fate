@@ -66,3 +66,31 @@ test('model requests and metadata retain literal dot segments without adding /v1
     '/v1/oneapi/proxy/4/../../../v1/models/local',
   ]);
 });
+
+test('connection test identifies a gateway that only accepts non-streaming completions', async t => {
+  const streams:boolean[]=[];
+  const server=createServer(async(req,res)=>{
+    if(!req.url?.endsWith('/chat/completions')){res.writeHead(404).end();return;}
+    const chunks:string[]=[];
+    for await(const chunk of req)chunks.push(String(chunk));
+    const body=JSON.parse(chunks.join('')) as {stream:boolean};
+    streams.push(body.stream);
+    res.setHeader('content-type','application/json');
+    if(body.stream){
+      res.writeHead(500).end(JSON.stringify({message:"invalid character 'd' looking for beginning of value",code:'unmarshal_response_body_failed'}));
+      return;
+    }
+    res.end(JSON.stringify({id:'local',object:'chat.completion',created:0,model:'deepseek-flash',
+      choices:[{index:0,message:{role:'assistant',content:'{"status":"ok"}'},finish_reason:'stop'}]}));
+  });
+  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>server.close());
+  const address=server.address();
+  assert.ok(address&&typeof address!=='string');
+  const result=await testProfileConnection({id:0,name:'local',model:'deepseek-flash',
+    baseURL:`http://127.0.0.1:${address.port}/v1/oneapi/proxy/4/../../../../v1`,
+    apiKey:'test',format:'openai',contextWindowK:8,maxTokens:0,streaming:true});
+  assert.equal(result.ok,false);
+  assert.match(result.error??'',/非流式请求成功.*关闭「流式输出」/);
+  assert.deepEqual(streams,[true,false]);
+});
