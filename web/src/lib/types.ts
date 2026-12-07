@@ -1435,7 +1435,7 @@ export interface RoleToolPreview {
   schemas?: Record<string, Record<string, unknown>>;
   descriptions?: Record<string, string>;
 }
-export type CustomToolKind = "command" | "script" | "http";
+export type CustomToolKind = "bash" | "script" | "http";
 
 export interface Tool {
   succeeded?: number;

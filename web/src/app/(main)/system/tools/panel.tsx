@@ -326,7 +326,7 @@ export default function ToolsPage() {
                   <CardDescription>
                     {query.trim()
                       ? `${customTools.length} / ${allCustomCount} 个匹配，点击卡片编辑`
-                      : `command（命令） / script（Python） / http（API），共 ${allCustomCount} 个，点击卡片编辑`}
+                      : `Bash 命令行 / script（Python） / http（API），共 ${allCustomCount} 个，点击卡片编辑`}
                   </CardDescription>
                 </div>
                 <Button size="sm" onClick={() => setCustomEdit("new")}>
@@ -387,7 +387,7 @@ export default function ToolsPage() {
 // ---- 自定义工具编辑器 ----
 
 type ExecState = {
-  command: string;
+  when_to_use: string;
   code: string;
   method: string;
   url: string;
@@ -411,7 +411,7 @@ function CustomToolDialog({
   const tool = edit && edit !== "new" ? edit : null;
   const [key, setKey] = React.useState("");
   const [description, setDescription] = React.useState("");
-  const [kind, setKind] = React.useState<CustomToolKind>("command");
+  const [kind, setKind] = React.useState<CustomToolKind>("bash");
   const testAbort = React.useRef<AbortController | null>(null);
   React.useEffect(
     () => () => {
@@ -420,13 +420,13 @@ function CustomToolDialog({
     [],
   );
   const [ex, setEx] = React.useState<ExecState>({
-    command: "",
+    when_to_use: "",
     code: "",
     method: "GET",
     url: "",
     headers: "",
     body: "",
-    timeout_ms: "",
+    timeout_ms: "30000",
     proxy: "",
     use_recording_proxy: false,
   });
@@ -452,15 +452,15 @@ function CustomToolDialog({
     if (edit === "new") {
       setKey("");
       setDescription("");
-      setKind("command");
+      setKind("bash");
       setEx({
-        command: "",
+        when_to_use: "",
         code: "",
         method: "GET",
         url: "",
         headers: "",
         body: "",
-        timeout_ms: "",
+        timeout_ms: "30000",
         proxy: "",
         use_recording_proxy: false,
       });
@@ -472,15 +472,15 @@ function CustomToolDialog({
     const e = (t.exec ?? {}) as Record<string, unknown>;
     setKey(t.key);
     setDescription(t.description);
-    setKind(t.kind === "script" || t.kind === "http" ? t.kind : "command");
+    setKind(t.kind === "script" || t.kind === "http" ? t.kind : "bash");
     setEx({
-      command: String(e.command ?? ""),
+      when_to_use: String(e.when_to_use ?? ""),
       code: String(e.code ?? ""),
       method: String(e.method ?? "GET"),
       url: String(e.url ?? ""),
       headers: e.headers ? JSON.stringify(e.headers, null, 2) : "",
       body: String(e.body ?? ""),
-      timeout_ms: e.timeout_ms ? String(e.timeout_ms) : "",
+      timeout_ms: e.timeout_ms ? String(e.timeout_ms) : "30000",
       proxy: String(e.proxy ?? ""),
       use_recording_proxy: !!e.use_recording_proxy,
     });
@@ -492,13 +492,7 @@ function CustomToolDialog({
   function buildExec(): Record<string, unknown> {
     const t = ex.timeout_ms ? Number(ex.timeout_ms) : undefined;
     const previous = tool?.kind === kind ? { ...tool.exec } : {};
-    if (kind === "command") {
-      if (previous.legacy_shell_args === true && ex.command !== String(previous.command ?? "")) {
-        delete previous.legacy_shell_args;
-        delete previous.executable;
-      }
-      return { ...previous, command: ex.command, timeout_ms: t };
-    }
+    if (kind === "bash") return { when_to_use: ex.when_to_use.trim(), timeout_ms: t };
     if (kind === "script") return { ...previous, code: ex.code, timeout_ms: t };
     let headers: Record<string, string> = {};
     if (ex.headers.trim()) {
@@ -525,8 +519,19 @@ function CustomToolDialog({
       toast.error("key 需小写字母开头，仅含小写字母/数字/下划线");
       return;
     }
+    if (kind === "bash") {
+      if (!description.trim() || !ex.when_to_use.trim()) {
+        toast.error("请填写工具用法/说明和何时调用");
+        return;
+      }
+      const timeout = Number(ex.timeout_ms);
+      if (!Number.isInteger(timeout) || timeout < 100 || timeout > 300000) {
+        toast.error("超时时间必须为 100～300000 毫秒的整数");
+        return;
+      }
+    }
     let schema: Record<string, unknown> = {};
-    if (schemaText.trim()) {
+    if (kind !== "bash" && schemaText.trim()) {
       try {
         schema = JSON.parse(schemaText);
       } catch {
@@ -585,7 +590,14 @@ function CustomToolDialog({
     const controller = new AbortController();
     testAbort.current = controller;
     let params: Record<string, unknown> = {};
-    if (paramsText.trim()) {
+    if (kind === "bash") {
+      if (!paramsText.trim()) { toast.error("请填写测试 Bash 命令行"); return; }
+      const timeout = Number(ex.timeout_ms);
+      if (!Number.isInteger(timeout) || timeout < 100 || timeout > 300000) {
+        toast.error("超时时间必须为 100～300000 毫秒的整数"); return;
+      }
+      params = { command: paramsText };
+    } else if (paramsText.trim()) {
       try {
         params = JSON.parse(paramsText);
       } catch {
@@ -626,55 +638,44 @@ function CustomToolDialog({
         <SheetHeader className="px-4">
           <SheetTitle>{isNew ? "新建自定义工具" : `编辑 ${tool?.key}`}</SheetTitle>
           <SheetDescription>
-            填写执行规格并绑定可使用此工具的 Agent。
+            填写工具信息，保存后在工具授权中选择可使用的 Agent。
           </SheetDescription>
         </SheetHeader>
 
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-4">
-          <div className="grid gap-1.5">
-            <Label className="text-xs">Key</Label>
-            <Input
-              className="font-mono"
-              placeholder="如 nmap_scan"
-              value={key}
-              disabled={!isNew}
-              onChange={(e) => setKey(e.target.value)}
-            />
-          </div>
-          <div className="grid gap-1.5">
-            <Label className="text-xs">描述(发给模型)</Label>
-            <Textarea rows={2} value={description} onChange={(e) => setDescription(e.target.value)} />
-          </div>
-
-          <div className="grid gap-1.5">
-            <Label className="text-xs">类型</Label>
-            <Select value={kind} onValueChange={(v) => setKind(v as CustomToolKind)}>
-              <SelectTrigger className="w-56">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  <SelectItem value="command">command（shell 命令模板）</SelectItem>
+          <FieldGroup>
+            <Field data-disabled={!isNew}>
+              <FieldLabel htmlFor="custom-tool-name">工具名称</FieldLabel>
+              <Input id="custom-tool-name" placeholder="如 file_info" value={key} disabled={!isNew}
+                onChange={(e) => setKey(e.target.value)} />
+              <FieldDescription>小写字母开头，仅含小写字母、数字和下划线。</FieldDescription>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="custom-tool-kind">类型</FieldLabel>
+              <Select value={kind} onValueChange={(v) => { setKind(v as CustomToolKind); setParamsText(""); setTestResult(null); }} disabled={testing}>
+                <SelectTrigger id="custom-tool-kind" className="w-56"><SelectValue /></SelectTrigger>
+                <SelectContent><SelectGroup>
+                  <SelectItem value="bash">Bash 命令行</SelectItem>
                   <SelectItem value="script">script（Python 脚本）</SelectItem>
                   <SelectItem value="http">http（API 请求）</SelectItem>
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-          </div>
+                </SelectGroup></SelectContent>
+              </Select>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="custom-tool-description">工具用法/说明</FieldLabel>
+              <Textarea id="custom-tool-description" rows={4} value={description}
+                placeholder={kind === "bash" ? "说明用途、命令语法和示例，例如：使用 wc -l 文件路径统计行数。" : "填写工具用法和说明"}
+                onChange={(e) => setDescription(e.target.value)} />
+            </Field>
+            {kind === "bash" && <Field>
+              <FieldLabel htmlFor="custom-tool-when">何时调用</FieldLabel>
+              <Textarea id="custom-tool-when" rows={2} value={ex.when_to_use}
+                placeholder="例如：需要统计文本文件行数时调用。"
+                onChange={(e) => setEx({ ...ex, when_to_use: e.target.value })} />
+              <FieldDescription>说明和调用时机将提供给模型，由模型填写完整 Bash 命令行。</FieldDescription>
+            </Field>}
+          </FieldGroup>
 
-          {kind === "command" && (
-            <div className="grid gap-1.5">
-              <Label className="text-xs">
-                命令模板（占位符 {"{param}"}，如 nmap -p {"{ports}"} {"{target}"}）
-              </Label>
-              <Textarea
-                className="font-mono text-xs"
-                rows={2}
-                value={ex.command}
-                onChange={(e) => setEx({ ...ex, command: e.target.value })}
-              />
-            </div>
-          )}
           {kind === "script" && (
             <div className="grid gap-1.5">
               <Label className="text-xs">Python 正文（参数走 stdin JSON / os.environ["TOOL_X"]）</Label>
@@ -747,18 +748,15 @@ function CustomToolDialog({
             </div>
           )}
 
-          <div className="flex items-center gap-3">
-            <div className="grid gap-1.5">
-              <Label className="text-xs">超时(ms，空=默认)</Label>
-              <Input
-                type="number"
-                className="w-32"
-                value={ex.timeout_ms}
-                onChange={(e) => setEx({ ...ex, timeout_ms: e.target.value })}
-              />
-            </div>
-          </div>
+          <Field>
+            <FieldLabel htmlFor="custom-tool-timeout">超时时间（毫秒）</FieldLabel>
+            <Input id="custom-tool-timeout" type="number" min={100} max={300000} step={1}
+              className="w-40" value={ex.timeout_ms}
+              onChange={(e) => setEx({ ...ex, timeout_ms: e.target.value })} />
+            {kind === "bash" && <FieldDescription>100～300000 毫秒；测试和模型调用使用相同超时。</FieldDescription>}
+          </Field>
 
+          {kind !== "bash" && (
           <div className="grid gap-1.5">
             <Label className="text-xs">
               参数 JSON Schema
@@ -772,6 +770,7 @@ function CustomToolDialog({
               onChange={(e) => setSchemaText(e.target.value)}
             />
           </div>
+          )}
 
           <div className="flex items-center gap-6">
             <label htmlFor="custom-tool-enabled" className="flex items-center gap-2 text-sm">
@@ -784,14 +783,14 @@ function CustomToolDialog({
           <FieldGroup className="gap-3 rounded-md border p-3">
             <Field>
               <FieldLabel htmlFor="custom-tool-test-input">
-                测试运行（当前表单，不会保存）
+                {kind === "bash" ? "测试运行（填写 Bash 命令行）" : "测试运行（当前表单，不会保存）"}
               </FieldLabel>
               <Textarea
                 id="custom-tool-test-input"
                 className="font-mono"
                 rows={2}
                 value={paramsText}
-                placeholder='示例参数 JSON，如 {"target":"example.com"}'
+                placeholder={kind === "bash" ? '输入完整命令，例如：printf "hello\\n" | wc -l' : '示例参数 JSON，如 {"target":"example.com"}'}
                 onChange={(e) => setParamsText(e.target.value)}
               />
             </Field>
