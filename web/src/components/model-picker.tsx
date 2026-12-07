@@ -29,6 +29,7 @@ export function ModelPicker({
   resolved,
   disabled,
   placeholder,
+  showProfileName = false,
   onChange,
 }: {
   profiles: LLMProfile[];
@@ -36,6 +37,7 @@ export function ModelPicker({
   resolved?: LLMProfile;
   disabled?: boolean;
   placeholder?: string;
+  showProfileName?: boolean;
   onChange: (value: string) => void;
 }) {
   const [open, setOpen] = React.useState(false);
@@ -66,6 +68,7 @@ export function ModelPicker({
     onChange(id);
     setOpen(false);
   }
+  const label = (profile: LLMProfile) => showProfileName ? profile.name : profile.model;
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -81,7 +84,7 @@ export function ModelPicker({
         >
           <Cpu data-icon="inline-start" />
           <span className="truncate">
-            {resolved?.model ?? placeholder ?? (profiles.length ? "选择模型" : "暂无可用模型")}
+            {resolved ? label(resolved) : placeholder ?? (profiles.length ? "选择模型" : "暂无可用模型")}
           </span>
         </Button>
       </PopoverTrigger>
@@ -109,17 +112,17 @@ export function ModelPicker({
                       value={`${p.id} ${name} ${p.model} ${p.name}`}
                       onSelect={() => choose(String(p.id))}
                       className="model-picker-option"
-                      title={p.name}
+                      title={showProfileName ? p.model : p.name}
                     >
                       <Check className={value === String(p.id) ? "text-primary" : "invisible"} />
-                      <span className="min-w-0 truncate">{p.model}</span>
+                      <span className="min-w-0 truncate">{label(p)}</span>
                     </CommandItem>
                     <Button
                       type="button"
                       variant="ghost"
                       size="icon-sm"
                       className="model-picker-favorite"
-                      aria-label={`${favorites.includes(String(p.id)) ? "取消收藏" : "收藏"} ${p.model}`}
+                      aria-label={`${favorites.includes(String(p.id)) ? "取消收藏" : "收藏"} ${label(p)}`}
                       aria-pressed={favorites.includes(String(p.id))}
                       onClick={() => favorite(String(p.id))}
                     >

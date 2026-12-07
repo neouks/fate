@@ -945,6 +945,7 @@ function ChatWorkspace() {
                       profiles={profiles}
                       value={String(current?.llm_profile_id ?? "default")}
                       resolved={profile}
+                      showProfileName
                       disabled={running || changingProfile || readOnly}
                       onChange={(value) => void changeProfile(value)}
                     />
