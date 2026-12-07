@@ -36,6 +36,9 @@ export async function executionSettings(db:Database){
  let shell_detected:Record<string,unknown>;try{const shell=resolveShell(out.shell_mode);shell_detected={ok:true,mode:shell.mode,path:shell.path,interactive:shell.interactive};}catch(error){shell_detected={ok:false,error:(error as Error).message};}
  return {...out,shell_detected};
 }
+export class ProgramTimeoutError extends Error {
+ constructor(){super('命令执行超时');this.name='ProgramTimeoutError';}
+}
 export function runProgram(file:string,args:string[],options:{cwd:string;env?:NodeJS.ProcessEnv;signal?:AbortSignal;timeoutMs?:number;input?:string;onData?:(data:Buffer)=>void}){
  options.signal?.throwIfAborted();
  return new Promise<{exitCode:number|null;output:string}>((resolve,reject)=>{
@@ -52,7 +55,7 @@ export function runProgram(file:string,args:string[],options:{cwd:string;env?:No
    }catch{try{child.kill('SIGKILL');}catch{}}
   };
   const abort=()=>{failure=new Error('命令已取消');kill();};
-  const timer=setTimeout(()=>{failure=new Error('命令执行超时');kill();},options.timeoutMs??300000);
+  const timer=setTimeout(()=>{failure=new ProgramTimeoutError();kill();},options.timeoutMs??300000);
   options.signal?.addEventListener('abort',abort,{once:true});
   const data=(chunk:Buffer)=>{options.onData?.(chunk);if(output.length<65536)output+=chunk.toString('utf8').slice(0,65536-output.length);};
   child.stdout.on('data',data);child.stderr.on('data',data);child.stdin.on('error',()=>{});child.stdin.end(options.input??'');
@@ -67,9 +70,16 @@ export async function configuredBash(db:Database,cwd:string,env:Record<string,st
  // Keep the adapter only for interpreters with different invocation syntax.
  const tool=createBashToolDefinition(cwd,['bash','gitbash'].includes(shell.mode)?{
   shellPath:shell.path,spawnHook:context=>({...context,env:{...context.env,...env}}),
- }:{operations:{exec:async(command,directory,options)=>runProgram(shell.path,[...shell.args,command],{
-  cwd:directory,env:{...options.env,...env},signal:options.signal,
-  timeoutMs:options.timeout===undefined?undefined:options.timeout*1000,onData:options.onData,
- })}}) as unknown as ToolDefinition;
+ }:{operations:{exec:async(command,directory,options)=>{
+  try{return await runProgram(shell.path,[...shell.args,command],{
+   cwd:directory,env:{...options.env,...env},signal:options.signal,
+   timeoutMs:options.timeout===undefined?undefined:options.timeout*1000,onData:options.onData,
+  });}catch(error){
+   // Match PI's backend timeout protocol so it retains/truncates partial output
+   // and emits the same failure receipt for PowerShell, WSL and cmd as for Bash.
+   if(error instanceof ProgramTimeoutError&&!options.signal?.aborted)throw new Error(`timeout:${options.timeout??300}`,{cause:error});
+   throw error;
+  }
+ }}}) as unknown as ToolDefinition;
  tool.description+=`\n实际命令解释器：${shell.mode}。请使用该解释器的语法。`;return tool;
 }

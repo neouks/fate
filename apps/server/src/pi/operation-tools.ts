@@ -2,7 +2,7 @@ import type {ExtensionAPI,ExtensionFactory,ToolDefinition} from '@earendil-works
 import {WorkerOperationJournal} from '../db/operation-journal.js';
 import type {ToolRunContext} from '../tools/context.js';
 import {saveToolOutput} from '../evidence/tool-outputs.js';
-import {interruption,interruptionText} from '../db/operation-interruption.js';
+import {interruption,interruptionText,isBashTimeout} from '../db/operation-interruption.js';
 
 /** Wrap execution only; native pi validation, guards, batches, messages and cancellation stay intact. */
 export function journalTools(journal:WorkerOperationJournal,ctx:ToolRunContext,effectful:ReadonlySet<string>){
@@ -21,7 +21,17 @@ export function journalTools(journal:WorkerOperationJournal,ctx:ToolRunContext,e
       }
       let phase:'tool_execution'|'receipt_persistence'='tool_execution';
       try{
-        const result=await tool.execute(...args);
+        let result:Awaited<ReturnType<ToolDefinition['execute']>>;
+        try{
+          result=await tool.execute(...args);
+        }catch(error){
+          // PI throws after the local shell timeout has settled. This is a failed
+          // tool receipt, not a lost executor. Preserve output and let the model
+          // inspect it; do not retry the command or claim its effects rolled back.
+          if(tool.name!=='bash'||ctx.signal?.aborted||args[2]?.aborted||!isBashTimeout(error))throw error;
+          result={isError:true,content:[{type:'text',text:error.message+'\n\n命令超时；以上为已捕获的部分输出。此前步骤可能已经执行，重试前先核对已有结果。'}],
+            details:{outcome:'timeout',partial:true,side_effects:'unknown'}};
+        }
         phase='receipt_persistence';
         const raw=JSON.stringify(result);
         const saved=Buffer.byteLength(raw)>64*1024

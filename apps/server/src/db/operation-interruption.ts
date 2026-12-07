@@ -16,6 +16,11 @@ const reasons: Record<string,string> = {
   aborted:'调用被取消（未记录具体宿主原因）',exception:'工具抛出异常',tool_timeout:'工具执行超时',receipt_error:'返回结果保存失败',
   unknown:'历史记录未保存具体中断原因',
 };
+/** PI 1.7 formats a settled shell timeout as an Error with this final status line.
+ * Do not treat arbitrary TimeoutError/network errors as a shell execution receipt. */
+export function isBashTimeout(error:unknown):error is Error {
+  return error instanceof Error && /(?:^|\n)Command timed out after \d+(?:\.\d+)? seconds(?:\. The shell exited with code \d+ after \d+(?:\.\d+)? seconds, but background processes it started kept writing output until the timeout\.)?\s*$/.test(error.message);
+}
 export function interruption(error:unknown,phase:OperationInterruption['phase'],signal?:AbortSignal,toolName?:string):OperationInterruption {
   const message = error instanceof Error ? error.message : String(error);
   let reason = 'exception';
@@ -26,7 +31,7 @@ export function interruption(error:unknown,phase:OperationInterruption['phase'],
   } else if (signal?.aborted) {
     reason = typeof signal.reason === 'string' ? signal.reason : 'aborted';
   } else if (phase === 'tool_execution' && (error instanceof Error && error.name === 'TimeoutError' ||
-      toolName === 'bash' && /(?:^|\n)Command timed out after \d+(?:\.\d+)? seconds(?:\. The shell exited[^\r\n]+)?\s*$/.test(message))) {
+      toolName === 'bash' && isBashTimeout(error))) {
     reason = 'tool_timeout';
   }
   return {reason,phase,message,recorded_at:new Date().toISOString(),source:'executor'};
