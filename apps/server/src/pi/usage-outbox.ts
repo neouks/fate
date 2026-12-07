@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import type {Database} from '../db/index.js';
 import type {UsageObservation} from './usage-meter.js';
 import type {summarizeResponseShape} from './llm-recording.js';
-import {syncDirectory} from '../durable-fs.js';
+import {syncCreatedDirectoryParents,syncDirectory} from '../durable-fs.js';
 
 export type UsageReceipt={requestID:string;auditID:number;status:string;usage:ReturnType<UsageObservation['result']>&{
  _budget_ceiling?:number;_stop_reason?:string;_response_shape?:ReturnType<typeof summarizeResponseShape>;
@@ -88,12 +88,8 @@ class UsageOutbox {
   if(this.preparingDirectory)return this.preparingDirectory;
   const pending=(async()=>{
    const created=await mkdir(this.directory,{recursive:true,mode:0o700});
-   if(created){
-    // Concurrent writers await the same first-directory durability boundary.
-    const stop=path.dirname(created);let parent=path.dirname(this.directory);
-    for(;;){await syncDirectory(parent);
-     if(parent===stop)break;parent=path.dirname(parent);}
-   }
+   // Concurrent writers await the same first-directory durability boundary.
+   await syncCreatedDirectoryParents(this.directory,created);
   })();this.preparingDirectory=pending;
   void pending.finally(()=>{if(this.preparingDirectory===pending)this.preparingDirectory=undefined;}).catch(()=>undefined);
   return pending;
