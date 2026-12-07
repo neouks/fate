@@ -1,3 +1,4 @@
+import {migrateCustomBashTools} from './custom-bash-migration.js';
 import {migrateExactSeriesPrompts} from '../agent/series-exact-migration.js';
 import {migrateMergedToolPrompt} from '../agent/tool-merge-migration.js';
 import {migratePlannerReflectionPrompt} from '../agent/planner-reflection-migration.js';
@@ -257,6 +258,7 @@ export async function openDatabase(): Promise<Database> {
       await migrateReporterConcisePrompt(db);
       await migrateReporterNaturalPrompt(db);
       await retireRetester(db);
+      await migrateCustomBashTools(db);
       await migrateExactSeriesPrompts(db);
       await migrateMergedToolPrompt(db);
       await migratePlannerReflectionPrompt(db);

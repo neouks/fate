@@ -1078,24 +1078,18 @@ CREATE TABLE IF NOT EXISTS tools (
     registration_id UUID NOT NULL DEFAULT gen_random_uuid(),
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
--- 调用场景统一由 description 表达，移除旧的独立字段。
+-- 调用场景保存到自定义 Bash 执行规格中，移除旧的独立字段。
+-- Keep legacy user metadata before dropping columns; the Bash migration archives it.
+UPDATE tools t SET exec = COALESCE(exec, '{}'::jsonb) || jsonb_strip_nulls(jsonb_build_object(
+    'when_to_use', COALESCE(exec->'when_to_use', to_jsonb(t)->'when_to_use'),
+    'executable', COALESCE(exec->'executable', to_jsonb(t)->'executable'),
+    'directory', COALESCE(exec->'directory', to_jsonb(t)->'directory'),
+    'usage_help', COALESCE(exec->'usage_help', to_jsonb(t)->'usage_help')
+)) WHERE NOT system AND kind IN ('command', 'shell');
 ALTER TABLE tools DROP COLUMN IF EXISTS when_to_use;
 ALTER TABLE tools ADD COLUMN IF NOT EXISTS registration_id UUID NOT NULL DEFAULT gen_random_uuid();
 
--- 保留已经迁移为 command 的工具的执行规格，移除无效的 Shell 声明。
-DO $$
-BEGIN
-    IF EXISTS (
-        SELECT 1 FROM pg_attribute
-        WHERE attrelid = 'tools'::regclass AND attname = 'executable' AND NOT attisdropped
-    ) THEN
-        UPDATE tools
-        SET exec = exec || jsonb_build_object('executable', executable)
-        WHERE kind = 'command' AND exec @> '{"legacy_shell_args":true}' AND executable <> ''
-          AND NOT (exec ? 'executable');
-    END IF;
-END $$;
-DELETE FROM tools WHERE NOT system AND kind = 'shell';
+-- Legacy shell/command rows are migrated to bash by migrateCustomBashTools.
 ALTER TABLE tools DROP COLUMN IF EXISTS executable;
 ALTER TABLE tools DROP COLUMN IF EXISTS directory;
 ALTER TABLE tools DROP COLUMN IF EXISTS usage_help;
