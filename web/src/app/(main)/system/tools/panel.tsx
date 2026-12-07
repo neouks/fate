@@ -515,8 +515,8 @@ function CustomToolDialog({
   }
 
   async function save() {
-    if (isNew && !/^[a-z][a-z0-9_]*$/.test(key.trim())) {
-      toast.error("key 需小写字母开头，仅含小写字母/数字/下划线");
+    if (isNew && !/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(key.trim())) {
+      toast.error("名称支持大小写字母、数字、下划线、点和连字符，不能以点或连字符开头，最多 128 字符");
       return;
     }
     if (kind === "bash") {
@@ -648,7 +648,7 @@ function CustomToolDialog({
               <FieldLabel htmlFor="custom-tool-name">工具名称</FieldLabel>
               <Input id="custom-tool-name" placeholder="如 file_info" value={key} disabled={!isNew}
                 onChange={(e) => setKey(e.target.value)} />
-              <FieldDescription>小写字母开头，仅含小写字母、数字和下划线。</FieldDescription>
+              <FieldDescription>支持大小写字母、数字、下划线、点和连字符；最多 128 字符。</FieldDescription>
             </Field>
             <Field>
               <FieldLabel htmlFor="custom-tool-kind">类型</FieldLabel>
