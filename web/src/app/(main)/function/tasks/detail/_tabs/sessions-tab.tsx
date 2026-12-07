@@ -1521,6 +1521,7 @@ export function SessionsTab({
       </>}
       editor={
                   <MentionTextarea
+                    taskId={taskId}
                     inputGroup
                     rows={1}
                     aria-label="给主 Agent 当前会话发消息"

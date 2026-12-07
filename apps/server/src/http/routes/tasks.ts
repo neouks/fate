@@ -8,6 +8,7 @@ import {assetContextCTE} from '../../db/asset-query.js';
 import {registerOperationRoutes} from './operations.js';
 import {executionSnapshot,executionSnapshots} from '../../engine/coordinator.js';
 import {prepareAttachments,validateAttachmentRefs} from "../../evidence/attachments.js";
+import {resolveChatMentions,searchChatMentions} from '../../evidence/chat-mentions.js';
 // 任务路由：CRUD + 生命周期（start/pause/resume/stop|finish|control/delete）+ 意图控制 + 主对话。
 // 生命周期约定（对齐 Go manager/engine 分层）：tasks 表状态先落库，再驱动 engine；
 // engine 侧未运行（无运行时）时引擎调用静默跳过，DB 状态仍是唯一真源。
@@ -331,11 +332,17 @@ export function registerTaskRoutes(app: FastifyInstance): void {
     if (!message.trim() && !(Array.isArray(body["attachments"]) && body["attachments"].length)) throw Object.assign(new Error("message 不能为空"), { statusCode: 400 });
     // Keep only stored references while the host queues this session. Reading
     // image bytes/base64 before admission multiplied memory by queued chats.
-    const attachmentRefs=body["attachments"];
-    await validateAttachmentRefs(app.db,taskID,attachmentRefs);
+    const uploadedRefs=body["attachments"];
+    await validateAttachmentRefs(app.db,taskID,uploadedRefs);
+    await resolveChatMentions(app.db,taskID,expID,message);
     const requestID=body["request_id"];
     if(requestID!==undefined&&(typeof requestID!=="string"||!/^[-a-zA-Z0-9:]{1,120}$/.test(requestID)))throw Object.assign(new Error("request_id 无效"),{statusCode:400});
-    return { reply: await app.engine.mainChat(taskID,message,segment,()=>prepareAttachments(app.db,app.dataDir,taskID,attachmentRefs),requestID as string|undefined), mode: "main" };
+    return { reply: await app.engine.mainChat(taskID,message,segment,async()=>{
+      const fresh=await resolveChatMentions(app.db,taskID,expID,message);
+      const refs=[...new Map([...(Array.isArray(uploadedRefs)?uploadedRefs:[]),...fresh.attachments].map(ref=>[ref?.path,ref])).values()];
+      const prepared=await prepareAttachments(app.db,app.dataDir,taskID,refs);
+      return {...prepared,text:[fresh.text,prepared.text].filter(Boolean).join('\n\n')};
+    },requestID as string|undefined), mode: "main" };
   };
   app.post("/api/tasks/:id/chat", async (req) => chat(Number((req.params as { id: string }).id), (req.body ?? {}) as Record<string, unknown>));
   app.post("/api/chat", async (req) => {
@@ -356,62 +363,17 @@ export function registerTaskRoutes(app: FastifyInstance): void {
     return { running: app.engine.mainChatRunning(taskID)||!!(await app.db.query("SELECT 1 FROM runtime_session_leases WHERE key LIKE $1 AND expires_at>now()",[`main:${taskID}:%`])).rowCount };
   });
 
-  // GET /api/chat/mentions?task=&kind=&q=&cursor= — @ 提及候选（对齐 api.chatMentions）。
-  // 最小面：本任务 open/running 意图 + 探索图锚定资产；offset 分页（与 Go 版同构）。
+  // Current-task records only; resolving a selected reference repeats ownership checks on send.
   app.get("/api/chat/mentions", async (req, reply) => {
     const q = req.query as Record<string, unknown>;
     const taskID = Number(q["task"]);
     if (!Number.isInteger(taskID) || taskID <= 0) return reply.code(400).send({ error: "缺少或无效的 task 查询参数" });
     const expID = await taskExploration(taskID);
     const kind = typeof q["kind"] === "string" ? q["kind"] : "";
-    const needle = typeof q["q"] === "string" ? q["q"].trim().toLowerCase() : "";
-    const offset = Math.max(0, Number(q["cursor"]) || 0);
-    const PAGE = 20;
-    const candidates: Array<{ kind: string; id: number; label: string; description: string }> = [];
-    const intents = await app.db.query(
-      `SELECT id, state, COALESCE(NULLIF(payload->>'summary',''), NULLIF(payload->>'text',''), '') AS summary
-       FROM exploration_nodes
-       WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running')
-       ORDER BY id DESC LIMIT 200`,
-      [expID],
-    );
-    for (const r of intents.rows) {
-      const summary = String(r["summary"] ?? "");
-      candidates.push({
-        kind: "intent",
-        id: Number(r["id"]),
-        label: summary.slice(0, 100) || `意图 #${String(r["id"])}`,
-        description: `意图 · ${String(r["state"])}`,
-      });
-    }
-    const assets = await app.db.query(
-      `SELECT DISTINCT a.id, a.type,
-              COALESCE(NULLIF(a.domain,''),'') AS domain, COALESCE(NULLIF(a.ip,''),'') AS ip,
-              COALESCE(NULLIF(a.url,''),'') AS url, COALESCE(NULLIF(a.app_name,''),'') AS app_name,
-              COALESCE(NULLIF(a.service_name,''),'') AS service_name
-       FROM exploration_anchors x
-       JOIN exploration_nodes n ON n.id=x.node_id AND n.exploration_id=$1
-       JOIN assets a ON a.id=x.asset_id
-       ORDER BY a.id DESC LIMIT 200`,
-      [expID],
-    );
-    for (const r of assets.rows) {
-      const label = String(
-        r["domain"] || r["ip"] || r["url"] || r["app_name"] || r["service_name"] || `资产 #${String(r["id"])}`,
-      );
-      candidates.push({ kind: String(r["type"]), id: Number(r["id"]), label, description: String(r["type"]) });
-    }
-    // kind 过滤对齐前端 mention 语义：kind=asset 泛匹配资产类；空 kind 浏览全部。
-    const isAssetKind = (k: string): boolean => !["finding", "company", "intent"].includes(k);
-    const filtered = candidates.filter(
-      (c) =>
-        (kind === "" || c.kind === kind || (kind === "asset" && isAssetKind(c.kind))) &&
-        (needle === "" || String(c.id) === needle || `${c.label} ${c.description}`.toLowerCase().includes(needle)),
-    );
-    return {
-      items: filtered.slice(offset, offset + PAGE),
-      next_cursor: offset + PAGE < filtered.length ? String(offset + PAGE) : "",
-    };
+    const needle = typeof q["q"] === "string" ? q["q"].trim().slice(0,200) : "";
+    const offset = Number(q["cursor"]??0);
+    if(!Number.isSafeInteger(offset)||offset<0||offset>10000)return reply.code(400).send({error:'无效分页游标'});
+    return searchChatMentions(app.db,taskID,expID,kind,needle,offset);
   });
 
   // ─── 任务总览：LLM 绑定 / 资产引用 ──────────────────────────────────────────

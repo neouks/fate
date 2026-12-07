@@ -802,9 +802,9 @@ export const api = {
   saveWebSearchSettings: (patch: WebSearchSettingsPatch) => put<WebSearchSettings>("/settings/web-search", patch),
   testWebSearch: (patch: Partial<WebSearchSettingsPatch> & { query: string; source?: WebSearchSettings["default_source"] | "all" }) => post<WebSearchTest>("/settings/web-search/test", patch),
   testGlobalProxy: (proxy: string) => post<GlobalProxyProbeResult>(`/settings/global-proxy/test`, { proxy }),
-  chatMentions: (kind: string, query: string, signal?: AbortSignal, cursor = "") =>
+  chatMentions: (taskId: string, kind: string, query: string, signal?: AbortSignal, cursor = "") =>
     http<{ items: ChatMention[]; next_cursor?: string }>(
-      `/chat/mentions?${new URLSearchParams({ kind, q: query, cursor })}`,
+      `/chat/mentions?${new URLSearchParams({ task: taskId, kind, q: query, cursor })}`,
       { signal },
     ),
   chat: (message: string, task?: string, attachments?: ChatAttachment[], seg?: number, request_id?:string) =>

@@ -20,12 +20,13 @@ import {
 import { cn } from "@/lib/utils";
 
 type Props = Omit<React.ComponentProps<"textarea">, "value" | "onChange" | "ref"> & {
+  taskId: string;
   value: string;
   onValueChange: (value: string) => void;
   inputGroup?: boolean;
 };
 
-export function MentionTextarea({ value, onValueChange, onKeyDown, className, inputGroup, disabled, ...props }: Props) {
+export function MentionTextarea({ taskId, value, onValueChange, onKeyDown, className, inputGroup, disabled, ...props }: Props) {
   const textarea = React.useRef<HTMLTextAreaElement>(null);
   const composing = React.useRef(false);
   const pendingKeyboardIndex = React.useRef<number | null>(null);
@@ -46,7 +47,7 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
   const search = mentionSearch(active?.query ?? "");
   const open = !!active && !dismissed && !disabled;
   const categories = search.categories;
-  const requestKey = open && !categories.length ? `${search.kind}:${search.query}` : "";
+  const requestKey = open && !categories.length ? `${taskId}:${search.kind}:${search.query}` : "";
   const loading = !!requestKey && result?.key !== requestKey;
   const items = result?.key === requestKey ? result.items : [];
   const error = result?.key === requestKey ? result.error : undefined;
@@ -62,7 +63,7 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
     const controller = new AbortController();
     request.current = { key: requestKey, controller, loadingMore: false };
     const timer = setTimeout(() => {
-      api.chatMentions(search.kind, search.query, controller.signal).then(
+      api.chatMentions(taskId, search.kind, search.query, controller.signal).then(
         (page) => {
           if (!controller.signal.aborted) setResult({ key: requestKey, ...page });
         },
@@ -75,7 +76,7 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
       clearTimeout(timer);
       controller.abort();
     };
-  }, [requestKey, search.kind, search.query]);
+  }, [requestKey, taskId, search.kind, search.query]);
 
   function loadMore() {
     const session = request.current;
@@ -92,7 +93,7 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
       current?.key === requestKey ? { ...current, loadingMore: true, pageError: undefined } : current,
     );
     api
-      .chatMentions(search.kind, search.query, session.controller.signal, nextCursor)
+      .chatMentions(taskId, search.kind, search.query, session.controller.signal, nextCursor)
       .then(
         (page) => {
           if (session.controller.signal.aborted) return;

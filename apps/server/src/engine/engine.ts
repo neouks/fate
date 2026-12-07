@@ -1225,7 +1225,7 @@ export class Engine {
       controller.signal.throwIfAborted();
       const attached=typeof attachments==='function'?await attachments():attachments;
       controller.signal.throwIfAborted();
-      message=[message,attached?.text].filter(Boolean).join('\n\n');
+      const modelMessage=[message,attached?.text].filter(Boolean).join('\n\n');
       const model = await this.modelResolver(taskID, "mainagent", {sessionKey:`main:${segment}`});
       if(attached?.images.length && !model.model.input.includes("image"))throw Object.assign(new Error("当前模型链未启用图片输入，请在 LLM 配置中启用 supports_images 或选择支持图片的模型"),{statusCode:400});
       controller.signal.throwIfAborted();
@@ -1235,7 +1235,7 @@ export class Engine {
         const res = await runMainChat({
           resourceLease,turnID:turn.turnID,
           db: this.db, taskID, expID: rt.expID, goal: task?.goal ?? task?.description ?? "",
-          model, dataDir: this.dataDir, hooks: {...this.engineHooks(rt, segment),assertOwnership:lease.assert}, message, segment, images:attached?.images,
+          model, dataDir: this.dataDir, hooks: {...this.engineHooks(rt, segment),assertOwnership:lease.assert}, message:modelMessage,userMessage:message, segment, images:attached?.images,
           egressAddr:this.egressAddr,egressScope:`main:${taskID}:${segment}:${lease.token}`,
           signal: controller.signal, maxTurns: this.cfg.mainMaxTurns,
           onActivity: turn.onActivity,nativeActivity:turn.nativeActivity,
