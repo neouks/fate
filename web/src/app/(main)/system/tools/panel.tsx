@@ -520,7 +520,7 @@ function CustomToolDialog({
   }
 
   async function save() {
-    if (isNew && !/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(key.trim())) {
+    if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(key.trim())) {
       toast.error("名称支持大小写字母、数字、下划线、点和连字符，不能以点或连字符开头，最多 128 字符");
       return;
     }
@@ -570,7 +570,7 @@ function CustomToolDialog({
     };
     try {
       if (isNew) await api.createCustomTool({ key: key.trim(), ...payload });
-      else await api.updateCustomTool(tool!.key, payload);
+      else await api.updateCustomTool(tool!.key, { ...payload, key: key.trim() });
       toast.success(isNew ? "已创建自定义工具" : "已保存");
       onSaved();
     } catch (e) {
@@ -651,11 +651,12 @@ function CustomToolDialog({
 
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-4">
           <FieldGroup>
-            <Field data-disabled={!isNew}>
+            <Field data-disabled={saving || testing}>
               <FieldLabel htmlFor="custom-tool-name">工具名称</FieldLabel>
-              <Input id="custom-tool-name" placeholder="如 file_info" value={key} disabled={!isNew}
+              <Input id="custom-tool-name" placeholder="如 file_info" value={key} disabled={saving || testing}
                 onChange={(e) => setKey(e.target.value)} />
               <FieldDescription>支持大小写字母、数字、下划线、点和连字符；最多 128 字符。</FieldDescription>
+              {!isNew && <FieldDescription>改名保留已有授权，新名称在下次执行或恢复会话时加载；旧会话中的旧名称将停止调用。</FieldDescription>}
             </Field>
             <Field>
               <FieldLabel htmlFor="custom-tool-kind">类型</FieldLabel>

@@ -42,7 +42,7 @@ export async function assertToolBinding(db:import('../db/index.js').Database,rol
   if(RETIRED_TOOLS.has(key))throw new Error(`工具 ${key} 已移除`);
   const row=(await db.query('SELECT enabled,agents,registration_id FROM tools WHERE key=$1',[key])).rows[0];
   if(registrationId!==undefined&&row?.registration_id!==registrationId)
-    throw new Error(`自定义工具 ${key} 已删除或重新创建`);
+    throw new Error(`自定义工具 ${key} 已删除、重命名或重新创建，请重新加载会话工具`);
   if(row&&(row.enabled===false||!Array.isArray(row.agents)||!row.agents.includes(role)))
     throw new Error(`工具 ${key} 已禁用或未绑定此 Agent，请检查工具配置`);
 }

@@ -13,7 +13,7 @@ async function harness() {
   const writes: unknown[][] = [];
   const db = {platform:()=>({getSetting:async()=>''}),query:async (_sql:string,values:unknown[])=>{
     writes.push(values); return {rows:[{key:values[0],system:false,registration_id:'test'}]};
-  }} as unknown as Database;
+  },transaction:async(fn:any)=>fn(db)} as unknown as Database;
   const app=Fastify(); app.decorate('db',db); app.decorate('dataDir',dir); registerCustomToolRoutes(app);
   return {app,writes,dir,close:async()=>{await app.close();await rm(dir,{recursive:true,force:true});}};
 }

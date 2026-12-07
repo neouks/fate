@@ -25,12 +25,10 @@ interface CustomToolInput {
 }
 
 /** 从请求体解析自定义工具字段（宽松：缺省按零值）。 */
-async function parseToolBody(b: Record<string, unknown>, forCreate: boolean): Promise<CustomToolInput | { error: string }> {
+async function parseToolBody(b: Record<string, unknown>): Promise<CustomToolInput | { error: string }> {
   if('agents' in b)return {error:'请在工具授权中管理 Agent 绑定'};
   const key = typeof b["key"] === "string" ? b["key"].trim() : "";
-  if (forCreate) {
-    if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(key)) return { error: "key 仅限字母数字/_/.-/且不以符号开头" };
-  }
+  if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(key)) return { error: "名称支持大小写字母、数字、下划线、点和连字符，不能以点或连字符开头，最多 128 字符" };
   const kind = String(b["kind"] ?? "bash");
   if (!CUSTOM_TOOL_KINDS.has(kind)) return { error: `kind 仅支持 ${[...CUSTOM_TOOL_KINDS].join("|")}` };
   const parsed: CustomToolInput = {
@@ -75,7 +73,7 @@ export function registerCustomToolRoutes(app: FastifyInstance): void {
 
   app.post("/api/tools/custom", async (req, reply) => {
     const b = (req.body ?? {}) as Record<string, unknown>;
-    const parsed = await parseToolBody(b, true);
+    const parsed = await parseToolBody(b);
     if ("error" in parsed) return reply.code(400).send({ error: parsed.error });
     const created = await db().query(
       `INSERT INTO tools(key, system, description, schema, agents, enabled, kind, exec)
@@ -101,22 +99,43 @@ export function registerCustomToolRoutes(app: FastifyInstance): void {
     const cur = await db().query(`SELECT system,registration_id FROM tools WHERE key=$1`, [key]);
     if (cur.rows.length === 0) return reply.code(404).send({ error: `工具 ${key} 不存在` });
     if (cur.rows[0]!["system"] === true) return reply.code(400).send({ error: "内置工具不可用自定义工具接口修改" });
-    const parsed = await parseToolBody({ ...b, key }, false);
+    const parsed = await parseToolBody({ ...b, key: b.key === undefined ? key : b.key });
     if ("error" in parsed) return reply.code(400).send({ error: parsed.error });
-    const updated = await db().query(
-      `UPDATE tools SET description=$2, schema=$3::jsonb, enabled=$4, kind=$5, exec=$6::jsonb WHERE key=$1 AND registration_id=$7 RETURNING key`,
-      [
-        key,
-        parsed.description,
-        JSON.stringify(parsed.schema ?? {}),
-        parsed.enabled,
-        parsed.kind,
-        JSON.stringify(parsed.exec ?? {}),
-        cur.rows[0]!.registration_id,
-      ],
-    );
-    if (updated.rows.length === 0) return reply.code(404).send({ error: `工具 ${key} 不存在` });
-    return { ok: true };
+    try {
+      const updated = await db().transaction(async tx => {
+        const result = await tx.query(
+        `UPDATE tools SET description=$2, schema=$3::jsonb, enabled=$4, kind=$5, exec=$6::jsonb, key=$8 WHERE key=$1 AND registration_id=$7 AND NOT system RETURNING key`,
+        [
+          key,
+          parsed.description,
+          JSON.stringify(parsed.schema ?? {}),
+          parsed.enabled,
+          parsed.kind,
+          JSON.stringify(parsed.exec ?? {}),
+          cur.rows[0]!.registration_id,
+          parsed.key,
+        ],
+      );
+        // Grants and registration stay on the same row. Historical calls keep their original name.
+        if (result.rows.length && parsed.key !== key) {
+          const triggers = await tx.query("SELECT id,tool_names FROM agent_triggers WHERE tool_names<>'' FOR UPDATE");
+          for (const row of triggers.rows) {
+            const original=String(row.tool_names), json=original.trim().startsWith('[');
+            let names: unknown;
+            try { names=json?JSON.parse(original):original.split(',').map(name=>name.trim()); } catch { continue; }
+            if (!Array.isArray(names) || !names.includes(key)) continue;
+            const renamed=names.map(name=>name===key?parsed.key:name);
+            await tx.query('UPDATE agent_triggers SET tool_names=$2 WHERE id=$1',[row.id,json?JSON.stringify(renamed):renamed.join(',')]);
+          }
+        }
+        return result;
+      });
+      if (updated.rows.length === 0) return reply.code(404).send({ error: `工具 ${key} 不存在` });
+      return { ok: true, key: parsed.key };
+    } catch (error) {
+      if ((error as {code?:string}).code === '23505') return reply.code(409).send({error:`工具名称 ${parsed.key} 已存在`});
+      throw error;
+    }
   });
 
   app.delete("/api/tools/custom/:key", async (req, reply) => {
