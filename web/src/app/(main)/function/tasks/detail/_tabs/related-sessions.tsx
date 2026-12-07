@@ -6,7 +6,7 @@ import { useConversationActivity } from "@/hooks/use-conversation-activity";
 import type { Conversation } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { Transcript } from "@/components/transcript";
-import { ConversationToolCalls } from "@/components/conversation-tool-calls";
+import { SessionToolCalls } from "@/components/session-tool-calls";
 import { toolCallRevision } from "@/lib/tool-calls";
 import {
   MessageScrollerProvider,
@@ -54,8 +54,9 @@ export function RelatedSessionDetail({ row }: { row: Conversation }) {
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex items-center justify-between gap-2 border-b p-3 text-sm">
         <span>{row.title || row.agent_name} · {row.read_only ? "历史只读" : state.running ? "运行中" : "执行记录"}</span>
-        <ConversationToolCalls conversationId={row.id} revision={toolCallRevision(state.records,state.running)}/>
+
       </div>
+      <SessionToolCalls key={row.id} target={{conversationId:row.id}} revision={toolCallRevision(state.records,state.running)}>
       <MessageScrollerProvider autoScroll>
         <MessageScroller>
           <MessageScrollerViewport preserveScrollOnPrepend>
@@ -81,6 +82,7 @@ export function RelatedSessionDetail({ row }: { row: Conversation }) {
           <MessageScrollerButton />
         </MessageScroller>
       </MessageScrollerProvider>
+      </SessionToolCalls>
     </div>
   );
 }

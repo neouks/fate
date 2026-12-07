@@ -11,10 +11,10 @@ import {OperationInterruption} from '@/components/operation-interruption';
 type Read=(step:Activity,options:ActivityContentOptions)=>Promise<ActivityContentPage>;
 const Reader=React.createContext<Read>((step,options)=>api.activityContent(step.seq,options));
 const Task=React.createContext<string|undefined>(undefined);
-export function ActivityContentProvider({taskId,conversationId,children}:{taskId?:string;conversationId?:number;children:React.ReactNode}){
+export function ActivityContentProvider({taskId,conversationId,toolSession,children}:{taskId?:string;conversationId?:number;toolSession?:string;children:React.ReactNode}){
  const read=React.useCallback<Read>((step,options)=>step.seq>0
-  ?conversationId?api.conversationContent(conversationId,step.seq,options):api.activityContent(step.seq,options,taskId)
-  :step.stream_id?api.streamContent(step.stream_id,step.channel??'text',options,taskId,conversationId):Promise.reject(new Error('消息尚未保存')),[taskId,conversationId]);
+  ?conversationId?api.conversationContent(conversationId,step.seq,options):taskId&&toolSession?api.taskToolCallContent(taskId,toolSession,step.seq,options):api.activityContent(step.seq,options,taskId)
+  :step.stream_id?api.streamContent(step.stream_id,step.channel??'text',options,taskId,conversationId):Promise.reject(new Error('消息尚未保存')),[taskId,conversationId,toolSession]);
  return <Task.Provider value={conversationId?undefined:taskId}><Reader.Provider value={read}>{children}</Reader.Provider></Task.Provider>;
 }
 

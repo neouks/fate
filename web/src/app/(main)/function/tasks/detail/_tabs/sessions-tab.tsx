@@ -69,6 +69,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { api, sseUrl } from "@/lib/api";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { taskAssetSourceLabel, taskAssetTypeLabel } from "@/lib/task-assets";
+import { SessionToolCalls } from "@/components/session-tool-calls";
 import { toolCallRevision } from "@/lib/tool-calls";
 import type {
   Activity,
@@ -1911,6 +1912,8 @@ export function SessionsTab({
               </div>
       {workerControl}
     </>}>
+      <SessionToolCalls key={`${taskId}:${activeKey}:${focused?focusSeq:''}`} target={{taskId,session:activeKey}}
+        revision={toolCallRevision(activity,active.live)} enabled={!isSystem&&!isMain}>
             {(() => {
               const dm = active.role === "worker" ? sessionMeta.get(active.id) : undefined;
               if (!dm?.executionCancelled) return null;
@@ -1982,6 +1985,7 @@ export function SessionsTab({
               footer={<TaskSessionFooter key={`${taskId}:${activeKey}`} taskId={taskId} session="plan" draft="" running={active.live} readOnly={active.inherited} />}
             />}
 
+      </SessionToolCalls>
 </ConversationPane>
 
   );
@@ -1999,6 +2003,8 @@ export function SessionsTab({
       primaryDetailLabel={relatedSession ? "执行会话" : isPlanner ? "Planner 会话" : isSystem ? "系统事件时间线" : "Worker 会话"}
       main={
         <ConversationPane label="主 Agent 对话" header={<span>{mainSeg === currentSeg ? "主 Agent · 当前会话" : `主 Agent · 历史会话 ${mainSeg + 1}`}</span>}>
+          <SessionToolCalls key={`${taskId}:${mainKey}:${isMain&&focused?focusSeq:''}`} target={{taskId,session:mainKey}}
+            revision={toolCallRevision(mainState?.items??[],mainSeg===currentSeg&&!!mainBusy)}>
           {isMain && (focused || invalidFocus) ? processDetail : (
             <SessionTranscript key={mainKey} sessionKey={mainKey} positions={transcriptPositions} taskId={taskId}
               items={activityWithStreams(mainKey,mainState?.items ?? [])} live={mainSeg === currentSeg && !!mainBusy}
@@ -2008,6 +2014,7 @@ export function SessionsTab({
               onEarlier={node=>loadEarlier(mainKey,()=>node)} onRetry={()=>loadSession(mainKey)} />
           )}
           {composer}
+          </SessionToolCalls>
         </ConversationPane>
       }
       onBack={() => {

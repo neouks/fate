@@ -31,7 +31,11 @@ function CallDetails({call}: {call:ToolCall}) {
   </div>;
 }
 
-export function ConversationToolCallList({conversationId,revision}: {conversationId:number;revision:string}) {
+export type ToolCallTarget = {conversationId:number} | {taskId:string;session:string};
+export function SessionToolCallList({target,revision,enabled=true,embedded=false}: {target:ToolCallTarget;revision:string;enabled?:boolean;embedded?:boolean}) {
+  const conversationId='conversationId' in target?target.conversationId:undefined;
+  const taskId='taskId' in target?target.taskId:undefined;
+  const session='session' in target?target.session:undefined;
   const [query,setQuery]=React.useState('');
   const [filters,setFilters]=React.useState({q:'',type:'',status:''});
   const [cursors,setCursors]=React.useState(['']);
@@ -44,17 +48,20 @@ export function ConversationToolCallList({conversationId,revision}: {conversatio
   const cursor=cursors.at(-1)!;
   const snapshot=React.useRef(0);
   React.useEffect(()=>{
+    if(!enabled)return;
     const controller=new AbortController();setBusy(true);setError('');setPage(null);setExpanded(null);
-    api.conversationToolCalls(conversationId,{...filters,cursor:cursor||(snapshot.current?`${snapshot.current}:0`:'')},controller.signal).then(value=>{
+    const query={...filters,cursor:cursor||(snapshot.current?`${snapshot.current}:0`:'')};
+    const request=conversationId!==undefined?api.conversationToolCalls(conversationId,query,controller.signal):api.taskToolCalls(taskId!,session!,query,controller.signal);
+    request.then(value=>{
       if(!controller.signal.aborted){snapshot.current=value.snapshot_cursor;setPage(value);}
     }).catch(e=>{if(!controller.signal.aborted)setError(e.message);})
       .finally(()=>{if(!controller.signal.aborted)setBusy(false);});
     return ()=>controller.abort();
-  },[conversationId,filters,cursor,refresh]);
+  },[conversationId,taskId,session,filters,cursor,refresh,enabled]);
   const changeFilter=(key:'type'|'status',value:string)=>{snapshot.current=0;setFilters(f=>({...f,[key]:value==='all'?'':value}));setCursors(['']);};
   const refreshPage=()=>{snapshot.current=0;setCursors(['']);setSeen(revision);reload();};
-  return <ActivityContentProvider conversationId={conversationId}>
-    <div className="flex min-h-0 flex-col gap-3 overflow-hidden">
+  return <ActivityContentProvider conversationId={conversationId} taskId={taskId} toolSession={session}>
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden">
       <form className="flex shrink-0 flex-wrap gap-2" role="search" aria-label="搜索工具调用" onSubmit={e=>{
         e.preventDefault();snapshot.current=0;setFilters(f=>({...f,q:query.trim()}));setCursors(['']);
       }}>
@@ -74,9 +81,10 @@ export function ConversationToolCallList({conversationId,revision}: {conversatio
         </Select>
         <Button type="button" variant="outline" onClick={refreshPage}><RefreshCw data-icon="inline-start"/>刷新</Button>
       </form>
+      {page?.read_only&&page.source_task_id&&<p className="text-xs text-muted-foreground">来源任务 #{page.source_task_id} · 只读历史</p>}
       {seen!==revision&&<Button variant="outline" onClick={refreshPage}>有新的运行记录，刷新查看</Button>}
       {error&&<Alert variant="destructive"><AlertDescription>{error}<Button variant="link" onClick={()=>reload()}>重试</Button></AlertDescription></Alert>}
-      <div className="max-h-[55dvh] min-h-0 overflow-y-auto" aria-label="工具调用列表" aria-busy={busy}>
+      <div className={embedded?"min-h-0 flex-1 overflow-y-auto":"max-h-[55dvh] min-h-0 overflow-y-auto"} aria-label="工具调用列表" aria-busy={busy}>
         {busy?<div role="status" aria-label="加载工具调用" className="flex flex-col gap-2"><Skeleton className="h-16 w-full"/><Skeleton className="h-16 w-full"/></div>:
           page?.items.length ? <ul className="flex flex-col gap-2">{page.items.map(call=><li key={call.id} className="rounded-md border">
             <Button variant="ghost" className="h-auto w-full flex-col items-start gap-2 whitespace-normal p-3" aria-expanded={expanded===call.id} onClick={()=>setExpanded(expanded===call.id?null:call.id)}>
@@ -111,7 +119,7 @@ export function ConversationToolCalls({conversationId,revision}: {conversationId
       <DialogHeader><DialogTitle>工具调用记录</DialogTitle>
         <DialogDescription>当前对话的全部调用，包括 Bash、read、write 和自定义工具。点击记录查看参数与结果；类型按当前工具注册表识别。</DialogDescription>
       </DialogHeader>
-      {open&&conversationId&&<ConversationToolCallList key={conversationId} conversationId={conversationId} revision={revision}/>}
+      {open&&conversationId&&<SessionToolCallList key={conversationId} target={{conversationId}} revision={revision}/>}
     </DialogContent>
   </Dialog>;
 }

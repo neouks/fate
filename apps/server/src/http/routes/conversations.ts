@@ -6,6 +6,7 @@ import {taskSession} from './task-session.js';
 import {resolveModelProfiles} from '../../pi/modelResolver.js';
 import {aggregateUsage} from '../../db/usage-ledger.js';
 import {registerSessionControls} from './session-controls.js';
+import {registerTaskToolCallRoutes} from './task-tool-calls.js';
 import {registerConversationToolCallRoutes} from './conversation-tool-calls.js';
 
 const activity = activityDTO;
@@ -18,6 +19,7 @@ function conversationDTO(row: Record<string, unknown>) {
 export function registerConversationRoutes(app: FastifyInstance) {
   registerSessionControls(app);
   registerConversationToolCallRoutes(app);
+  registerTaskToolCallRoutes(app);
   const service = () => app.engine.conversations;
   const db = () => app.db;
 

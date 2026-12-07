@@ -947,6 +947,12 @@ export const api = {
   conversationUsage: (id: number, signal?: AbortSignal) => get<import('./session-usage').SessionUsage>(`/conversations/${id}/usage`, {signal}),
   conversationToolCalls: (id: number, filters: ToolCallFilter = {}, signal?: AbortSignal) =>
     get<ToolCallPage>(toolCallURL(`/conversations/${id}/tool-calls`, filters), {signal}).then(parseToolCallPage),
+  taskToolCalls: (id: string, session: string, filters: ToolCallFilter = {}, signal?: AbortSignal) =>
+    get<ToolCallPage>(toolCallURL(`/tasks/${id}/tool-calls?${new URLSearchParams({session})}`, filters), {signal}).then(parseToolCallPage),
+  taskToolCallContent: (id: string, session: string, activity: number, options: ActivityContentOptions = {}) => {
+    const query = activityContentQuery(options); query.set('session',session);
+    return get<ActivityContentPage>(`/tasks/${id}/tool-calls/${activity}?${query}`,{signal:options.signal});
+  },
   sessionControls: (url: string, signal?: AbortSignal) => get<import('./session-controls').SessionControlSettings>(url, {signal}),
   sessionTools: (url: string, signal?: AbortSignal) => get<import('./session-controls').SessionTools>(url,{signal}),
   setSessionControls: (url: string, value: import('./session-controls').SessionControlPatch) => patch<import('./session-controls').SessionControlSettings>(url,value),
