@@ -1,3 +1,4 @@
+import {BASH_COMMAND_SCHEMA} from '../tools/custom-bash.js';
 import {nativeToolNames,nativeToolDefinitions,nativeToolRejection} from './native-tools.js';
 import {GOALS_STAGE_TOOLS,GOALS_STAGE_PROTOCOL} from './goals-policy.js';
 import {effectiveToolDescription} from './tool-descriptions.js';
@@ -82,7 +83,7 @@ export async function catalogTools(db:Database){
   return {...row,...identity,...emptyToolCallStats,...usage.get(String(row.key)),
    usage_source:'retained_activity',usage_historical_complete:false,
    description:description.description,description_source:description.source,
-   ...(row.kind==='builtin'?catalogSchema(String(row.key),roles,row.schema):{schema:row.schema??{},schema_source:'configuration'}),
-   schema_read_only:row.kind==='builtin',agents:row.agents??[],effective,loading:Object.fromEntries(Object.entries(effective).filter(([,state])=>state.status!=='unavailable').map(([role,state])=>[role,state.status]))};
+   ...(row.kind==='builtin'?catalogSchema(String(row.key),roles,row.schema):{schema:row.kind==='bash'?BASH_COMMAND_SCHEMA:row.schema??{},schema_source:row.kind==='bash'?'builtin':'configuration'}),
+   schema_read_only:row.kind==='builtin'||row.kind==='bash',agents:row.agents??[],effective,loading:Object.fromEntries(Object.entries(effective).filter(([,state])=>state.status!=='unavailable').map(([role,state])=>[role,state.status]))};
  })};
 }

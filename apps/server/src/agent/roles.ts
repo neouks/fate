@@ -221,7 +221,7 @@ export async function executionTools(ctx:ToolRunContext,cwd:string,input:{egress
   const interactive=(await ctx.db.platform().getAgentByKey(ctx.role))?.interactiveShell===true;
   const shell=interactive?resolveShell(await ctx.db.platform().getSetting('shell_mode')??'auto'):undefined;
   const commandTool=input.egressAddr&&ctx.taskID>0?await configuredBash(ctx.db,cwd,env):undefined;
-  const tools=await customWorkerTools(ctx,cwd,commandTool,input.extraGuard,env);
+  const tools=await customWorkerTools(ctx,cwd,input.extraGuard,env);
   if(commandTool)tools.push(commandTool);
   return {tools,
     names:interactive?TERMINAL_TOOLS:[],extensions:interactive?[terminalExtension(cwd,env,input.signal,shell)]:[]};

@@ -1,4 +1,6 @@
-import {pythonInterpreter,runProgram,configuredBash,resolveShell,type ShellMode} from '../config/execution.js';
+import {pythonInterpreter,runProgram} from '../config/execution.js';
+import {BASH_COMMAND_SCHEMA,bashCommand,bashDescription,bashTimeout,customBashExecutor} from './custom-bash.js';
+import {isBashTimeout} from '../db/operation-interruption.js';
 import {evidenceRequest} from "../evidence/http.js";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { ToolRunContext } from "./context.js";
@@ -14,19 +16,6 @@ export function customToolRegistration(tool: ToolDefinition): string | undefined
   return (tool as Partial<RegisteredCustomTool>)[registration];
 }
 
-export function shellQuote(value: string): string { return "'" + value.replaceAll("'", "'\\''") + "'"; }
-export function quoteForShell(value: string, mode: ShellMode): string {
-  if (mode === 'powershell' || mode === 'pwsh') return "'" + value.replaceAll("'", "''") + "'";
-  if (mode === 'cmd') {
-    if (/[\r\n"%!^]/.test(value)) throw new Error('cmd 模式的模板参数包含无法安全引用的字符');
-    return `"${value.replace(/\\+$/u, match => match + match)}"`;
-  }
-  return shellQuote(value);
-}
-export function executableCommand(file: string, args: string, mode: ShellMode) {
-  const invoke = mode === 'powershell' || mode === 'pwsh' ? '& ' : '';
-  return `${invoke}${quoteForShell(file, mode)}${args ? ` ${args}` : ''}`;
-}
 export function renderToolTemplate(template: string, args: Record<string, unknown>, quote = (s: string) => s): string {
   return template.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (match, key: string) => {
     if (!(key in args)) throw new Error(`缺少模板参数 ${key}`);
@@ -43,17 +32,16 @@ export async function boundCustomTools(db: import('../db/index.js').Database, ro
 }
 
 /** Custom tools enter the same pi tool pipeline and execution lifecycle as native tools. */
-export async function customWorkerTools(ctx: ToolRunContext, cwd: string, bash?: ToolDefinition, guard?: ToolGuard,executionEnv?:Record<string,string>): Promise<ToolDefinition[]> {
+export async function customWorkerTools(ctx: ToolRunContext, cwd: string, guard?: ToolGuard,executionEnv?:Record<string,string>): Promise<ToolDefinition[]> {
   const catalog = await boundCustomTools(ctx.db, ctx.role);
   if (!catalog.length) return [];
   const env=executionEnv??Object.fromEntries(Object.entries(process.env).filter((e):e is [string,string]=>e[1]!==undefined));
-  const shellMode=resolveShell(await ctx.db.platform().getSetting('shell_mode')??'auto').mode;
-  const shell = bash ?? await configuredBash(ctx.db,cwd,env);
-  const quote=(value:string)=>quoteForShell(value,shellMode);
+  // Native session bash may use PowerShell/cmd; custom Bash always uses Bash.
+  let shell: ToolDefinition | undefined;
   return catalog
     .map((tool) => ({ ...defineTool({
-      name: tool.key, label: tool.key, description: tool.description,
-      parameters: (Object.keys(tool.schema).length ? tool.schema : { type: "object", properties: { args: { type: "string" } } }) as never,
+      name: tool.key, label: tool.key, description: tool.kind === 'bash' ? bashDescription(tool.description,tool.exec) : tool.description,
+      parameters: (tool.kind === 'bash' ? BASH_COMMAND_SCHEMA : Object.keys(tool.schema).length ? tool.schema : { type: "object", properties: { args: { type: "string" } } }) as never,
       async execute(callID: string, args: Record<string, unknown>, signal, update, extensionContext) {
         const spec = tool.exec;
         const timeout = Math.min(Math.max(Number(spec["timeout_ms"]) || 30_000, 100), 300_000);
@@ -72,7 +60,6 @@ export async function customWorkerTools(ctx: ToolRunContext, cwd: string, bash?:
           const result=await evidenceRequest(ctx,{url,method,headers,body},combined,input=>check(tool.key,{...args,...input}));
           return {content:[{type:'text' as const,text:clampOutput(JSON.stringify(result))}],isError:result.status>=400,details:undefined};
         }
-        let command: string;
         if (tool.kind === "script") {
           const code = String(spec["code"] ?? "");
           if (!code.trim()) throw new Error("脚本 code 为空");
@@ -80,16 +67,19 @@ export async function customWorkerTools(ctx: ToolRunContext, cwd: string, bash?:
           await check('bash',{custom_tool:tool.key});
           const result=await runProgram(python,['-c',code],{cwd,env,signal,timeoutMs:timeout,input:JSON.stringify(args)});
           return {content:[{type:'text' as const,text:clampOutput(result.output)}],isError:result.exitCode!==0,details:undefined};
-        } else if (tool.kind === "command" && spec["legacy_shell_args"] === true && typeof spec["executable"] === "string" && spec["executable"]) {
-          // Executable is configured by the operator; model supplies an argument string.
-          command = executableCommand(spec["executable"],String(args["args"] ?? ""),shellMode);
-        } else {
-          command = renderToolTemplate(String(spec["command"] ?? ""), args, quote);
-          if (Array.isArray(spec["args"])) command += " " + spec["args"].map((v) => quote(renderToolTemplate(String(v), args))).join(" ");
         }
-        if (!command.trim()) throw new Error("自定义工具 command 为空");
+        const command = bashCommand(args);
         await check("bash", { command, custom_tool: tool.key });
-        return shell.execute(callID, { command, timeout: timeout / 1000 }, signal, update, extensionContext);
+        shell ??= customBashExecutor(cwd,env);
+        try {
+          return await shell.execute(callID, { command, timeout: bashTimeout(spec.timeout_ms) / 1000 }, signal, update, extensionContext);
+        } catch (error) {
+          // Custom names are not the native "bash" name recognized by the journal.
+          // A settled PI timeout still needs a failed receipt, not a blocked worker.
+          if (ctx.signal?.aborted || signal?.aborted || !isBashTimeout(error)) throw error;
+          return { isError: true, content: [{ type: 'text' as const, text: error.message + '\n\n命令超时；以上为已捕获的部分输出。此前步骤可能已经执行，重试前先核对已有结果。' }],
+            details: { outcome: 'timeout', partial: true, side_effects: 'unknown' } };
+        }
       },
     }), [registration]: tool.registrationId }) as RegisteredCustomTool);
 }

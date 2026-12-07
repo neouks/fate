@@ -172,7 +172,7 @@ export interface Tool {
   schema: Record<string, unknown>;
   agents: string[];
   enabled: boolean;
-  kind: string; // builtin | command | script | http
+  kind: string; // builtin | bash | script | http
   exec: Record<string, unknown>;
   registrationId: string;
 }

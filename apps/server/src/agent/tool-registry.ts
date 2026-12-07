@@ -31,7 +31,7 @@ export function toolIdentity(name:string,kind='builtin') {
     aliases:Object.entries(TOOL_ALIASES).filter(([,target])=>target===name).map(([alias])=>alias)};
 }
 
-export const CUSTOM_TOOL_KINDS: ReadonlySet<string> = new Set(['command', 'script', 'http']);
+export const CUSTOM_TOOL_KINDS: ReadonlySet<string> = new Set(['bash', 'script', 'http']);
 
 /** Check the binding and, for a stored custom definition, its original registration. */
 export async function assertToolBinding(db:import('../db/index.js').Database,role:string,key:string,registrationId?:string) {

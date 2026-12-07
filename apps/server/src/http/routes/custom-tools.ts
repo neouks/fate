@@ -1,12 +1,12 @@
-import {pythonInterpreter,resolveShell,runProgram} from '../../config/execution.js';
+import {pythonInterpreter,runProgram} from '../../config/execution.js';
 import {targetProxy} from '../../egress/upstream.js';
 import {targetFetch} from '../../evidence/target-transport.js';
 import {CUSTOM_TOOL_KINDS} from '../../agent/tool-registry.js';
-import {executableCommand,quoteForShell} from '../../tools/custom.js';
+import {BASH_COMMAND_SCHEMA,bashCommand,bashTimeout,customBashExecutor} from '../../tools/custom-bash.js';
 // 批次 C5：自定义工具（tools 表 kind!=builtin 行）CRUD + 一次性测试执行。
 // 对齐前端 web/src/lib/api.ts 的 createCustomTool/updateCustomTool/deleteCustomTool/testCustomTool。
 // GET /api/tools 已由 routes/config.ts 返回全部行（含 custom），此处不重复注册。
-// exec 规格 JSONB 直存（kind=command: {command, args?...}；kind=http: {method,url,headers?...}）。
+// Bash 仅保存调用说明与宿主超时；模型提交完整 command。
 
 import { mkdirSync } from "node:fs";
 import path from "node:path";
@@ -30,9 +30,9 @@ function parseToolBody(b: Record<string, unknown>, forCreate: boolean): CustomTo
   if (forCreate) {
     if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(key)) return { error: "key 仅限字母数字/_/.-/且不以符号开头" };
   }
-  const kind = String(b["kind"] ?? "command");
+  const kind = String(b["kind"] ?? "bash");
   if (!CUSTOM_TOOL_KINDS.has(kind)) return { error: `kind 仅支持 ${[...CUSTOM_TOOL_KINDS].join("|")}` };
-  return {
+  const parsed: CustomToolInput = {
     key,
     description: typeof b["description"] === "string" ? b["description"] : "",
     schema: (typeof b["schema"] === "object" && b["schema"] !== null && !Array.isArray(b["schema"])
@@ -44,6 +44,15 @@ function parseToolBody(b: Record<string, unknown>, forCreate: boolean): CustomTo
       ? (b["exec"] as Record<string, unknown>)
       : {}),
   };
+  if (kind === "bash") {
+    if (!parsed.description.trim()) return { error: "请填写工具用法/说明" };
+    if (typeof parsed.exec.when_to_use !== "string" || !parsed.exec.when_to_use.trim()) return { error: "请填写何时调用" };
+    try {
+      parsed.exec = { when_to_use: parsed.exec.when_to_use.trim(), timeout_ms: bashTimeout(parsed.exec.timeout_ms) };
+    } catch (error) { return { error: (error as Error).message }; }
+    parsed.schema = structuredClone(BASH_COMMAND_SCHEMA);
+  }
+  return parsed;
 }
 
 /** 受控测试目录：directory 提供且在 dataDir 内 → 用之；否则临时目录。 */
@@ -117,7 +126,7 @@ export function registerCustomToolRoutes(app: FastifyInstance): void {
 
   // ─── 一次性测试执行 ───────────────────────────────────────────────────────
 
-  app.post("/api/tools/custom/test", async (req) => {
+  app.post("/api/tools/custom/test", async (req, reply) => {
     const b = (req.body ?? {}) as Record<string, unknown>;
     const kind = String(b["kind"] ?? "");
     const exec = (typeof b["exec"] === "object" && b["exec"] !== null && !Array.isArray(b["exec"])
@@ -126,27 +135,31 @@ export function registerCustomToolRoutes(app: FastifyInstance): void {
     const action = String(b["action"] ?? "run");
     const started = Date.now();
 
-    if (kind === "command") {
-      const command =
-        typeof b["command"] === "string" && b["command"].trim() !== ""
-          ? b["command"].trim()
-          : typeof exec["command"] === "string"
-            ? exec["command"]
-            : "";
-      const legacyExecutable=exec["legacy_shell_args"]===true&&typeof exec["executable"]==='string'?exec["executable"]:'';
-      if (command === "" && !legacyExecutable) return { output: "缺少 command（body.command 或 exec.command）", is_error: true };
-      const cwd = testWorkdir(app, typeof b["directory"] === "string" ? b["directory"] : String(exec["directory"] ?? ""));
-      try{
-        const shell=resolveShell(await db().platform().getSetting('shell_mode')??'auto');
-        const execArgs=Array.isArray(exec["args"])?(exec["args"] as unknown[]).map(value=>quoteForShell(String(value),shell.mode)):[];
-        const full=command||executableCommand(legacyExecutable,String(b["args"]??''),shell.mode);
-        const invocation=execArgs.length?`${full} ${execArgs.join(' ')}`:full;
-        if(action==='check')return {output:`命令检查通过：${invocation}`,is_error:false};
+    if (kind === "bash") {
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      const close = () => { if (!reply.raw.writableEnded) abort(); };
+      req.raw.once('aborted', abort);
+      reply.raw.once('close', close);
+      try {
+        const params = b.params;
+        if (!params || typeof params !== 'object' || Array.isArray(params)) throw new Error('请提供 command 测试参数');
+        const command = bashCommand(params as Record<string, unknown>);
+        const timeout = bashTimeout(exec.timeout_ms);
+        const cwd = testWorkdir(app, '');
+        const proxy = await targetProxy(db());
+        const env = Object.fromEntries(Object.entries({...process.env,HTTP_PROXY:proxy,HTTPS_PROXY:proxy,ALL_PROXY:proxy,http_proxy:proxy,https_proxy:proxy,all_proxy:proxy}).filter((entry):entry is [string,string]=>entry[1]!==undefined));
+        const tool = customBashExecutor(cwd, env);
+        if (action === 'check') return { output: 'Bash 解释器可用，命令未执行', is_error: false };
         mkdirSync(cwd, { recursive: true });
-        const proxy=await targetProxy(db());const env={...process.env,HTTP_PROXY:proxy,HTTPS_PROXY:proxy,ALL_PROXY:proxy,http_proxy:proxy,https_proxy:proxy,all_proxy:proxy};
-        const result=await runProgram(shell.path,[...shell.args,invocation],{cwd,env,timeoutMs:TEST_TIMEOUT_MS});
-        return {output:result.output,is_error:result.exitCode!==0,duration_ms:Date.now()-started};
-      }catch(error){return {output:(error as Error).message,is_error:true,duration_ms:Date.now()-started};}
+        const result = await tool.execute('custom-bash-test', { command, timeout: timeout / 1000 }, controller.signal, undefined, undefined as never);
+        return { output: result.content.filter(part => part.type === 'text').map(part => part.text).join('\n'), is_error: result.isError === true, duration_ms: Date.now() - started };
+      } catch (error) {
+        return { output: (error as Error).message, is_error: true, duration_ms: Date.now() - started };
+      } finally {
+        req.raw.off('aborted', abort);
+        reply.raw.off('close', close);
+      }
     }
 
     if (kind === "http") {
