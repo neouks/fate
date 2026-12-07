@@ -3,6 +3,7 @@ import { constants } from 'node:fs';
 import { access, lstat, mkdir, open, readFile, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {sameNativePath} from '../path-identity.js';
+import {taskFileScope,taskWorkspacePath} from '../task-workspace.js';
 import { createEditToolDefinition, createWriteToolDefinition } from '@earendil-works/pi-coding-agent';
 import type { Database } from '../db/index.js';
 import { FILE_CHANGE_BYTES, recordTurnFileChange, type FileChangeScope, type FileVersion } from '../db/turn-file-changes.js';
@@ -81,7 +82,12 @@ export function trackWorkspaceFileWrites(db: Database, options: {
   const { scope, taskID, intentID, dataDir } = options;
   const workspace = scope.kind === 'conversation'
     ? path.resolve(dataDir, 'conversations', String(scope.id))
-    : path.resolve(dataDir, 'tasks', String(taskID), ...(intentID ? [`i${intentID}`] : []));
+    : intentID?taskWorkspacePath(dataDir,taskID,{role:'worker',intentID}):path.resolve(options.cwd);
+  if(scope.kind==='task'&&!intentID){
+    const roots=['planner','mainagent','goals'].map(role=>taskWorkspacePath(dataDir,taskID,{role}));
+    for(const phase of ['constraints','objectives','combined'])roots.push(taskWorkspacePath(dataDir,taskID,{role:'goals',phase}));
+    if(!roots.some(root=>sameNativePath(workspace,root)))return undefined;
+  }
   if (!sameNativePath(path.resolve(options.cwd),workspace)) return undefined;
 
   return async (file: string, content: string) => {
@@ -90,8 +96,8 @@ export function trackWorkspaceFileWrites(db: Database, options: {
     if (!relative || path.isAbsolute(relative) || parts[0] === '..' || Buffer.byteLength(relative) > 1024 ||
         parts.some(part => /[\x00-\x1f\x7f\\]/.test(part) || isPrivatePart(part) ||
           process.platform === 'win32' && /:|[. ]$/.test(part))) return nativeWrite(file, content);
-    const nested = scope.kind === 'task' && !intentID && /^i([1-9]\d*)$/.exec(parts[0] ?? '');
-    const owner = intentID ?? (nested ? Number(nested[1]) : null);
+    const nested = scope.kind==='task'&&!intentID?taskFileScope(path.relative(path.resolve(dataDir,'tasks',String(taskID)),file).split(path.sep).join('/')).intentID:undefined;
+    const owner = intentID ?? (nested ? Number(nested) : null);
     if (owner !== null && !Number.isSafeInteger(owner)) return nativeWrite(file, content);
 
     let wrote = false;
@@ -115,7 +121,9 @@ export function trackWorkspaceFileWrites(db: Database, options: {
         const after = await snapshot(dataRoot, storedPath);
         if (!after) return;
         const expectedHash = createHash('sha256').update(content, 'utf8').digest('hex');
-        await recordTurnFileChange(tx, scope, parts.join('/'), owner, before, after.hash === expectedHash ? after : uncertain);
+        const taskRelative=path.relative(path.resolve(dataDir,'tasks',String(taskID)),file).split(path.sep).join('/');
+        const recordPath=scope.kind==='task'&&taskRelative.startsWith('workspaces/')?taskRelative:parts.join('/');
+        await recordTurnFileChange(tx, scope, recordPath, owner, before, after.hash === expectedHash ? after : uncertain);
       });
     } catch (error) {
       if (writeError) throw writeError;

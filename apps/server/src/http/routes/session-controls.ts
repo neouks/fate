@@ -18,6 +18,7 @@ import {prepareAgentRunSession,acquireNativeWriter,type NativeRunSession} from '
 import {acquireSessionLease} from '../../engine/session-lease.js';
 import {createTrackedRunner} from '../../engine/runtime-config.js';
 import type {AgentRunner} from '../../pi/runner.js';
+import {ensureTaskWorkspace} from '../../task-workspace.js';
 
 type Target=PreferenceScope&{role:string;expID:number;file:string;profileID?:number;intentID?:number;mainSeg?:number;key:string};
 export function registerSessionControls(app:FastifyInstance){
@@ -81,7 +82,7 @@ export function registerSessionControls(app:FastifyInstance){
    const source=await resolve(t.taskID??0,t.role,t);
    const contextPolicy=!t.conversationID&&(t.role==='planner'||t.role==='worker')
     ?roleContextPolicy(t.role,source.model.contextWindow,await app.db.platform().getSetting(`${t.role}_context_budget_tokens`)):undefined;
-   const cwd=t.conversationID?path.dirname(t.file):path.join(app.dataDir,'tasks',String(t.taskID));await mkdir(cwd,{recursive:true});
+   const cwd=t.conversationID?path.dirname(t.file):ensureTaskWorkspace(app.dataDir,t.taskID!,{role:t.role,intentID:t.intentID});await mkdir(cwd,{recursive:true});
    job.runner=await createTrackedRunner(app.db,t.taskID??0,t.role,{...source,cwd,agentDir:path.join(app.dataDir,'pi-agent'),
     runtimeKind:'compaction',systemPrompt:await systemRolePrompt(app.db,t.role),toolAllowlist:[],customTools:[],resumeSessionPath:active.file,canonicalSessionPath:t.file,
     contextPolicy,compactionSettings:contextPolicy?.compactionSettings,summaryTargetTokens:contextPolicy?.summaryTargetTokens,

@@ -6,12 +6,11 @@ import type { FastifyInstance } from 'fastify';
 import type { Database } from '../../db/index.js';
 import { isWindowsFileName } from '../../path-identity.js';
 import { lockTaskWorkspace, taskWorkspaceBusy } from '../../db/task-workspace-lock.js';
+import {canContainTaskTemporary,taskFileScope} from '../../task-workspace.js';
 
 const fail = (message: string, statusCode = 400): never => { throw Object.assign(new Error(message), { statusCode }); };
 const status = (error: unknown) => (error as { statusCode?: number }).statusCode;
-const temporary = new Set(['tmp', '.tmp', 'temp']);
 const internal = /^(?:\.git|\.(?:fate|series)(?:[.-].*)?|\.env(?:\..*)?|jwt\.key|session(?:[.-].*)?\.jsonl(?:\..*)?)$/i;
-const intentPattern = /^i([1-9]\d*)$/;
 const uuidPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const textLimit = 1024 * 1024;
 const imageLimit = 10 * 1024 * 1024;
@@ -124,13 +123,13 @@ export function registerTaskFileRoutes(app: FastifyInstance) {
     if (!ref.startsWith('work:')) return fail('无效工作文件引用');
     const relative = ref.slice(5), parts = fileParts(relative);
     if (parts.some(part => internal.test(part))) return fail('平台内部文件不可访问', 403);
-    const intent = intentPattern.exec(parts[0]!)?.[1];
+    const parsed=taskFileScope(relative),intent=parsed.intentID;
+    if(!parsed.valid)return fail('无效工作区路径',403);
     if (intent && !intents.has(intent)) return fail('意图文件未获授权', 403);
-    const scope = intent ? parts.slice(1) : parts;
     const absolute = await safeFilePath(app.dataDir, `tasks/${id}/${relative}`);
     return {
       absolute, ref, relative_path: relative, name: parts.at(-1)!, intent_id: intent, origin: 'work',
-      category: scope.length > 1 && temporary.has(scope[0]!) ? 'temporary' : 'work',
+      category: parsed.temporary ? 'temporary' : 'work',
       stat: await lstat(absolute).catch(safeFileError),
     };
   }
@@ -174,17 +173,19 @@ export function registerTaskFileRoutes(app: FastifyInstance) {
     for (const item of entries) {
       if (internal.test(item.name) || (!item.isFile() && !item.isDirectory())) continue;
       const relative = dir ? `${dir}/${item.name}` : item.name, ref = `work:${relative}`;
-      const intent = !dir ? intentPattern.exec(item.name)?.[1] : undefined;
+      const parsed=taskFileScope(relative),intent=parsed.intentID;
+      if(!parsed.valid)continue;
       if (intent && !intents.has(intent)) continue;
-      if (!dir && onlyIntent && intent !== onlyIntent) continue;
-      // Only these directory roots can be selected by the cleanup preview.
-      if (tempOnly && (!dir || intentPattern.test(dir)) && !intent && !temporary.has(item.name)) continue;
+      if(onlyIntent&&!([`i${onlyIntent}`,`workspaces/workers/${onlyIntent}`].some(root=>
+        relative===root||root.startsWith(relative+'/')||relative.startsWith(root+'/'))))continue;
       try { fileParts(relative); } catch (error) { allowedEntry(error); continue; }
       if (item.isDirectory()) {
+        if(tempOnly&&!canContainTaskTemporary(relative))continue;
         const prefix = ref + '/';
         if (after >= prefix && !after.startsWith(prefix)) continue;
         yield* walk(id, intents, after, onlyIntent, tempOnly, relative);
       } else if (ref > after) {
+        if(tempOnly&&!parsed.temporary)continue;
         try { yield await workspaceFile(id, ref, intents); } catch (error) { allowedEntry(error); }
       }
     }
@@ -224,7 +225,10 @@ export function registerTaskFileRoutes(app: FastifyInstance) {
           items.push(dto(file, intents, busy));
           if (items.length > limit) break;
         }
-        refs.push(...[...intents.keys()].map(intent => `work:i${intent}`));
+        try{
+          const root=await safeFilePath(app.dataDir,`tasks/${id}`);
+          refs.push(...(await readdir(root)).filter(name=>!internal.test(name)).map(name=>`work:${name}`));
+        }catch(error){allowedEntry(error);}
       }
       for (const ref of refs.sort()) {
         if (items.length > limit) break;

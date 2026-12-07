@@ -1,3 +1,4 @@
+import {ensureTaskWorkspace} from '../task-workspace.js';
 import {priorityHintContext} from './priority-hints.js';
 import {directionFollowUpContext,directionFollowUps} from './direction-review.js';
 import {nativeToolNames} from './native-tools.js';
@@ -253,7 +254,7 @@ async function runWorkerSession(input:WorkerRunInput,active:NativeRunSession):Pr
   if(!intent||intent.state!=='running'||intent.owner!==workerName||intent.payload.cancelled_by_user)throw new Error('当前 Worker 不再持有运行中的意图');
   if (intent.payload.execution_result) return {aborted:false,stopReason:'completed',lastAssistantText:String((intent.payload.execution_result as Record<string,unknown>).summary??''),usage:{input:0,output:0,cacheRead:0,cacheWrite:0}};
   const contract = normalizeContract(intent.payload.contract,String(intent.payload.summary??''));
-  const runDir = path.resolve(dataDir, "tasks", String(taskID), `i${intent.id}`);
+  const runDir = ensureTaskWorkspace(dataDir,taskID,{role:'worker',intentID:intent.id});
   mkdirSync(runDir, { recursive: true });
 
   const ctx: ToolRunContext = runContext(db, taskID, expID, "worker", {
@@ -466,7 +467,7 @@ async function runPlannerSession(input:PlannerRoundInput,history?:PlannerHistory
   // Todos are included once in their complete bounded block below.
   delete overview.todos;
 
-  const workDir = path.resolve(dataDir, "tasks", String(taskID));
+  const workDir = ensureTaskWorkspace(dataDir,taskID,{role:'planner'});
   mkdirSync(workDir, { recursive: true });
   const execution=await executionTools(ctx,workDir,input);
   tools.push(...execution.tools);
@@ -623,7 +624,7 @@ async function runMainSession(input:MainChatInput,active:NativeRunSession):Promi
   const tools = await applyToolBindings(db, "mainagent", mainTools(ctx));
   const disabled = await disabledBuiltinTools(db, "mainagent");
   const system = await systemRolePrompt(db, "mainagent", { Goal: input.goal });
-  const workDir = path.resolve(dataDir, "tasks", String(taskID));
+  const workDir = ensureTaskWorkspace(dataDir,taskID,{role:'mainagent'});
   mkdirSync(workDir, { recursive: true });
   ctx.agentSessionState=active.snapshot;
   const mainCounter = withUsageCounter(input.onActivity);
@@ -723,7 +724,7 @@ async function runLegacyGoalsDecompose(input: GoalsRunInput): Promise<WorkerRunR
   const tools = await applyToolBindings(db, "goals", goalsTools(ctx));
   if(!tools.some(t=>t.name==='set_goals'))throw new Error('Goals 的 set_goals 已禁用，无法提交目标');
   const system = await systemRolePrompt(db, "goals");
-  const workDir = path.resolve(dataDir, "tasks", String(taskID));
+  const workDir = ensureTaskWorkspace(dataDir,taskID,{role:'goals'});
   mkdirSync(workDir, { recursive: true });
   const execution=await executionTools(ctx,workDir,{signal:input.signal});
   tools.push(...execution.tools);
@@ -777,7 +778,7 @@ async function runIsolatedGoals(input:GoalsRunInput):Promise<WorkerRunResult>{
   const config=await agentRunConfig(db,'goals');
   const phaseCtx={...ctx,goalsPhase:phase};
   const tools=(await applyToolBindings(db,'goals',goalsTools(phaseCtx))).filter(t=>(GOALS_STAGE_TOOLS[phase] as readonly string[]).includes(t.name));
-  const cwd=path.resolve(dataDir,'tasks',String(taskID),'goals',phase);mkdirSync(cwd,{recursive:true});
+  const cwd=ensureTaskWorkspace(dataDir,taskID,{role:'goals',phase});mkdirSync(cwd,{recursive:true});
   const errors=new Set<string>();
   await input.onActivity?.({kind:'host_status',phase,text:phase==='constraints'?'阶段一：提取原文约束与目标资产':'阶段二：仅拆解目标栏'}, {worker:'goals'});
   const runner=await createTrackedRunner(db,taskID,'goals',{
@@ -838,7 +839,7 @@ async function runCombinedGoals(input:GoalsRunInput):Promise<WorkerRunResult>{
   return tools;
  };
  const tools=await requireWriter(),config=await agentRunConfig(db,'goals');
- const cwd=path.resolve(dataDir,'tasks',String(taskID),'goals','combined');mkdirSync(cwd,{recursive:true});
+ const cwd=ensureTaskWorkspace(dataDir,taskID,{role:'goals',phase:'combined'});mkdirSync(cwd,{recursive:true});
  const execution=await executionTools(ctx,cwd,{signal:input.signal});
  tools.push(...execution.tools);
  const disabled=await disabledBuiltinTools(db,'goals');

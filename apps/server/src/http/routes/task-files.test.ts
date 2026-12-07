@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import {mkdtemp,mkdir,rm,writeFile} from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import Fastify from 'fastify';
+import type {Database} from '../../db/index.js';
+import {ensureTaskWorkspace} from '../../task-workspace.js';
+import {registerTaskFileRoutes} from './task-files.js';
+
+test('file routes browse both layouts and keep intent authorization and temporary cleanup',async t=>{
+ const root=await mkdtemp(path.join(os.tmpdir(),'fate-files-'));
+ const worker=ensureTaskWorkspace(root,1,{role:'worker',intentID:20});
+ const hidden=ensureTaskWorkspace(root,1,{role:'worker',intentID:99});
+ const planner=ensureTaskWorkspace(root,1,{role:'planner'});
+ await writeFile(path.join(worker,'tmp','scratch.txt'),'temp');
+ await writeFile(path.join(worker,'outputs','result.txt'),'retain');
+ await writeFile(path.join(hidden,'outputs','private.txt'),'private');
+ await writeFile(path.join(planner,'outputs','plan.txt'),'plan');
+ await mkdir(path.join(root,'tasks','2','i20','tmp'),{recursive:true});
+ await writeFile(path.join(root,'tasks','2','i20','tmp','legacy.txt'),'legacy');
+ const db={async query(sql:string){
+  if(sql.includes('AS busy'))return {rows:[{busy:false}]};
+  if(sql.includes('FROM tasks WHERE'))return {rows:[{exploration_id:'1'}]};
+  if(sql.includes('FROM exploration_nodes'))return {rows:[{id:'20',state:'done',pending:false}]};
+  if(sql.includes('chat_artifacts'))return {rows:[]};
+  if(sql.includes('task_file_cleanups'))return {rows:[]};
+  throw new Error('Unexpected query: '+sql);
+ }} as unknown as Database;
+ const app=Fastify();app.decorate('db',db);app.decorate('dataDir',root);registerTaskFileRoutes(app);
+ t.after(async()=>{await app.close();await rm(root,{recursive:true,force:true});});
+ const get=async(url:string)=>{const response=await app.inject(url);assert.equal(response.statusCode,200,response.body);return response.json();};
+ const all=await get('/api/tasks/1/files?view=flat');
+ assert.equal(all.items.length,3);assert.ok(!all.items.some((f:any)=>f.name==='private.txt'));
+ const own=await get('/api/tasks/1/files?view=flat&intent=20');assert.equal(own.items.length,2);
+ assert.ok(own.items.every((f:any)=>f.intent_id==='20'));
+ const temp=await get('/api/tasks/1/files?view=flat&category=temporary');
+ assert.deepEqual(temp.items.map((f:any)=>f.name),['scratch.txt']);
+ const tree=await get('/api/tasks/1/files');assert.ok(tree.items.some((f:any)=>f.ref==='work:workspaces'));
+ const denied=await app.inject('/api/tasks/1/files/content?ref=work:workspaces/workers/99/outputs/private.txt');assert.equal(denied.statusCode,403);
+ assert.equal((await app.inject('/api/tasks/1/files/content?ref=work:.fate-workspace.json')).statusCode,403);
+ const legacy=await get('/api/tasks/2/files?view=flat&intent=20&category=temporary');assert.equal(legacy.items.length,1);
+ const preview=await app.inject({method:'POST',url:'/api/tasks/1/files/cleanup/preview'});assert.equal(preview.statusCode,200,preview.body);
+ assert.equal(preview.json().count,1);assert.ok(preview.json().snapshot);
+});
