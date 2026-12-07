@@ -13,7 +13,6 @@ import { Card, CardContent, CardFooter } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Field, FieldLabel, FieldDescription, FieldGroup } from "@/components/ui/field";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription, SheetFooter } from "@/components/ui/sheet";
 import { Collapsible, CollapsibleTrigger, CollapsibleContent } from "@/components/ui/collapsible";
@@ -467,6 +466,9 @@ export function TaskLauncher() {
     setLoadingOptions(false);
   }, []);
   React.useEffect(() => {
+    void loadOptions();
+  }, [loadOptions]);
+  React.useEffect(() => {
     if (open) void loadOptions();
   }, [open, loadOptions]);
   async function pickFiles(files: FileList | null) {
@@ -548,7 +550,6 @@ export function TaskLauncher() {
   const summaries = [
     ...(sourceTaskIDs.length ? [`关联任务 ${sourceTaskIDs.length}`] : []),
     ...(companyIDs.length ? [`企业范围 ${companyIDs.length}`] : []),
-    ...(llmProfileIDs.length ? [`模型配置 ${llmProfileIDs.length}`] : []),
     ...(Number(timeoutMin) > 0 ? [`限时 ${timeoutMin} 分钟`] : []),
     ...(heartbeatMin !== "10" ? [`心跳 ${heartbeatMin} 分钟`] : []),
     ...(seedFirstIntent ? ["直接下发首个意图"] : []),
@@ -631,6 +632,27 @@ export function TaskLauncher() {
                     )}
                     <FieldDescription>可选，单个分类；用于任务列表筛选和归档，不影响 Agent 执行。</FieldDescription>
                   </Field>
+                  <Field>
+                    <FieldLabel htmlFor="llm-profiles">LLM 配置链</FieldLabel>
+                    <TaskLLMProfileChain
+                      profiles={profiles}
+                      value={llmProfileIDs}
+                      onValueChange={setLLMProfileIDs}
+                      inputId="llm-profiles"
+                    />
+                    {loadingOptions && <p role="status" className="text-sm text-muted-foreground">正在读取配置…</p>}
+                    {optionsError && (
+                      <p role="alert" className="text-sm text-destructive">
+                        {optionsError}
+                        <Button type="button" size="sm" variant="ghost" onClick={() => void loadOptions()}>
+                          重试
+                        </Button>
+                      </p>
+                    )}
+                    <FieldDescription>
+                      按列表顺序故障转移；第一项为当前配置，仅在明确额度不足时切换下一项。
+                    </FieldDescription>
+                  </Field>
                 </FieldGroup>
                 {uploadError && (
                   <p role="alert" className="text-sm text-destructive">
@@ -665,9 +687,11 @@ export function TaskLauncher() {
                             ? "source-tasks"
                             : s.startsWith("企业")
                               ? "task-companies"
-                              : s.startsWith("模型")
-                                ? "llm-profiles"
-                                : "advanced-settings";
+                              : s.startsWith("限时")
+                                ? "timeout-min"
+                                : s.startsWith("心跳")
+                                  ? "heartbeat-min"
+                                  : "advanced-settings";
                           setOpen(true);
                         }}
                       >
@@ -791,20 +815,37 @@ export function TaskLauncher() {
                   </FieldDescription>
                 </Field>
                 <Field>
-                  <FieldLabel htmlFor="llm-profiles">LLM 配置链</FieldLabel>
-                  <TaskLLMProfileChain
-                    profiles={profiles}
-                    value={llmProfileIDs}
-                    onValueChange={setLLMProfileIDs}
-                    inputId="llm-profiles"
-                    portalContainer={sheetContentRef}
+                  <FieldLabel htmlFor="timeout-min">任务超时（分钟，可选）</FieldLabel>
+                  <Input
+                    id="timeout-min"
+                    type="number"
+                    min={0}
+                    className="w-40"
+                    placeholder="留空 = 不限时"
+                    value={timeoutMin}
+                    onChange={(e) => setTimeoutMin(e.target.value)}
                   />
                   <FieldDescription>
-                    按列表顺序故障转移；第一项为当前配置，仅在明确额度不足时切换下一项。
+                    到点后触发优雅收尾（各 agent 写回 + planner 终局判定），任务进入 timeout 终态。
+                  </FieldDescription>
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="heartbeat-min">Planner 心跳（分钟）</FieldLabel>
+                  <Input
+                    id="heartbeat-min"
+                    type="number"
+                    min={10}
+                    className="w-40"
+                    placeholder="默认 10"
+                    value={heartbeatMin}
+                    onChange={(e) => setHeartbeatMin(e.target.value)}
+                  />
+                  <FieldDescription>
+                    距上轮规划结束/任务开始满该时长且期间无触发，自动触发一轮规划（兜底卡死 + 唤醒去监督在跑的
+                    worker）。下限 10 分钟。
                   </FieldDescription>
                 </Field>
 
-                {/* 高级参数默认折叠:超时/心跳/首个意图,展开才占空间,常用路径保持清爽。 */}
                 <Collapsible>
                   <CollapsibleTrigger
                     id="advanced-settings"
@@ -812,40 +853,9 @@ export function TaskLauncher() {
                   >
                     <ChevronRightIcon className="text-muted-foreground size-4 transition-transform group-data-[state=open]:rotate-90" />
                     高级设置
-                    <span className="text-muted-foreground ml-auto text-xs font-normal">超时 · 心跳 · 首个意图</span>
+                    <span className="text-muted-foreground ml-auto text-xs font-normal">首个意图 · 覆盖度</span>
                   </CollapsibleTrigger>
                   <CollapsibleContent className="grid gap-5 pt-5">
-                    <div className="grid gap-2">
-                      <Label htmlFor="timeout-min">任务超时（分钟，可选）</Label>
-                      <Input
-                        id="timeout-min"
-                        type="number"
-                        min={0}
-                        className="w-40"
-                        placeholder="留空 = 不限时"
-                        value={timeoutMin}
-                        onChange={(e) => setTimeoutMin(e.target.value)}
-                      />
-                      <p className="text-muted-foreground text-xs">
-                        到点后触发优雅收尾（各 agent 写回 + planner 终局判定），任务进入 timeout 终态。
-                      </p>
-                    </div>
-                    <div className="grid gap-2">
-                      <Label htmlFor="heartbeat-min">planner 心跳（分钟）</Label>
-                      <Input
-                        id="heartbeat-min"
-                        type="number"
-                        min={10}
-                        className="w-40"
-                        placeholder="默认 10"
-                        value={heartbeatMin}
-                        onChange={(e) => setHeartbeatMin(e.target.value)}
-                      />
-                      <p className="text-muted-foreground text-xs">
-                        距上轮规划结束/任务开始满该时长且期间无触发，自动触发一轮规划（兜底卡死 + 唤醒去监督在跑的
-                        worker）。下限 10 分钟。
-                      </p>
-                    </div>
                     <div className="grid gap-2">
                       <label htmlFor="seed-first-intent" className="flex items-center gap-2 text-sm">
                         <Checkbox
