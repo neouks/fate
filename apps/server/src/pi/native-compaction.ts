@@ -6,7 +6,7 @@ import {USAGE_STORAGE_ERROR} from './usage-outbox.js';
 import {requestSize} from '../agent/prompt-diagnostics.js';
 import {projectRecallHistory} from './recall-history.js';
 import {flashPeakCost} from './deepseek-pricing.js';
-import {HOST_BOUNDARY_SNAPSHOT} from './boundary-snapshot.js';
+import {compactBoundarySnapshots} from './boundary-snapshot.js';
 
 export interface CompactionHealth {error?:Error; requests:number; completed:number; failed:number; cancelled?:number;deferred?:number;cacheDeferred?:number;timedOut?:number;lastOutputLimit?:number;}
 const DEFERRED_COMPACTION='fate_compaction_deferred_v1';
@@ -75,7 +75,7 @@ export function nativeCompactionExtension(opts:AgentRunnerOptions,health:Compact
       const deadline=AbortSignal.timeout(COMPACTION_TIMEOUT_MS);
       const signal=AbortSignal.any([event.signal,deadline,...(opts.signal?[opts.signal]:[])]);
       const model=ctx.model??opts.model;
-      const resilient=opts.contextLayout==='stable-prefix-v7'||opts.contextLayout==='stable-prefix-v6'||opts.runtimeKind==='compaction';
+      const resilient=opts.contextLayout==='stable-prefix-v8'||opts.contextLayout==='stable-prefix-v7'||opts.contextLayout==='stable-prefix-v6'||opts.runtimeKind==='compaction';
       const tokens=event.preparation.tokensBefore;
       // Threshold maintenance can wait briefly when the real provider window
       // has ample room. Overflow and manual requests always require a valid checkpoint.
@@ -163,11 +163,11 @@ export function nativeCompactionExtension(opts:AgentRunnerOptions,health:Compact
         };
         const project = (messages: typeof event.preparation.messagesToSummarize) => {
           const projected = opts.projectMessages?.(messages) ?? messages;
-          if(!opts.contextLayout)return projected;
+          const snapshots=compactBoundarySnapshots(projected);
+          if(!opts.contextLayout)return snapshots;
           // These snapshots are complete replacements. Don't summarize multiple
           // obsolete copies from this range. Live state is rechecked on continuation.
-          const latest=projected.findLastIndex(m=>m.role==='custom'&&m.customType===HOST_BOUNDARY_SNAPSHOT);
-          return projectRecallHistory(projected.filter((m,i)=>m.role!=='custom'||m.customType!==HOST_BOUNDARY_SNAPSHOT||i===latest));
+          return projectRecallHistory(snapshots);
         };
         // PI can split a long turn at an assistant/tool boundary. Summarize its
         // omitted prefix and earlier history together when there's ample room.

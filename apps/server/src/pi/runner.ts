@@ -17,7 +17,7 @@ import { platformMcpExtension,declaredToolNames,mcpAuthorizationInstructions } f
 import {nativeCompactionExtension,type CompactionHealth} from './native-compaction.js';
 import {validatePlatformRunner,type PlatformPolicy} from './platform-policy.js';
 import {requestSize,systemPromptSize,textSize} from '../agent/prompt-diagnostics.js';
-import {compactHostTaskContext,createToolOrder,hostTaskContext,TOOL_ORDER_ENTRY} from './request-prefix.js';
+import {compactHostTaskContext,createToolOrder,hostTaskContext,sharedHostContext,TOOL_ORDER_ENTRY} from './request-prefix.js';
 import {boundarySnapshot} from './boundary-snapshot.js';
 import {restrictRegisteredTools,wrapRegisteredTools} from './operation-tools.js';
 import {operationFingerprint} from '../db/operation-journal.js';
@@ -152,7 +152,7 @@ export interface AgentRunnerOptions {
   writeWorkspaceFile?: (absolutePath: string, content: string) => Promise<void>;
   /** Unknown external effects end at the native batch boundary, without a retry loop. */
   stopOnRecoveryBlock?:()=>boolean;
-  contextLayout?: 'stable-prefix-v1' | 'stable-prefix-v2' | 'stable-prefix-v3' | 'stable-prefix-v4' | 'stable-prefix-v5' | 'stable-prefix-v6' | 'stable-prefix-v7';
+  contextLayout?: 'stable-prefix-v1' | 'stable-prefix-v2' | 'stable-prefix-v3' | 'stable-prefix-v4' | 'stable-prefix-v5' | 'stable-prefix-v6' | 'stable-prefix-v7' | 'stable-prefix-v8';
   /** Host mandate rebuilt on restore, never compacted away; v7 keeps it before history. */
   taskContext?: string;
   /** Host-owned durable completion; checked after paired tool results are saved. */
@@ -428,7 +428,8 @@ export class AgentRunner {
         // A moving read window rewrites an already sent prefix. Native
         // compaction is the history boundary for stable-layout sessions.
         const messages = opts.contextLayout ? [...projected] : projectRecallHistory(projected);
-        const sharedLayout = opts.contextLayout === 'stable-prefix-v7';
+        const splitIdentity=opts.contextLayout==='stable-prefix-v8';
+        const sharedLayout = splitIdentity || opts.contextLayout === 'stable-prefix-v7';
         const compactTail = sharedLayout || opts.contextLayout === 'stable-prefix-v3' || opts.contextLayout === 'stable-prefix-v4' || opts.contextLayout === 'stable-prefix-v5' || opts.contextLayout === 'stable-prefix-v6';
         const prefix: typeof messages = [];
         const tail: string[] = [];
@@ -441,7 +442,10 @@ export class AgentRunner {
           // closing change the callable tools, not this context segment.
           const hasWorkspace = (sharedLayout ? declared : api.getActiveTools()).some(name => WORKSPACE_TOOLS.has(name));
           const task = compactHostTaskContext(hasWorkspace ? opts.cwd : undefined, opts.taskContext);
-          if (task) {
+          if(splitIdentity){
+            prefix.push(...sharedHostContext(hasWorkspace?opts.cwd:undefined,opts.taskContext,opts.assignmentContext)
+              .map(item=>({role:'custom' as const,...item,display:false,timestamp:0})));
+          }else if (task) {
             if(sharedLayout)prefix.push({role:'custom',customType:'host_task_context',display:false,timestamp:0,content:task});
             else append('host_task_context', task);
           }
@@ -458,7 +462,7 @@ export class AgentRunner {
         // Revalidate the authoritative version at each request. The original PI
         // transcript stays intact, and an actual revision invalidates this prefix once.
         const fixed=await opts.contextPrefix?.();
-        if(opts.assignmentContext)prefix.unshift({role:'custom',customType:'host_assignment',display:false,timestamp:0,content:opts.assignmentContext});
+        if(opts.assignmentContext&&!splitIdentity)prefix.unshift({role:'custom',customType:'host_assignment',display:false,timestamp:0,content:opts.assignmentContext});
         if(fixed)prefix.unshift({role:'custom',customType:'host_context_prefix',display:false,timestamp:0,content:fixed});
         messages.unshift(...prefix);
         if(opts.settlementTools){
@@ -1140,7 +1144,7 @@ export class AgentRunner {
     });
     return {...systemPromptSize(this.session.systemPrompt, tools),context_layout:this.opts.contextLayout??'legacy',
       tool_declarations:'all_authorized',
-      host_task_context:{...textSize(this.opts.contextLayout?hostTaskContext(this.opts.cwd,this.opts.taskContext):''),source:this.opts.contextLayout==='stable-prefix-v7'?'host_context_prefix':'host_request_tail'},
+      host_task_context:{...textSize(this.opts.contextLayout?hostTaskContext(this.opts.cwd,this.opts.taskContext):''),source:['stable-prefix-v7','stable-prefix-v8'].includes(this.opts.contextLayout??'')?'host_context_prefix':'host_request_tail'},
       assignment_context:{...textSize(this.opts.assignmentContext??''),source:'after_shared_task_prefix'},
       boundary_mode:this.opts.persistBoundaryContext?'native_snapshot_on_change':'request_tail'};
   }

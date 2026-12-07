@@ -9,6 +9,15 @@ export function compactHostTaskContext(cwd?: string, mandate?: string): string {
   return JSON.stringify({ ...(cwd ? {cwd,platform:process.platform} : {}), ...(mandate ? {task:mandate.trim()} : {}) });
 }
 
+/** Shared material precedes child identity; cwd is deliberately outside system. */
+export function sharedHostContext(cwd?:string,mandate?:string,assignment?:string) {
+  return [
+    {customType:'host_task_context',content:compactHostTaskContext(undefined,mandate)},
+    {customType:'host_assignment',content:assignment??''},
+    {customType:'host_execution_context',content:compactHostTaskContext(cwd)},
+  ].filter(item=>item.content);
+}
+
 function canonical(value:unknown):unknown {
   if(Array.isArray(value))return value.map(canonical);
   if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([key,item])=>[key,canonical(item)]));

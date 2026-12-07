@@ -53,7 +53,7 @@ async function createAdmittedRunner(db:Database,taskID:number,role:string,option
   const servers=await db.query('SELECT id,name FROM mcp_servers WHERE name=ANY($1::text[])',[options.mcpEntries.map(e=>e.name)]);
   options={...options,resourceServers:new Map(servers.rows.map(r=>[String(r.name),Number(r.id)]))};
  }
- if(options.systemPrompt)options={...options,systemPrompt:options.systemPrompt+seriesRuntimeToolPrompt(role,options.cwd,options.toolAllowlist??[])};
+ if(options.systemPrompt)options={...options,systemPrompt:options.systemPrompt+seriesRuntimeToolPrompt(role,options.cwd,options.toolAllowlist??[],!!options.contextLayout)};
 
  if (options.nativeActivity && options.turnID && (conversationID || taskID > 0)) {
   options = { ...options, writeWorkspaceFile: trackWorkspaceFileWrites(db, {

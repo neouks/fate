@@ -497,9 +497,11 @@ async function runPlannerSession(input:PlannerRoundInput,history?:PlannerHistory
       const needs=await contextNeedBoundary(ctx);
       const hints = await priorityHintContext(ctx);
       if (hints) delete state.active_hints;
-      return hints+'\n【宿主当前状态，优先于历史摘要】\n'+JSON.stringify({task_goal:task.goal??goal,task_status:task.display_status,...state})+
-        '\n【证据与方向索引】\n'+JSON.stringify({...plannerConvergenceContext(convergence),...(followUps.total?{follow_ups:directionFollowUpContext(followUps)}:{})})+'\n'+needs+
-        (waiting.length?'\nwaiting_for_input 正在等待用户回答；不要重复派单或因等待而纠偏。':'');
+      return JSON.stringify({priority_hints:hints,
+        current:{task_goal:task.goal??goal,task_status:task.display_status,...state},
+        evidence_index:{...plannerConvergenceContext(convergence),...(followUps.total?{follow_ups:directionFollowUpContext(followUps)}:{})},
+        context_needs:needs,
+        waiting_instruction:waiting.length?'waiting_for_input 正在等待用户回答；不要重复派单或因等待而纠偏。':''});
     },
     agentDir: path.join(dataDir, "pi-agent"),
     modelRuntime: model.modelRuntime,
