@@ -115,12 +115,8 @@ function configuredStreams(module:unknown,profile:ProfileLike,api:string,transpo
         const body=applyDeepSeekThinking(next as Record<string,unknown>,profile,original,api);
         const requested=Number(original.maxTokens);
         const explicitLimit=Number.isFinite(requested)&&requested>0;
-        if (!explicitLimit && !profile.maxTokens && !profile.detectedMaxTokens && api === 'anthropic-messages' && !policy.deepseek) {
-          if(profile.streaming!==false)observe?.(body);
-          return body;
-        }
         const limit = explicitLimit
-          ? Math.min(requested, policy.outputLimit ?? requested)
+          ? Math.min(requested, policy.outputCeiling ?? requested)
           : policy.outputLimit;
         const result = { ...body };
         const nativeField=['max_tokens','max_completion_tokens','max_output_tokens'].find(key=>Object.hasOwn(body,key));
@@ -128,6 +124,13 @@ function configuredStreams(module:unknown,profile:ProfileLike,api:string,transpo
         if (limit !== null) {
           const field=profile.maxTokensField?.trim()||nativeField||(api==='anthropic-messages'?'max_tokens':api==='openai-responses'?'max_output_tokens':'max_completion_tokens');
           result[field] = limit;
+          // Anthropic's native adapter may have budgeted thinking against the
+          // larger model capability. Keep it valid after the host output cap.
+          const thinking=result.thinking as {type?:string;budget_tokens?:number}|undefined;
+          if(api==='anthropic-messages'&&thinking?.type==='enabled'&&typeof thinking.budget_tokens==='number'){
+            if(limit<=1024)throw new Error('启用思考时输出预算必须大于 1024 token');
+            result.thinking={...thinking,budget_tokens:Math.min(thinking.budget_tokens,Math.max(1024,limit-1024))};
+          }
         }
         if(profile.streaming!==false)observe?.(result);
         return result;

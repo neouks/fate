@@ -35,9 +35,13 @@ export function profilePolicy(p: ProfilePolicyInput) {
   const effort = deepseek ? ['max','ultra'].includes(requested!) ? 'max' : ['low','minimal'].includes(requested!) ? 'low' : 'high' : requested!;
   const level = mode === 'disabled' || mode === 'default' && !deepseek ? 'off'
     : ['max','ultra'].includes(effort) ? 'xhigh' : effort;
-  return {version:'profile-v2', deepseek, mode, effort, level:level as 'off'|'minimal'|'low'|'medium'|'high'|'xhigh',
+  const capability=(p.detectedMaxTokens??0)>0?p.detectedMaxTokens!:null;
+  const outputCeiling=p.maxTokens>0?Math.min(p.maxTokens,capability??p.maxTokens):capability;
+  // A catalogue capability is a ceiling, never a business output budget.
+  const defaultBudget=p.maxTokens>0?p.maxTokens:8192;
+  return {version:'profile-v3', deepseek, mode, effort, level:level as 'off'|'minimal'|'low'|'medium'|'high'|'xhigh',
     contextWindow:p.contextWindowK > 0 ? p.contextWindowK * 1000 : 128_000,
-    outputLimit:p.maxTokens > 0 ? p.maxTokens : (p.detectedMaxTokens ?? 0) > 0 ? p.detectedMaxTokens! : deepseek || p.format === 'anthropic' ? 8192 : null,
+    outputLimit:Math.min(defaultBudget,outputCeiling??defaultBudget),outputCeiling,
     application:'next_session', rateScope:'profile', legacyThinking:legacy};
 }
 export function validateProfilePolicy(p: ProfilePolicyInput) {

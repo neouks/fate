@@ -39,10 +39,15 @@ test('does not report a context window as the output limit', async t => {
   assert.deepEqual(result, { ok: true, max_tokens: null });
 });
 
-test('detected model limit applies only when no custom limit is selected', () => {
+test('model capability caps the budget without becoming the default budget', () => {
   const profile = { model: 'example', format: 'openai', contextWindowK: 128,
     detectedMaxTokens: 12000, maxTokens: 0 };
-  assert.equal(profilePolicy(profile).outputLimit, 12000);
+  assert.equal(profilePolicy(profile).outputLimit, 8192);
+  assert.equal(profilePolicy(profile).outputCeiling,12000);
   assert.equal(profilePolicy({ ...profile, maxTokens: 4096 }).outputLimit, 4096);
-  assert.equal(profilePolicy({ ...profile, detectedMaxTokens: 0 }).outputLimit, null);
+  assert.equal(profilePolicy({ ...profile, detectedMaxTokens: 0 }).outputLimit, 8192);
+  assert.equal(profilePolicy({ ...profile, detectedMaxTokens: 393216 }).outputLimit,8192);
+  assert.equal(profilePolicy({ ...profile, detectedMaxTokens: 1024 }).outputLimit,1024);
+  assert.equal(profilePolicy({ ...profile, maxTokens:16384 }).outputLimit,12000);
+  assert.equal(profilePolicy({ ...profile, maxTokens:4096 }).outputCeiling,4096);
 });

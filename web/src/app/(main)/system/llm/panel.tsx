@@ -257,7 +257,7 @@ function ProfileSheet({
   const [poolExclude, setPoolExclude] = React.useState(false);
   const [supportsImages,setSupportsImages]=React.useState(false);
   const [streaming, setStreaming] = React.useState(true); // true=流式(默认);false=非流式
-  const [maxTokens, setMaxTokens] = React.useState("0"); // 单次回复输出上限;0=不发送
+  const [maxTokens, setMaxTokens] = React.useState("0"); // 0 使用平台默认预算，检测值仅作能力上限。
   const [tokenMode, setTokenMode] = React.useState<'default' | 'custom'>('default');
   const [detection, setDetection] = React.useState<{key: string; value: number | null; source?: string; error?: string} | null>(null);
   const [detecting, setDetecting] = React.useState(false);
@@ -681,7 +681,7 @@ function ProfileSheet({
             </div>
             <Tabs value={tokenMode} onValueChange={value => setTokenMode(value as 'default' | 'custom')}>
               <TabsList className="w-full">
-                <TabsTrigger value="default" className="flex-1">模型默认</TabsTrigger>
+                <TabsTrigger value="default" className="flex-1">平台默认</TabsTrigger>
                 <TabsTrigger value="custom" className="flex-1">自定义</TabsTrigger>
               </TabsList>
             </Tabs>
@@ -690,7 +690,7 @@ function ProfileSheet({
               <Input id="p-max-tokens" type="number" min={1} step={1} value={maxTokens}
                 onChange={event => setMaxTokens(event.target.value)} placeholder="输入 token 数" />
             </div>}
-            <p className="text-muted-foreground text-xs">默认模式使用检测值；供应商未提供时沿用现有协议默认行为。上下文窗口是模型总容量，与输出上限不同。</p>
+            <p className="text-muted-foreground text-xs">普通请求默认最多 8,192 token，检测值较小时取较小值。检测值表示模型能力，不会自动扩大默认预算；摘要等专用请求可单独设限。自定义上限约束所有请求。上下文窗口与输出预算分别设置。</p>
             <div className="flex flex-col items-stretch gap-4 border-t pt-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="grid gap-0.5">
                 <Label className="text-sm">上限字段名</Label>
