@@ -347,12 +347,12 @@ function ProfileSheet({
       if (r.ok && r.models && r.models.length > 0) {
         setModels(r.models);
         setModelsOpen(true);
-        toast.success(`已加载 ${r.models.length} 个模型`, { duration: 1000 });
+        toast.success(`已加载 ${r.models.length} 个模型`);
       } else {
-        toast.error(`加载模型失败：${r.error ?? "未获取到模型"}`, { duration: 1000 });
+        toast.error(`加载模型失败：${r.error ?? "未获取到模型"}`);
       }
     } catch (e) {
-      toast.error(`加载模型出错：${(e as Error).message}`, { duration: 1000 });
+      toast.error(`加载模型出错：${(e as Error).message}`);
     } finally {
       setLoadingModels(false);
     }
@@ -362,7 +362,7 @@ function ProfileSheet({
     try {
       const r=await api.previewLLM({model,format,thinking_type:toStore(thinkingType),reasoning_effort:toStore(effort),context_window_k:Number(cw),max_tokens:tokenMode === 'custom' ? Number(maxTokens) : 0,detected_max_tokens:detectedMaxTokens,
         max_tokens_field:format==='openai'?toStore(maxTokensField):'',streaming,supports_images:supportsImages,rate_per_second:Number(rps),rate_per_minute:Number(rpm),session_header_key:sessionHeaderKey.trim(),proxy:proxy.trim()});
-      toast.info('实际配置 · 下次会话装配生效', {duration:12000,description:`思考：${r.mode==='disabled'?'关闭':r.mode==='default'?'供应商默认':r.effort}；窗口 ${r.contextWindow/1000}K；输出上限 ${r.outputLimit??'供应商默认'}；字段 ${r.outputField}；${r.streaming?'流式':'非流式'}；请求间隔至少 ${Math.ceil(r.minRequestIntervalMs)}ms。窗口是本地容量声明，未验证供应商容量。`});
+      toast.info('实际配置 · 下次会话装配生效', {description:`思考：${r.mode==='disabled'?'关闭':r.mode==='default'?'供应商默认':r.effort}；窗口 ${r.contextWindow/1000}K；输出上限 ${r.outputLimit??'供应商默认'}；字段 ${r.outputField}；${r.streaming?'流式':'非流式'}；请求间隔至少 ${Math.ceil(r.minRequestIntervalMs)}ms。窗口是本地容量声明，未验证供应商容量。`});
     } catch(e) {toast.error(`配置无效：${(e as Error).message}`);}
   }
 
@@ -389,11 +389,10 @@ function ProfileSheet({
       if (r.ok)
         toast.success(`连接成功 · ${r.latency_ms ?? "?"}ms · ${r.model ?? model}`, {
           description: `文本连通性通过；不代表限速、候补、图片或完整窗口已验证。${r.reply ? `回复：${r.reply}` : ""}`,
-          duration: 1000,
         });
-      else toast.error(`连接失败：${r.error ?? "未知"}`, { duration: 1000 });
+      else toast.error(`连接失败：${r.error ?? "未知"}`);
     } catch (e) {
-      toast.error(`测试出错：${(e as Error).message}`, { duration: 1000 });
+      toast.error(`测试出错：${(e as Error).message}`);
     } finally {
       setTesting(false);
     }

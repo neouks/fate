@@ -42,6 +42,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
         },
       }}
       {...props}
+      duration={1000}
     />
   )
 }

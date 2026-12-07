@@ -947,11 +947,10 @@ function CompanyAvatar({ name, logo }: { name: string; logo?: string }) {
   );
 }
 
-// 后端返回的 warnings 说的是既有数据问题（不是本次提交的行有错），保存本身已经
-// 成功。给更长的停留时间，因为它需要用户去处理具体的资产，扫一眼标题不够。
+// 后端返回的 warnings 说的是既有数据问题，保存本身已经成功。
 function showScopeWarnings(warnings?: string[]) {
   for (const warning of warnings ?? []) {
-    toast.warning(warning, { duration: 15000 });
+    toast.warning(warning);
   }
 }
 
