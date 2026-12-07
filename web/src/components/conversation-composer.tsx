@@ -26,7 +26,7 @@ export function ConversationComposer({
     <ComposerBusyContext value={setCompacting}>
       <div className="conversation-composer task-composer" data-compacting={compacting}>
         {attachments}
-        <InputGroup className="has-disabled:opacity-100" inert={compacting}>
+        <InputGroup className="h-auto min-h-14 has-disabled:opacity-100" inert={compacting}>
           {editor}
           {actions && <InputGroupAddon align="inline-end">{actions}</InputGroupAddon>}
         </InputGroup>

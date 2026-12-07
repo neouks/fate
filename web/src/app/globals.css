@@ -1090,6 +1090,10 @@ html.dark[data-theme-preset="default"] {
 .conversation-composer { max-width: 1140px; padding: 10px 16px 12px; }
 .conversation-composer [data-slot="input-group"] { min-height: 54px; flex-direction: row; align-items: center; border-radius: 16px; padding: 4px 10px 4px 14px; border-color: var(--border); background: var(--background); box-shadow: 0 1px 2px color-mix(in srgb,var(--foreground) 5%,transparent), 0 4px 18px color-mix(in srgb,var(--foreground) 3%,transparent); }
 .conversation-composer [data-slot="input-group-control"] { min-height: 42px; font-size: 14px; line-height: 1.5; padding: 10px 0; resize: none; }
+.conversation-composer [data-slot="input-group"] { height: auto; max-height: 200px; overflow: hidden; }
+.conversation-composer [data-slot="input-group-control"] { display: block; width: 100%; min-width: 0; max-height: 176px; overflow-y: auto; overflow-wrap: anywhere; }
+.conversation-composer [data-slot="input-group"] > .flex-1 { min-width: 0; max-height: 176px; overflow: hidden; }
+.conversation-composer [data-slot="input-group"] > .flex-1 [data-slot="input-group-control"] { max-height: 176px; }
 .conversation-composer [data-slot="input-group-addon"][data-align="inline-end"] { padding: 0 0 0 12px; align-self: flex-end; margin-bottom: 6px; flex-shrink: 0; }
 .conversation-composer [data-slot="input-group-addon"] button.composer-send,
 .conversation-composer [data-slot="input-group-addon"] button[aria-label="发送"] { min-width: 72px; height: 34px; border-radius: 10px; background: var(--muted); color: var(--muted-foreground); font-size: 13px; font-weight: 600; padding-inline: 12px; opacity: 1; }
