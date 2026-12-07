@@ -117,7 +117,7 @@ const GUARD_SKIP_TOOLS = new Set([
   "graph_overview", "node_detail", "search_worker_traces", "get_worker_trace", "traffic_search",
   "asset_search", "asset_get", "list_findings", "list_assets", "list_untested_assets", "todo_write",
 ]);
-const PAUSED_REPORTER_TOOLS = new Set(['get_finding', 'update_finding_report', 'bind_finding_traffic']);
+const INTERACTIVE_ROLES = new Set(['mainagent','chat','auto','pentest','reporter']);
 
 export function workerIntentToolRestriction(allowedTools: readonly string[] | undefined, g: ToolGuardContext) {
   if (g.toolName==='ask_user' || !allowedTools || allowedTools.includes(g.toolName) || GUARD_SKIP_TOOLS.has(g.toolName) ||
@@ -225,15 +225,14 @@ export async function executionTools(ctx:ToolRunContext,cwd:string,input:{egress
   return {tools,
     names:interactive?TERMINAL_TOOLS:[],extensions:interactive?[terminalExtension(cwd,env,input.signal,shell)]:[]};
 }
-/** Main and Planner use the same execution lifecycle boundary as Worker. */
+/** Scheduler runs stop with the task; user-owned conversations retain their tools. */
 export function roleExecutionGuard(ctx:ToolRunContext,extra?:ToolGuard):ToolGuard{
   return async g=>{
     await ctx.hooks.assertOwnership?.(ctx.db);
     const decision=await extra?.(g);if(decision?.block)return decision;
     if(g.toolName==='ask_user'||GUARD_SKIP_TOOLS.has(g.toolName)||['read','read_tool_output','read_attachment','traffic_body','shell_read','shell_list','shell_close'].includes(g.toolName))return;
     const task=await ctx.db.tasks().getTask(ctx.taskID);
-    if(task?.paused && !task.queued && !['done','failed','timeout','stopped'].includes(task.status) &&
-      ctx.role==='reporter' && PAUSED_REPORTER_TOOLS.has(g.toolName))return;
+    if(task && INTERACTIVE_ROLES.has(ctx.role) && (ctx.role==='mainagent'||ctx.conversationID!==undefined))return;
     if(!task||task.paused||task.queued||['done','failed','timeout','stopped'].includes(task.status))return {block:true,reason:'任务已暂停或结束，不能执行新操作'};
 
   };

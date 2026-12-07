@@ -12,7 +12,9 @@ type GateDecision = { allowed: true } | { allowed: false; status: number; messag
 export async function authorizeTaskRequest(db: Database, taskID: number, host: string, port=443,scope=''): Promise<void> {
   try {
     const task=await db.tasks().getTask(taskID);
-    if(!task||task.paused||task.queued||['done','failed','stopped','timeout'].includes(task.status))throw new Error('任务已暂停、终止或不可执行');
+    if(!task)throw new Error('任务不存在或不可执行');
+    const inactive=task.paused||task.queued||['done','failed','stopped','timeout'].includes(task.status);
+    if(inactive&&!scope.startsWith('main:')&&!scope.startsWith('conversation:'))throw new Error('任务已暂停、终止或不可执行');
     const worker=/^worker:(\d+)(?::(.+))?$/.exec(scope);
     if(worker){
       const intent=await db.exploration(task.exploration_id).getNode(Number(worker[1]));
@@ -25,7 +27,8 @@ export async function authorizeTaskRequest(db: Database, taskID: number, host: s
       const planner=/^planner:(.+)$/.exec(scope);
       if(planner&&!(await db.query('SELECT 1 FROM engine_task_leases WHERE task_id=$1 AND token=$2 AND expires_at>clock_timestamp()',[taskID,planner[1]])).rowCount)throw new Error('Planner 租约已失效');
       const conversation=/^conversation:(\d+):(.+)$/.exec(scope);
-      if(conversation&&!(await db.query('SELECT 1 FROM runtime_session_leases WHERE key=$1 AND token=$2 AND expires_at>clock_timestamp() AND NOT stop_requested',[`conversation:${conversation[1]}`,conversation[2]])).rowCount)throw new Error('会话租约已失效');
+      if(scope.startsWith('conversation:')&&(!conversation||!(await db.query(`SELECT 1 FROM runtime_session_leases l JOIN conversations c ON c.id=$3 AND c.task_id=$4
+        WHERE l.key=$1 AND l.token=$2 AND l.expires_at>clock_timestamp() AND NOT l.stop_requested`,[`conversation:${conversation[1]}`,conversation[2],Number(conversation[1]),taskID])).rowCount))throw new Error('会话租约已失效或不属于当前任务');
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
