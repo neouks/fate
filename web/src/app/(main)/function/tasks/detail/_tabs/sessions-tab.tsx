@@ -22,7 +22,6 @@ import { SourceTranscript } from "@/components/source-transcript";
 
 import {
   ArrowRightIcon,
-  SlidersHorizontalIcon,
   BrainIcon,
   CircleCheckIcon,
   CircleSlashIcon,
@@ -458,7 +457,7 @@ export function SessionsTab({
   taskId,
   visible = true,
   processOpen, onProcessOpenChange,
-  onOpenSettings,
+  onCurrentMainSegmentChange,
   workerExecutionAllowed = true,
 }: {
   taskId: string;
@@ -466,7 +465,7 @@ export function SessionsTab({
   processOpen: boolean;
   onProcessOpenChange: (open: boolean) => void;
   workerExecutionAllowed?: boolean;
-  onOpenSettings?:()=>void;
+  onCurrentMainSegmentChange?: (segment:number)=>void;
 }) {
   const humanInputs=useHumanInputs(taskId);
   const [auditFilter,setAuditFilter]=React.useState<AuditFilter>("all");
@@ -492,6 +491,7 @@ export function SessionsTab({
   // Main-agent conversation segments (newest-first); currentSeg is the writable one.
   const [mainSegs, setMainSegs] = React.useState<{ seq: number; created_at: string }[]>([{ seq: 0, created_at: "" }]);
   const [currentSeg, setCurrentSeg] = React.useState(0);
+  React.useEffect(()=>onCurrentMainSegmentChange?.(currentSeg),[currentSeg,onCurrentMainSegmentChange]);
   const [creatingMain, setCreatingMain] = React.useState(false);
   const [confirmNewMain, setConfirmNewMain] = React.useState(false);
   // Per-session lazily-loaded caches, keyed by session_key (main | plan | intent:<id>).
@@ -1542,7 +1542,6 @@ export function SessionsTab({
       leading={<>
 
 
-                    {onOpenSettings && <InputGroupButton size="icon-sm" variant="ghost" onClick={onOpenSettings} aria-label="打开任务设置"><SlidersHorizontalIcon/></InputGroupButton>}
                     <InputGroupButton
                       size="icon-xs"
                       variant="ghost"
@@ -1582,7 +1581,7 @@ export function SessionsTab({
                     )}
       </>}
       footer={<TaskSessionFooter key={`${taskId}:${mainKey}`} taskId={taskId} session={mainKey} draft={input}
-        running={mainSeg===currentSeg && !!mainBusy} readOnly={mainSeg!==currentSeg} />}
+        running={mainSeg===currentSeg && !!mainBusy} readOnly={mainSeg!==currentSeg} showModelPicker={false} />}
     />
   );
   const agentList=(

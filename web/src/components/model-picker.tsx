@@ -30,6 +30,7 @@ export function ModelPicker({
   disabled,
   placeholder,
   showProfileName = false,
+  side = "top",
   onChange,
 }: {
   profiles: LLMProfile[];
@@ -38,6 +39,7 @@ export function ModelPicker({
   disabled?: boolean;
   placeholder?: string;
   showProfileName?: boolean;
+  side?: "top" | "bottom";
   onChange: (value: string) => void;
 }) {
   const [open, setOpen] = React.useState(false);
@@ -88,7 +90,7 @@ export function ModelPicker({
           </span>
         </Button>
       </PopoverTrigger>
-      <PopoverContent side="top" align="start" className="model-picker-menu">
+      <PopoverContent side={side} align="start" className="model-picker-menu">
         <Command>
           <CommandInput placeholder="筛选模型…" aria-label="筛选模型" />
           <CommandList>

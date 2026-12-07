@@ -15,7 +15,6 @@ import {
   BugIcon,
   NetworkIcon,
   ArrowLeftRightIcon,
-  Settings2Icon,
   ArchiveIcon,
   ArrowLeftIcon,
   CheckIcon,
@@ -40,6 +39,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
+import { ModelPicker } from "@/components/model-picker";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
@@ -101,6 +101,41 @@ function TaskDetailLoading() {
   );
 }
 
+function TaskHeaderModel({taskId,segment,profiles}:{taskId:string;segment:number;profiles:LLMProfile[]}) {
+  const session=`main:${segment}`;
+  const [selection,setSelection]=React.useState<{session:string;selected:number|null;resolved?:number}|null>(null);
+  const [busy,setBusy]=React.useState(false);
+  const [error,setError]=React.useState("");
+  const load=React.useCallback(async()=>{
+    const result=await api.taskSessionModel(taskId,session);
+    setSelection({session,selected:result.profile_id,resolved:result.resolution.profile_id});
+    setError("");
+  },[taskId,session]);
+  React.useEffect(()=>{
+    let active=true;
+    void load().catch(e=>{if(active)setError((e as Error).message);});
+    const timer=setInterval(()=>{if(!document.hidden)void load().catch(()=>{});},30_000);
+    return ()=>{active=false;clearInterval(timer);};
+  },[load]);
+  const current=selection?.session===session?selection:null;
+  const resolved=profiles.find(profile=>String(profile.id)===String(current?.resolved));
+  async function change(value:string){
+    if(busy)return;
+    setBusy(true);
+    try {
+      await api.setTaskSessionModel(taskId,session,value==="default"?null:Number(value));
+      await load();
+      toast.success("模型已切换，将从下一次对话生效");
+    } catch(e) {toast.error(`切换模型失败：${(e as Error).message}`);}
+    finally {setBusy(false);}
+  }
+  return <div className="task-header-model min-w-0" title={error||`当前主会话 ${segment+1} 的模型配置`}>
+    <ModelPicker profiles={profiles} value={String(current?.selected??"default")} resolved={resolved}
+      placeholder={error?"模型暂不可用":current?"选择模型":"读取模型…"} showProfileName side="bottom"
+      disabled={busy||!current} onChange={value=>void change(value)} />
+  </div>;
+}
+
 function TaskDetailInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -152,6 +187,7 @@ function TaskDetailInner() {
     };
   }, [id]);
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
+  const [mainSegment,setMainSegment] = React.useState(0);
   const [archiving, setArchiving] = React.useState(false);
 
   React.useEffect(() => {
@@ -334,6 +370,7 @@ function TaskDetailInner() {
           </TabsList>
         </Tabs>
         <div className="task-header-actions flex shrink-0 items-center justify-end gap-1">
+          <TaskHeaderModel taskId={id} segment={mainSegment} profiles={profiles} />
           <span className="inline-flex">
             <StatusBadge domain="task" value={task.status} dot />
           </span>
@@ -346,9 +383,6 @@ function TaskDetailInner() {
           >
             {controlling ? <Spinner /> : controlIcon}
             <span className="hidden sm:inline">{controlling ? "等待确认" : controlLabel}</span>
-          </Button>
-          <Button variant="ghost" size="icon-sm" aria-label="任务设置" onClick={() => navigate({ panel: "settings" })}>
-            <Settings2Icon />
           </Button>
           <Button asChild variant="ghost" size="icon-sm">
             <Link href={`/function/llm-records?task=${encodeURIComponent(id)}`} aria-label="任务 LLM 录制">
@@ -385,7 +419,7 @@ function TaskDetailInner() {
             visible={tab === "sessions" && section === "chat"}
             processOpen={processOpen && tab === "sessions" && section === "chat" && panel !== "settings"}
             onProcessOpenChange={setProcessOpen}
-            onOpenSettings={()=>navigate({panel:"settings"})}
+            onCurrentMainSegmentChange={setMainSegment}
             workerExecutionAllowed={!task.paused && !task.queued && !task.pause_pending && task.status === "running"}
           />
           </div>

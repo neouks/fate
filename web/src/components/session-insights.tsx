@@ -423,12 +423,14 @@ export function TaskSessionFooter({
   draft,
   running,
   readOnly = false,
+  showModelPicker = true,
 }: {
   taskId: string;
   session: string;
   draft: string;
   running: boolean;
   readOnly?: boolean;
+  showModelPicker?: boolean;
 }) {
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [selection, setSelection] = React.useState<{
@@ -487,14 +489,14 @@ export function TaskSessionFooter({
   }
   return (
     <>
-      <ModelPicker
+      {showModelPicker && <ModelPicker
         profiles={profiles}
         value={String(current?.profileId ?? "default")}
         resolved={profile}
         placeholder={error ? "模型暂不可用" : pendingLabel}
         disabled={busy || readOnly || !current || Boolean(error)}
         onChange={(v) => void change(v)}
-      />
+      />}
       <SessionControls
         target={{ taskId, session }}
         running={running}
