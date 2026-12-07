@@ -19,27 +19,33 @@ export function ServerFilePicker({value,onSelect,disabled}:{value:string;onSelec
   const [error,setError]=React.useState("");
   const [selected,setSelected]=React.useState("");
   const request=React.useRef<AbortController|null>(null);
+  const selectedButton=React.useRef<HTMLButtonElement|null>(null);
   const load=React.useCallback(async (dir:string,offset=0)=>{
     request.current?.abort();
     const controller=new AbortController();request.current=controller;
-    setBusy(true);setError("");setSelected("");
+    setBusy(true);setError("");
+    if(!offset){setSelected("");setListing(null);}
     try {
       const result=await api.toolFiles(dir,offset,controller.signal);
       if(controller.signal.aborted)return;
       setListing(previous=>offset&&previous?.directory===result.directory
-        ? {...result,entries:[...previous.entries,...result.entries]} : result);
+        ? {...result,selected_file:previous.selected_file,entries:[...previous.entries,...result.entries]} : result);
       setDirectory(result.directory);
+      if(!offset)setSelected(result.selected_file?.path??"");
     }catch(e){if(!controller.signal.aborted)setError((e as Error).message);}
     finally{if(!controller.signal.aborted)setBusy(false);}
   },[]);
   React.useEffect(()=>{
     if(open) {
       setListing(null);
-      const parent=value?value.replace(/[\\/][^\\/]+$/,""):"";
-      void load(/^[A-Za-z]:$/.test(parent)?`${parent}\\`:parent || (value.startsWith("/")?"/":""));
+      setDirectory(value);
+      void load(value);
     }
     return ()=>request.current?.abort();
   },[open,value,load]);
+  React.useEffect(()=>{selectedButton.current?.scrollIntoView({block:"nearest"});},[selected]);
+  const entries=listing?.selected_file&&!listing.entries.some(entry=>entry.path===listing.selected_file!.path)
+    ? [listing.selected_file,...listing.entries] : listing?.entries;
 
   return <>
     <Button type="button" variant="outline" disabled={disabled} onClick={()=>setOpen(true)}>
@@ -52,9 +58,9 @@ export function ServerFilePicker({value,onSelect,disabled}:{value:string;onSelec
           <DialogDescription>浏览运行 Fate 的服务器文件，选择后保存绝对路径；不会上传或复制文件。</DialogDescription>
         </DialogHeader>
         <Field>
-          <FieldLabel htmlFor="tool-file-directory">目录</FieldLabel>
+          <FieldLabel htmlFor="tool-file-directory">目录或文件绝对路径</FieldLabel>
           <div className="flex gap-2">
-            <Input id="tool-file-directory" disabled={busy} value={directory} onChange={e=>setDirectory(e.target.value)}
+            <Input id="tool-file-directory" disabled={busy} value={directory} placeholder="粘贴完整文件路径可直接定位并选中" onChange={e=>{setDirectory(e.target.value);setSelected("");}}
               onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();void load(directory);}}} />
             <Button type="button" disabled={busy} onClick={()=>void load(directory)}>打开</Button>
           </div>
@@ -67,7 +73,7 @@ export function ServerFilePicker({value,onSelect,disabled}:{value:string;onSelec
         </div>
         {error&&<p role="alert" className="text-destructive">{error}</p>}
         <div className="flex max-h-72 min-h-32 flex-col gap-1 overflow-auto rounded-md border p-2" aria-busy={busy}>
-          {listing?.entries.map(entry=><Button key={entry.path} type="button" variant={selected===entry.path?"secondary":"ghost"}
+          {entries?.map(entry=><Button key={entry.path} ref={selected===entry.path?selectedButton:undefined} type="button" variant={selected===entry.path?"secondary":"ghost"}
             className="justify-start" disabled={busy} aria-pressed={entry.kind==='file'?selected===entry.path:undefined}
             onClick={()=>entry.kind==='directory'?void load(entry.path):setSelected(entry.path)}>
             {entry.kind==='directory'?<FolderIcon data-icon="inline-start" />:<FileIcon data-icon="inline-start" />}

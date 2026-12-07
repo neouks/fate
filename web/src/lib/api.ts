@@ -1039,7 +1039,7 @@ export const api = {
   resetTool: (key: string) => post<{ ok: boolean }>(`/tools/${key}/reset`, {}),
   // custom tools (自定义工具)
   toolFiles: (directory = "", offset = 0, signal?: AbortSignal) =>
-    http<{directory: string; parent: string | null; home: string; entries: {name: string; path: string; kind: "file" | "directory"}[]; next_offset: number | null}>(
+    http<{directory: string; parent: string | null; home: string; selected_file: {name: string; path: string; kind: "file"} | null; entries: {name: string; path: string; kind: "file" | "directory"}[]; next_offset: number | null}>(
       `/tools/custom/files?${new URLSearchParams({directory, offset: String(offset)})}`, {signal}),
   createCustomTool: (
     t: Pick<

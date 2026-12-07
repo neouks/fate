@@ -103,10 +103,26 @@ test('file picker navigates directories, follows file links and paginates withou
   assert.equal(first.next_offset,200);assert.ok(first.entries.some((e:any)=>e.kind==='directory'&&e.name==='Child'));
   const second=(await list(h.dir,first.next_offset)).json();assert.equal(second.next_offset,null);
   const all=[...first.entries,...second.entries];assert.equal(all.length,205);
+  assert.equal(first.selected_file,null);
+  for(const name of ['File 000.sh','File 202.sh','linked.sh']){
+    const file=path.join(h.dir,name);
+    const located=await list(file);assert.equal(located.statusCode,200,located.body);
+    assert.equal(located.json().directory,h.dir);
+    assert.deepEqual(located.json().selected_file,{name,path:file,kind:'file'});
+    assert.deepEqual(located.json().entries,first.entries,'locating a file must not change pagination');
+    assert.equal(located.json().next_offset,first.next_offset);
+    assert.ok(!located.body.includes('private-contents'));
+  }
+  assert.ok(!first.entries.some((e:any)=>e.name==='File 202.sh'),'target exercises selection beyond page one');
   assert.equal(all.find((e:any)=>e.name==='linked.sh').kind,'file');assert.ok(!JSON.stringify(all).includes('private-contents'));
   assert.ok(all.every((e:any)=>path.isAbsolute(e.path)));
   assert.equal((await list(path.join(h.dir,'Child'))).json().entries.length,0);
   assert.equal((await list('relative')).statusCode,400);
   assert.equal((await list(h.dir,-1)).statusCode,400);
   assert.equal((await list(path.join(h.dir,'missing'))).statusCode,400);
+  assert.equal((await list(path.join(h.dir,'broken'))).statusCode,400);
+  const specialName="中文 工具 'quoted' #?.jar";
+  await writeFile(path.join(h.dir,specialName),'private-contents');
+  assert.deepEqual((await list(path.join(h.dir,specialName))).json().selected_file,
+    {name:specialName,path:path.join(h.dir,specialName),kind:'file'});
 });
