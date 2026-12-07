@@ -23,12 +23,12 @@ import { SourceTranscript } from "@/components/source-transcript";
 import {
   ArrowRightIcon,
   BrainIcon,
-  CircleCheckIcon,
+  CheckIcon,
   CircleSlashIcon,
-  CircleXIcon,
   ClockIcon,
   HistoryIcon,
   ListChecksIcon,
+  LoaderCircleIcon,
   Loader2Icon,
   PaperclipIcon,
   PauseIcon,
@@ -156,26 +156,26 @@ function sessionKeyOf(a: Activity): string {
 // this, so history responses can never clobber live records received meanwhile.
 const mergeBySeq = mergeConversationActivities;
 
-// statusIcon maps a session status to its icon. Worker terminal states are
-// distinct & color-coded: 完成(绿勾圈) / 取消停止(琥珀斜杠圈) / 出错(红叉圈) /
-// 步数耗尽(紫). running=蓝色转圈, pending(待领取)=灰时钟.
-function statusIcon(status: SessionStatus) {
-  switch (status) {
-    case "running": // 执行中
-      return <Loader2Icon className="size-3.5 animate-spin text-blue-500" />;
-    case "paused":
-      return <PauseIcon className="size-3.5 text-amber-500" />;
-    case "pending": // 待领取(open intent)
-      return <ClockIcon className="size-3.5 text-muted-foreground" />;
-    case "done": // 完成
-      return <CircleCheckIcon className="size-3.5 text-emerald-500" />;
-    case "stopped": // 取消/停止(被 planner 终止)
-      return <CircleSlashIcon className="size-3.5 text-amber-500" />;
-    case "blocked": // 出错
-      return <CircleXIcon className="size-3.5 text-red-500" />;
-    case "exhausted": // 步数耗尽(撞 max_turns)
-      return <ZapOffIcon className="size-3.5 text-violet-500" />;
-  }
+const sessionStatusIcons = {
+  running: { label: "执行中", icon: LoaderCircleIcon, color: "bg-sky-500/10 text-sky-700 dark:text-sky-300" },
+  paused: { label: "已暂停", icon: PauseIcon, color: "bg-amber-500/10 text-amber-700 dark:text-amber-300" },
+  pending: { label: "待领取", icon: ClockIcon, color: "bg-muted text-muted-foreground" },
+  done: { label: "已完成", icon: CheckIcon, color: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" },
+  stopped: { label: "已停止", icon: CircleSlashIcon, color: "bg-amber-500/10 text-amber-700 dark:text-amber-300" },
+  blocked: { label: "执行失败", icon: XIcon, color: "bg-red-500/10 text-red-700 dark:text-red-300" },
+  exhausted: { label: "步数耗尽", icon: ZapOffIcon, color: "bg-violet-500/10 text-violet-700 dark:text-violet-300" },
+} satisfies Record<SessionStatus, { label: string; icon: typeof CheckIcon; color: string }>;
+
+function statusIcon(status: SessionStatus, executionCancelled = false) {
+  const { label, icon: Icon, color } = executionCancelled
+    ? { label: "已取消执行", icon: CircleSlashIcon, color: "bg-violet-500/10 text-violet-700 dark:text-violet-300" }
+    : sessionStatusIcons[status];
+  return (
+    <span className={cn("inline-flex size-5 shrink-0 items-center justify-center rounded-full", color)}
+      role="img" aria-label={label} title={label}>
+      <Icon className={cn("size-3.5", status === "running" && !executionCancelled && "motion-safe:animate-spin")} strokeWidth={2.25} />
+    </span>
+  );
 }
 
 // fmtDuration renders an elapsed milliseconds span compactly (90s → 1m30s).
@@ -314,11 +314,11 @@ function SessionItem({
   executionCancelled?: boolean;
 }) {
   const icon = executionCancelled ? (
-    <CircleSlashIcon className="size-3.5 text-violet-400 dark:text-violet-300" />
+    statusIcon(s.status, true)
   ) : s.role === "worker" ? (
     statusIcon(s.status)
   ) : s.live ? (
-    <Loader2Icon className="size-3.5 animate-spin text-blue-500" />
+    statusIcon("running")
   ) : null;
 
   const cancellable =
@@ -348,7 +348,7 @@ function SessionItem({
         size="sm"
         className="h-auto min-w-0 flex-1 justify-start gap-1 px-2 py-1.5 text-left"
       >
-        {icon ?? <span className="size-3.5 shrink-0" />}
+        {icon ?? <span className="size-5 shrink-0" />}
         {s.intent_id && (
           <span className="shrink-0 rounded bg-muted px-1 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground">
             #{s.intent_id}
