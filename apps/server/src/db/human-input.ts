@@ -38,6 +38,13 @@ export async function listHumanInputs(db:Database,taskID:number,id?:string){
 export async function pendingHumanInputSources(db:Database,taskID:number){
  return (await db.query(`SELECT role,intent_id,main_seg FROM human_input_requests q WHERE task_id=$1 AND status='pending' AND (expires_at IS NULL OR expires_at>clock_timestamp()) AND (${live}) ORDER BY created_at`,[taskID])).rows;
 }
+export async function pendingHumanInputTaskIDs(db:Database,taskIDs:number[]):Promise<Set<number>>{
+ if(!taskIDs.length)return new Set();
+ const rows=(await db.query<{task_id:string}>(`SELECT DISTINCT q.task_id FROM human_input_requests q
+  WHERE q.task_id=ANY($1::bigint[]) AND q.status='pending'
+  AND (q.expires_at IS NULL OR q.expires_at>clock_timestamp()) AND (${live})`,[taskIDs])).rows;
+ return new Set(rows.map(row=>Number(row.task_id)));
+}
 export async function interruptHumanInputs(db:Database,runtimeID:string){
  const rows=await db.query("UPDATE human_input_requests SET status='interrupted',answer=NULL,updated_at=clock_timestamp() WHERE runtime_id=$1 AND (status='pending' OR (status='answered' AND delivered_at IS NULL)) RETURNING task_id",[runtimeID]);
  for(const id of new Set(rows.rows.map(r=>Number(r.task_id))))await changed(db,id);

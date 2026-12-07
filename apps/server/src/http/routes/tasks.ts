@@ -1,6 +1,7 @@
 import {registerHumanInputRoutes} from './human-input.js';
 import {registerGoalAcceptanceRoutes} from './goal-acceptance.js';
 import {taskListUsage} from '../../db/usage-ledger.js';
+import {pendingHumanInputTaskIDs} from '../../db/human-input.js';
 import {requireTaskGoal} from "../../agent/task-goal.js";
 import { taskProfiles } from "../../db/task-profiles.js";
 import {assetContextCTE} from '../../db/asset-query.js';
@@ -68,7 +69,7 @@ export function registerTaskRoutes(app: FastifyInstance): void {
     const result=paged?await tasks().listTasksPage({page:Math.max(1,Number(q.page)||1),pageSize:Math.min(100,Math.max(1,Number(q.page_size)||20)),q:q.q,status:q.status,category:q.category,sort:q.sort,direction:q.direction,recent:q.recent==='true'}):{tasks:await tasks().listTasks()};
     const list=result.tasks,ids=list.map(t=>t.id);
     // 派生位聚合：findings 四档 / goals 进度 / 在跑 / 最近活动 / 任务级 token。
-    const [snapshot,stateRows,activeSetting,agg,tokenRows]=await Promise.all([
+    const [snapshot,stateRows,activeSetting,agg,tokenRows,pendingInputTasks]=await Promise.all([
       executionSnapshots(app.db),
       app.db.query(`SELECT id,${DISPLAY_STATE_COLUMNS} FROM tasks WHERE id=ANY($1::bigint[])`,[ids]),
       app.db.platform().getSetting("active_task"),
@@ -81,6 +82,7 @@ export function registerTaskRoutes(app: FastifyInstance): void {
               EXTRACT(EPOCH FROM COALESCE((SELECT max(a.created_at) FROM activity a WHERE a.exploration_id=t.exploration_id), t.created_at))::bigint last_activity_unix
        FROM tasks t WHERE t.id=ANY($1::bigint[])`,[ids]),
       taskListUsage(app.db,ids),
+      pendingHumanInputTaskIDs(app.db,ids),
     ]);
     const states=new Map(stateRows.rows.map(r=>[Number(r.id),r]));
     const active=activeSetting??"";
@@ -89,6 +91,7 @@ export function registerTaskRoutes(app: FastifyInstance): void {
     const items=[];
     for(const t of list){
         const dto = await serializeTask(t,{snapshot,states});
+        dto["awaiting_user_input"] = pendingInputTasks.has(t.id);
         const a = aggRows.get(Number(t.id));
         if (a) {
           dto["findings"] = a["findings"];

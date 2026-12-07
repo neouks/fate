@@ -31,6 +31,7 @@ import {
   FolderInputIcon,
   GripVerticalIcon,
   Loader2Icon,
+  MessageCircleQuestionMarkIcon,
   PaperclipIcon,
   PauseIcon,
   PencilIcon,
@@ -1281,6 +1282,21 @@ const TaskRow = React.memo(function TaskRow({
       <TableCell className="font-medium">
         <div className="flex max-w-xs items-center gap-2">
           <TaskNameEditor task={task} onRename={onRename} />
+          {task.awaiting_user_input && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Link
+                  href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}&tab=sessions&section=chat`}
+                  className="relative inline-flex size-7 shrink-0 items-center justify-center rounded-sm text-primary hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  aria-label={`任务 #${task.id} 等待用户输入，查看对话`}
+                >
+                  <MessageCircleQuestionMarkIcon className="size-4" aria-hidden="true" />
+                  <span className="absolute right-0 top-0 size-1.5 rounded-full bg-destructive" aria-hidden="true" />
+                </Link>
+              </TooltipTrigger>
+              <TooltipContent>等待用户输入</TooltipContent>
+            </Tooltip>
+          )}
           {task.active && <StarIcon className="size-4 shrink-0 fill-amber-400 text-amber-400" />}
           {taskIsPinned(task) && <PinIcon className="text-primary size-4 shrink-0" aria-label="已置顶" />}
         </div>

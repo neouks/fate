@@ -24,5 +24,6 @@ CREATE TABLE IF NOT EXISTS human_input_requests (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS human_input_one_pending ON human_input_requests(runtime_id) WHERE status='pending';
 CREATE INDEX IF NOT EXISTS human_input_task_recent ON human_input_requests(task_id,created_at DESC);
+CREATE INDEX IF NOT EXISTS human_input_task_pending ON human_input_requests(task_id) WHERE status='pending';
 
 ALTER TABLE human_input_requests ADD COLUMN IF NOT EXISTS activity_id BIGINT;
