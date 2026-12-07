@@ -347,12 +347,12 @@ function ProfileSheet({
       if (r.ok && r.models && r.models.length > 0) {
         setModels(r.models);
         setModelsOpen(true);
-        toast.success(`已加载 ${r.models.length} 个模型`);
+        toast.success(`已加载 ${r.models.length} 个模型`, { duration: 1000 });
       } else {
-        toast.error(`加载模型失败：${r.error ?? "未获取到模型"}`);
+        toast.error(`加载模型失败：${r.error ?? "未获取到模型"}`, { duration: 1000 });
       }
     } catch (e) {
-      toast.error(`加载模型出错：${(e as Error).message}`);
+      toast.error(`加载模型出错：${(e as Error).message}`, { duration: 1000 });
     } finally {
       setLoadingModels(false);
     }
@@ -389,10 +389,11 @@ function ProfileSheet({
       if (r.ok)
         toast.success(`连接成功 · ${r.latency_ms ?? "?"}ms · ${r.model ?? model}`, {
           description: `文本连通性通过；不代表限速、候补、图片或完整窗口已验证。${r.reply ? `回复：${r.reply}` : ""}`,
+          duration: 1000,
         });
-      else toast.error(`连接失败：${r.error ?? "未知"}`);
+      else toast.error(`连接失败：${r.error ?? "未知"}`, { duration: 1000 });
     } catch (e) {
-      toast.error(`测试出错：${(e as Error).message}`);
+      toast.error(`测试出错：${(e as Error).message}`, { duration: 1000 });
     } finally {
       setTesting(false);
     }
