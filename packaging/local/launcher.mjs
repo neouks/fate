@@ -192,6 +192,7 @@ function readConfig() {
   return {
     host,
     httpPort: port(process.env.FATE_PORT || config.server?.port || 8787, 'server.port'),
+    dataDir: config.data_dir ? path.resolve(path.dirname(configPath), config.data_dir) : path.join(home, 'data'),
   };
 }
 
@@ -204,7 +205,7 @@ async function start(config, command) {
   if (!readyToRun()) {
     throw new Error('缺少后端依赖或构建产物，请选择重新安装依赖并编译后运行。');
   }
-  const data = path.join(home, 'data');
+  const data = config.dataDir;
   mkdirSync(data, { recursive: true });
   const entry = path.join(root, 'apps/server/dist/index.js');
   process.chdir(data);
