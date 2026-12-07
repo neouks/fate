@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="FATE">
+  <rect x="2" y="2" width="252" height="252" rx="46" fill="#000" stroke="#fff" stroke-width="2"/>
+  <path d="M72 56h120v32h-88v24h64v32h-64v56H72Z" fill="#fff"/>
+</svg>

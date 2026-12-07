@@ -1,12 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 320" role="img" aria-label="FATE">
-  <defs>
-    <linearGradient id="brand" x1="0" y1="0" x2="1" y2="1">
-      <stop stop-color="#4f46e5"/>
-      <stop offset="1" stop-color="#a855f7"/>
-    </linearGradient>
-  </defs>
-  <path d="M215 66H111v130m0-67h83" fill="none" stroke="url(#brand)" stroke-width="34" stroke-linecap="square" stroke-linejoin="miter"/>
-  <g transform="translate(65 252)" fill="none" stroke="url(#brand)" stroke-width="5" stroke-linecap="square" stroke-linejoin="miter">
+  <rect x="2" y="2" width="316" height="316" rx="48" fill="#000" stroke="#fff" stroke-width="2"/>
+  <path d="M96 48h136v36H132v28h72v36h-72v64H96Z" fill="#fff"/>
+  <g transform="translate(65 252)" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="square" stroke-linejoin="miter">
     <path d="M0 34V0h27M0 15h23"/>
     <path d="m50 34 15-34 15 34M55 23h20"/>
     <path d="M98 0h32m-16 0v34"/>

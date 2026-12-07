@@ -1,9 +1,4 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="FATE">
-  <defs>
-    <linearGradient id="brand" x1="0" y1="0" x2="1" y2="1">
-      <stop stop-color="#4f46e5"/>
-      <stop offset="1" stop-color="#a855f7"/>
-    </linearGradient>
-  </defs>
-  <path d="M182 57H82v142m0-75h78" fill="none" stroke="url(#brand)" stroke-width="34" stroke-linecap="square" stroke-linejoin="miter"/>
+  <rect x="2" y="2" width="252" height="252" rx="46" fill="#000" stroke="#fff" stroke-width="2"/>
+  <path d="M72 56h120v32h-88v24h64v32h-64v56H72Z" fill="#fff"/>
 </svg>
