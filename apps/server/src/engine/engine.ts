@@ -198,7 +198,7 @@ export class Engine {
       }
     }
   }
-  private chats = new Map<string, { controller: AbortController; done: Promise<string> }>();
+  private chats = new Map<string, { controller: AbortController; done: Promise<string>; ready: Promise<SteeringRunner>; turnID?:string }>();
 
   private async loadRuntime(taskID: number): Promise<TaskRuntime> {
     const current = this.tasks.get(taskID);
@@ -1215,6 +1215,8 @@ export class Engine {
     if (this.chats.has(key)) throw new Error("该会话正在回复，请先停止当前回复");
     const controller = new AbortController();
     const lease=await acquireSessionLease(this.db,`main:${key}`,controller);
+    let runnerReady!: (runner:SteeringRunner)=>void;
+    const ready=new Promise<SteeringRunner>(resolve=>{runnerReady=resolve;});
     let resourceLease:RuntimeResourceLease|undefined;
     const done = (async () => {
       const rt = await this.loadRuntime(taskID);
@@ -1230,6 +1232,8 @@ export class Engine {
       if(attached?.images.length && !model.model.input.includes("image"))throw Object.assign(new Error("当前模型链未启用图片输入，请在 LLM 配置中启用 supports_images 或选择支持图片的模型"),{statusCode:400});
       controller.signal.throwIfAborted();
       const turn=this.beginActivityTurn(rt,{worker:"main",mainSeg:segment},requestID);
+      const chat=this.chats.get(key);
+      if(chat)chat.turnID=turn.turnID;
       this.emitActivity(taskID, { kind: "user", worker: "main", mainSeg: segment, summary: message, detail: message, metadata:{...turn.metadata,attachments:attached?.refs??[]} });
       try {
         const res = await runMainChat({
@@ -1238,6 +1242,7 @@ export class Engine {
           model, dataDir: this.dataDir, hooks: {...this.engineHooks(rt, segment),assertOwnership:lease.assert}, message:modelMessage,userMessage:message, segment, images:attached?.images,
           egressAddr:this.egressAddr,egressScope:`main:${taskID}:${segment}:${lease.token}`,
           signal: controller.signal, maxTurns: this.cfg.mainMaxTurns,
+          onRunner:runnerReady,
           onActivity: turn.onActivity,nativeActivity:turn.nativeActivity,
         });
         this.emitActivity(taskID, { kind: "result", worker: "main", mainSeg: segment, metadata:{...turn.metadata,event_type:"lifecycle",status:res.aborted?"stopped":"completed"},
@@ -1249,12 +1254,24 @@ export class Engine {
         throw err;
       } finally { await turn.finish(); }
     })();
-    this.chats.set(key, { controller, done });
+    this.chats.set(key, { controller, done, ready });
     try { return await done; } finally { resourceLease?.release();this.chats.delete(key); await lease.release(); }
   }
 
   mainChatRunning(taskID: number): boolean {
     return [...this.chats.keys()].some((key) => key.startsWith(`${taskID}:`));
+  }
+
+  async steerMainChat(taskID:number,segment:number,message:string):Promise<{status:'queued'|'handled'}>{
+    if(!message.trim()||Array.from(message).length>4000)throw Object.assign(new Error('纠偏消息需要 1–4000 字符'),{statusCode:400});
+    const chat=this.chats.get(`${taskID}:${segment}`);
+    if(!chat||chat.controller.signal.aborted)throw Object.assign(new Error('当前主 Agent 会话没有运行中的回复'),{statusCode:409});
+    const runner=await Promise.race([chat.ready,chat.done.then(()=>{throw Object.assign(new Error('回复已结束'),{statusCode:409});},()=>{throw Object.assign(new Error('回复已结束'),{statusCode:409});})]);
+    if(chat.controller.signal.aborted||runner.phase!=='running')throw Object.assign(new Error('回复已进入收尾，无法纠偏'),{statusCode:409});
+    const status=await runner.steer(message);
+    this.emitActivity(taskID,{kind:'user',worker:'main',mainSeg:segment,summary:message,detail:message,
+      metadata:{event_type:'steering',source:'user',status,turn_id:chat.turnID}});
+    return {status};
   }
 
   async stopMainChat(taskID: number): Promise<void> {

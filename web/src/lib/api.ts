@@ -812,6 +812,7 @@ export const api = {
   inputRequests:(taskId:string,id?:string)=>get<{items:HumanInputRequest[]}>(`/tasks/${taskId}/input-requests${id?`?request_id=${encodeURIComponent(id)}`:''}`),
   respondInput:(taskId:string,id:string,body:{action:'answer'|'cancel';answer?:string|boolean})=>post<HumanInputRequest>(`/tasks/${taskId}/input-requests/${id}/respond`,body),
   chatStatus: (taskId: string) => get<{ running: boolean }>(`/tasks/${taskId}/chat/status`),
+  steerMainChat: (taskId:string,seg:number,message:string) => post<{status:'queued'|'handled'}>(`/tasks/${taskId}/chat/steer`,{seg,message}),
   // 方式1 文件上传:落到会话/任务工作目录 uploads/，返回可供 agent Read 的相对路径。
   chatUpload: async (scope: "task" | "session" | "staging", id: string, files: File[]) => {
     const fd = new FormData();

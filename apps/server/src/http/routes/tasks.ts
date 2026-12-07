@@ -357,6 +357,15 @@ export function registerTaskRoutes(app: FastifyInstance): void {
     const pending=!!(await app.db.query("SELECT 1 FROM runtime_session_leases WHERE key LIKE $1 AND expires_at>now()",[`main:${taskID}:%`])).rowCount;
     return { ok: true, status: pending?'waiting_for_executor':'stopped' };
   });
+  app.post("/api/tasks/:id/chat/steer", async (req,reply) => {
+    const taskID=Number((req.params as {id:string}).id);
+    await taskExploration(taskID);
+    const body=(req.body??{}) as {seg?:unknown;message?:unknown};
+    const segment=Number(body.seg??0);
+    if(!Number.isSafeInteger(segment)||segment<0||typeof body.message!=='string'||!body.message.trim()||Array.from(body.message).length>4000)
+      return reply.code(400).send({error:'需要有效会话分段和 1–4000 字符的纠偏消息'});
+    return reply.code(202).send(await app.engine.steerMainChat(taskID,segment,body.message));
+  });
   app.get("/api/tasks/:id/chat/status", async (req) => {
     const taskID = Number((req.params as { id: string }).id);
     await taskExploration(taskID);

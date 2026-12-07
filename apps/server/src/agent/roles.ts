@@ -600,6 +600,7 @@ export interface MainChatInput {
   userMessage?: string;
   maxTurns: number;
   onActivity: (activity: RunnerActivity, meta: { worker: string }) => unknown;
+  onRunner?: (runner: {readonly phase:'running'|'closing'|'completed';steer(message:string):Promise<'queued'|'handled'>}) => void;
 }
 
 /** mainagent：可恢复文件会话（exp<id>-main），人的每条消息驱动一轮。 */
@@ -669,7 +670,9 @@ async function runMainSession(input:MainChatInput,active:NativeRunSession):Promi
     const feedback=(await db.query("SELECT a.id,a.node_id,a.detail,a.summary,a.metadata FROM activity a WHERE a.exploration_id=$1 AND a.main_seg=$2 AND a.metadata ? 'worker_feedback' AND CASE WHEN a.node_id IS NOT NULL THEN exploration_node_readable(a.exploration_id,a.node_id) WHEN (a.metadata->'worker_feedback'->>'intent_id') ~ '^[0-9]+$' THEN exploration_node_readable(a.exploration_id,(a.metadata->'worker_feedback'->>'intent_id')::bigint) ELSE false END ORDER BY a.id DESC LIMIT 20",[expID,input.segment??0])).rows.reverse();
     const delivered=await active.deliveredContextKeys(feedback.map(e=>`worker-feedback:${e.id}`));
     for(const entry of feedback)if(!delivered.has(`worker-feedback:${entry.id}`))await runner.appendContextOnce(`worker-feedback:${entry.id}`,`【Worker 回传摘要，完整结果按 node:${entry.node_id??(entry.metadata as {worker_feedback?:{intent_id?:number}})?.worker_feedback?.intent_id??"未知"} 的 output 视图续读】\n${Array.from(String(entry.detail??entry.summary)).slice(0,180).join('')}`);
-    const res = await runner.prompt(input.message,input.images);
+    const running=runner.prompt(input.message,input.images);
+    input.onRunner?.({get phase(){return runner.phase;},steer:message=>runner.steer(message)});
+    const res = await running;
     if(receipts.length){
       const text=`已提交工作：${JSON.stringify(receipts)}。后续结果将回传本会话。`;
       await runner.appendContextOnce(`dispatch-receipt:${randomUUID()}`,text);

@@ -508,6 +508,7 @@ export function SessionsTab({
   const [loadingOlderIntents, setLoadingOlderIntents] = React.useState(false);
   const [input, setInput] = useWorkspaceState(`task:${taskId}`,"main-draft","");
   const [sending, setSending] = React.useState(false);
+  const [steering, setSteering] = React.useState(false);
   const [stopping, setStopping] = React.useState(false);
   const [mainChatRunning, setMainChatRunning] = React.useState<boolean | null>(null);
   const [controllingIntent, setControllingIntent] = React.useState<string | null>(null);
@@ -1440,7 +1441,16 @@ export function SessionsTab({
   function send() {
     const text = input.trim();
     const atts = attachments;
-    if ((!text && atts.length === 0) || !mainLoaded || sending || mainBusy) return;
+    if(mainBusy){
+      if(!text||atts.length||steering||Array.from(text).length>4000)return;
+      setSteering(true);
+      void api.steerMainChat(taskId,currentSeg,text).then(({status})=>{
+        setInput("");
+        toast.success(status==='handled'?"纠偏已处理":"已提交纠偏，正在应用到当前回复");
+      }).catch(e=>toast.error(`纠偏失败：${(e as Error).message}`)).finally(()=>setSteering(false));
+      return;
+    }
+    if ((!text && atts.length === 0) || !mainLoaded || sending) return;
     // LAN HTTP origins can use getRandomValues even when randomUUID is unavailable.
     const requestID = crypto.randomUUID?.() ?? Array.from(
       crypto.getRandomValues(new Uint8Array(16)),
@@ -1467,7 +1477,7 @@ export function SessionsTab({
           patchStore(sentKey,s=>({...s,items:mergeBySeq(s.items,history.items)}));
           if(history.items.some(a=>(a.turn_id??a.metadata?.turn_id)===requestID)) {toast.info("消息已接收，正在同步执行状态");return;}
           patchStore(sentKey,s=>({...s,items:s.items.filter(a=>a.turn_id!==requestID)}));
-          setInput(text);setAttachments(atts);
+          setInput(current=>current?`${text}\n${current}`:text);setAttachments(atts);
           toast.error(`发送失败：${(e as Error).message}`);
         } catch {toast.error("发送状态待确认，恢复连接后核对记录，请勿重复发送");}
       })
@@ -1526,10 +1536,10 @@ export function SessionsTab({
                     rows={1}
                     aria-label="给主 Agent 当前会话发消息"
                     placeholder={
-                      mainBusy ? "主 Agent 正在运行，可输入 /btw 提问…" : "给主 Agent 当前会话发消息，@ 引用漏洞、资产等…"
+                      mainBusy ? "补充纠偏，直接调整当前回复…" : "给主 Agent 当前会话发消息，@ 引用漏洞、资产等…"
                     }
                     value={input}
-                    disabled={sending}
+                    disabled={steering}
                     onValueChange={setInput}
                     onKeyDown={(e) => {
                       if (!shouldSubmitOnKey(e, sendMode)) return;
@@ -1554,9 +1564,9 @@ export function SessionsTab({
                     </InputGroupButton>
       </>}
       actions={<>
-                    {mainBusy ? (
+                    {mainBusy && (
                       <InputGroupButton
-                        className="composer-send ml-auto"
+                        className="ml-auto"
                         size="icon-sm"
                         variant="destructive"
                         onClick={stop}
@@ -1566,19 +1576,18 @@ export function SessionsTab({
                       >
                         {stopping ? <Loader2Icon className="animate-spin" /> : <SquareIcon />}
                       </InputGroupButton>
-                    ) : (
+                    )}
                       <InputGroupButton
-                        className="composer-send ml-auto"
+                        className="composer-send"
                         size="sm"
                         variant="secondary"
                         onClick={send}
-                        disabled={(!input.trim() && attachments.length === 0) || !mainLoaded || sending}
-                        title="发送消息"
-                        aria-label="发送消息"
+                        disabled={mainBusy?steering||!input.trim()||attachments.length>0||Array.from(input.trim()).length>4000:(!input.trim()&&attachments.length===0)||!mainLoaded||sending}
+                        title={mainBusy?"纠偏当前回复":"发送消息"}
+                        aria-label={mainBusy?"纠偏当前回复":"发送消息"}
                       >
-                        {sending ? <Loader2Icon className="animate-spin" /> : <ArrowRightIcon />}发送
+                        {steering||!mainBusy&&sending ? <Loader2Icon className="animate-spin" /> : <ArrowRightIcon />}{mainBusy?"纠偏":"发送"}
                       </InputGroupButton>
-                    )}
       </>}
       footer={<TaskSessionFooter key={`${taskId}:${mainKey}`} taskId={taskId} session={mainKey} draft={input}
         running={mainSeg===currentSeg && !!mainBusy} readOnly={mainSeg!==currentSeg} showModelPicker={false} />}
