@@ -312,10 +312,10 @@ function ProfileSheet({
   }, [model]);
 
   const profileId = profile ? Number(profile.id) : undefined;
-  const detectionKey = JSON.stringify([format, model.trim(), baseUrl.trim(), proxy.trim(), apiKey.trim(), profileId]);
+  const detectionKey = JSON.stringify([format, model.trim(), baseUrl, proxy.trim(), apiKey.trim(), profileId]);
   const activeDetection = detection?.key === detectionKey ? detection : null;
   const cachedMaxTokens = (profile && profile.model === model.trim() && profile.format === format &&
-    (profile.base_url ?? '') === baseUrl.trim() && (profile.proxy ?? '') === proxy.trim() && !apiKey.trim()
+    (profile.base_url ?? '') === baseUrl && (profile.proxy ?? '') === proxy.trim() && !apiKey.trim()
     ? profile.detected_max_tokens || 0 : 0);
   const detectedMaxTokens = activeDetection ? activeDetection.error ? cachedMaxTokens : activeDetection.value ?? 0 : cachedMaxTokens;
 
@@ -325,7 +325,7 @@ function ProfileSheet({
     const timer = setTimeout(async () => {
       setDetecting(true);
       try {
-        const result = await api.detectLLMOutputLimit({format, model: model.trim(), base_url: baseUrl.trim(),
+        const result = await api.detectLLMOutputLimit({format, model: model.trim(), base_url: baseUrl,
           api_key: apiKey.trim(), proxy: proxy.trim(), profile_id: profileId});
         if (!cancelled) setDetection({key: detectionKey, value: result.max_tokens, source: result.source,
           error: result.ok ? undefined : result.error});
@@ -415,7 +415,7 @@ function ProfileSheet({
         name: name.trim(),
         format,
         model: model.trim(),
-        base_url: baseUrl.trim(),
+        base_url: baseUrl,
         proxy: proxy.trim(),
         api_key: apiKey,
         rate_per_second: Number(rps) || 0,

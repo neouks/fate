@@ -13,6 +13,7 @@ import type { ModelSource } from "../agent/roles.js";
 import { nonStreamingFetch } from './nonStreaming.js';
 import {observeWireRequest, type WireObserver} from './wire-diagnostics.js';
 import {captureLLMHTTP,type LLMRecording} from './llm-recording.js';
+import {literalBaseURL,literalFetch} from './literal-base-url.js';
 
 export interface ProfileLike {
   supportsImages?: boolean;
@@ -35,16 +36,20 @@ export interface ProfileLike {
 }
 
 const proxyAgents=new Map<string,Dispatcher>();
+export function profileDispatcher(proxy?:string):Dispatcher|undefined {
+  const address=normalizeProfileProxy(proxy??'');
+  if(!address)return undefined;
+  let dispatcher=proxyAgents.get(address);
+  if(!dispatcher){
+    dispatcher=address.startsWith('socks5:')?new Socks5ProxyAgent(address):new ProxyAgent(address);
+    proxyAgents.set(address,dispatcher);
+  }
+  return dispatcher;
+}
 /** Catalogue requests and PI calls must use the same configured transport. */
 export function profileFetch(proxy?: string, fallback: typeof fetch = globalThis.fetch): typeof fetch {
-  const address = normalizeProfileProxy(proxy ?? '');
-  if (!address) return fallback;
-  let dispatcher = proxyAgents.get(address);
-  if (!dispatcher) {
-    dispatcher = address.startsWith('socks5:') ? new Socks5ProxyAgent(address) : new ProxyAgent(address);
-    proxyAgents.set(address, dispatcher);
-  }
-  const agent = dispatcher;
+  const agent=profileDispatcher(proxy);
+  if(!agent)return fallback;
   return ((input, init) => undiciFetch(input as Parameters<typeof undiciFetch>[0], { ...init, dispatcher: agent } as never)) as typeof fetch;
 }
 
@@ -62,7 +67,7 @@ export function describeModelError(error: unknown, apiKey: string): string {
   return `${reason}${reason ? ' 服务返回：' : ''}${detail.slice(0, 1500)}`;
 }
 
-function configuredStreams(module:unknown,profile:ProfileLike,api:string){
+function configuredStreams(module:unknown,profile:ProfileLike,api:string,transport:ReturnType<typeof literalBaseURL>){
   const source=module as Record<string,unknown>,out={...source};
   const policy = profilePolicy(profile);
   for(const name of ['stream','streamSimple']){
@@ -74,6 +79,7 @@ function configuredStreams(module:unknown,profile:ProfileLike,api:string){
       if(profile.proxy){
         fetcher=profileFetch(profile.proxy);
       }
+      if(transport.changed)fetcher=literalFetch(transport.marker,(fetcher??globalThis.fetch) as typeof fetch,profileDispatcher(profile.proxy));
       const capture=original[captureLLMHTTP];
       if(capture)fetcher=capture.wrap((fetcher??globalThis.fetch) as typeof fetch);
       const observe=original[observeWireRequest];
@@ -114,7 +120,8 @@ function configuredStreams(module:unknown,profile:ProfileLike,api:string){
 }
 
 export function buildModelSource(profile: ProfileLike): Promise<ModelSource> {
-  profile = { ...profile, apiKey: profile.apiKey.trim(), baseURL: profile.baseURL.trim(), model: profile.model.trim() };
+  profile = { ...profile, apiKey: profile.apiKey.trim(), model: profile.model.trim() };
+  const transport=literalBaseURL(profile.baseURL);
   const api = profile.format === "anthropic" ? "anthropic-messages" : profile.format === "openai-responses" ? "openai-responses" : "openai-completions";
   if (profile.format && !["openai", "anthropic", "openai-responses"].includes(profile.format)) throw new Error(`不支持的 LLM 协议：${profile.format}`);
   validateProfilePolicy(profile);
@@ -127,7 +134,7 @@ export function buildModelSource(profile: ProfileLike): Promise<ModelSource> {
     name: profile.name !== "" ? profile.name : profile.model,
     api,
     provider: providerId,
-    baseUrl: profile.baseURL,
+    baseUrl: transport.sdkURL,
     input: profile.supportsImages ? ["text", "image"] : ["text"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow,
@@ -141,7 +148,7 @@ export function buildModelSource(profile: ProfileLike): Promise<ModelSource> {
   const provider = createProvider({
     id: providerId,
     name: profile.name !== "" ? profile.name : providerId,
-    baseUrl: profile.baseURL,
+    baseUrl: transport.sdkURL,
     auth: {
       apiKey: {
         name: `FATE_PROFILE_${profile.id}_KEY`,
@@ -149,7 +156,7 @@ export function buildModelSource(profile: ProfileLike): Promise<ModelSource> {
       },
     },
     models: [model as never],
-    api: { [api]: configuredStreams(api === "anthropic-messages" ? anthropic : api === "openai-responses" ? openaiResponses : openaiCompletions,profile,api) as never },
+    api: { [api]: configuredStreams(api === "anthropic-messages" ? anthropic : api === "openai-responses" ? openaiResponses : openaiCompletions,profile,api,transport) as never },
   });
   return (async () => {
     const modelRuntime = await ModelRuntime.create({ refreshOnCreate: false });

@@ -1,4 +1,5 @@
-import { describeModelError, profileFetch } from './providerFromProfile.js';
+import { describeModelError, profileDispatcher, profileFetch } from './providerFromProfile.js';
+import {literalBaseURL,literalFetch} from './literal-base-url.js';
 
 type ModelMetadata = Record<string, unknown>;
 
@@ -30,14 +31,15 @@ export async function detectModelOutputLimit(input: {
   const { model, apiKey, format, proxy } = input;
   if (!model.trim() || !input.baseURL.trim()) return { ok: false, max_tokens: null, error: '缺少 model 或 base_url' };
   if (!['openai', 'openai-responses', 'anthropic'].includes(format)) return { ok: false, max_tokens: null, error: '不支持的 LLM 协议' };
-  const root = input.baseURL.trim().replace(/\/+$/, '');
-  const prefix = format === 'anthropic' && !root.endsWith('/v1') ? `${root}/v1` : root;
+  const transport=literalBaseURL(input.baseURL);
+  const root = transport.sdkURL;
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (format === 'anthropic') {
     headers['anthropic-version'] = '2023-06-01';
     if (apiKey) headers['x-api-key'] = apiKey;
   } else if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-  const fetcher = profileFetch(proxy);
+  const fallback=profileFetch(proxy);
+  const fetcher = transport.changed?literalFetch(transport.marker,fallback,profileDispatcher(proxy)):fallback;
   const request = async (url: string): Promise<unknown> => {
     const response = await fetcher(url, { headers, signal: AbortSignal.timeout(20_000) });
     if (!response.ok) {
@@ -48,7 +50,7 @@ export async function detectModelOutputLimit(input: {
     return response.json();
   };
   try {
-    const bases = format === 'anthropic' || root.endsWith('/v1') ? [prefix] : [prefix, `${root}/v1`];
+    const bases = [root];
     let lastError: unknown;
     for (const base of bases) {
       try {

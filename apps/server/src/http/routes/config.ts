@@ -22,7 +22,8 @@ import {runtimeConfiguration} from '../../engine/runtime-config.js';
 import { readdirSync, readFileSync, writeFileSync, mkdirSync, statSync } from "node:fs";
 import path from "node:path";
 import type { FastifyInstance } from "fastify";
-import { describeModelError, profileFetch, testProfileConnection, type ProfileLike } from "../../pi/providerFromProfile.js";
+import { describeModelError, profileDispatcher, profileFetch, testProfileConnection, type ProfileLike } from "../../pi/providerFromProfile.js";
+import {literalBaseURL,literalFetch} from '../../pi/literal-base-url.js';
 import { detectModelOutputLimit } from "../../pi/model-output-limit.js";
 import type { Agent, LLMProfile } from "../../db/platform.js";
 import { ActiveLLMProfileDeleteError, LLMProfileNotFoundError } from "../../db/platform.js";
@@ -118,7 +119,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
       if (r) {
         const bodyModel = typeof b["model"] === "string" ? b["model"].trim() : "";
         const bodyKey = typeof b["api_key"] === "string" ? b["api_key"].trim() : "";
-        const bodyBase = typeof b["base_url"] === "string" ? b["base_url"].trim() : "";
+        const bodyBase = typeof b["base_url"] === "string" ? b["base_url"] : "";
         profile = {
           id: Number(r["id"]), name: String(r["name"] ?? ""),
           model: bodyModel || String(r["model"] ?? ""),
@@ -141,7 +142,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
     if (!profile) {
       profile = {
         id: 0, name: String(b["name"] ?? "probe"),
-        model: String(b["model"] ?? "").trim(), baseURL: String(b["base_url"] ?? "").trim(), apiKey: String(b["api_key"] ?? "").trim(),
+        model: String(b["model"] ?? "").trim(), baseURL: String(b["base_url"] ?? ""), apiKey: String(b["api_key"] ?? "").trim(),
         contextWindowK: Number(b["context_window_k"] ?? 0), maxTokens: Number(b["max_tokens"] ?? 0), detectedMaxTokens: Number(b["detected_max_tokens"] ?? 0),
         thinkingType: String(b["thinking_type"] ?? ""),
         format: String(b["format"] ?? b["provider"] ?? "openai").trim(),
@@ -164,12 +165,12 @@ export function registerConfigRoutes(app: FastifyInstance): void {
   });
 
   // POST /api/llm/models — 使用表单实际协议、密钥和代理拉取目录。
-  // OpenAI 根路径直接拼 /models，404 再回落 /v1/models；Anthropic 使用 /v1/models。
+  // 目录端点接在用户提供的 Base URL 后；不推断或补写路径。
   // profile_id 可代替 base_url+api_key（编辑已存配置时 Key 框留空）。
   // 失败也回 200 {ok:false, models:[], error}——前端据此渲染空态并 toast。
   app.post("/api/llm/models", async (req) => {
     const b = (req.body ?? {}) as Record<string, unknown>;
-    let baseURL = typeof b["base_url"] === "string" ? b["base_url"].trim() : "";
+    let baseURL = typeof b["base_url"] === "string" ? b["base_url"] : "";
     let apiKey = typeof b["api_key"] === "string" ? b["api_key"].trim() : "";
     let format = String(b["format"] ?? b["provider"] ?? "").trim();
     let proxy = typeof b["proxy"] === "string" ? b["proxy"].trim() : undefined;
@@ -178,7 +179,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
       const rows = await app.db.query(`SELECT base_url, api_key, format, proxy FROM llm_profiles WHERE id=$1`, [profileID]);
       const r = rows.rows[0] as Record<string, unknown> | undefined;
       if (r) {
-        if (baseURL === "") baseURL = String(r["base_url"] ?? "").trim();
+        if (baseURL === "") baseURL = String(r["base_url"] ?? "");
         if (apiKey === "") apiKey = String(r["api_key"] ?? "").trim();
         if (format === "") format = String(r["format"] ?? "openai");
         proxy ??= String(r["proxy"] ?? "").trim();
@@ -187,14 +188,16 @@ export function registerConfigRoutes(app: FastifyInstance): void {
     format ||= "openai";
     if (!["openai", "anthropic", "openai-responses"].includes(format)) return { ok: false, models: [], error: `不支持的 LLM 协议：${format}` };
     if (baseURL === "") return { ok: false, models: [], error: "缺少 base_url" };
-    const root = baseURL.replace(/\/+$/, "");
+    const transport=literalBaseURL(baseURL);
+    const root = transport.sdkURL;
+    const fetcher=transport.changed?literalFetch(transport.marker,profileFetch(proxy),profileDispatcher(proxy)):profileFetch(proxy);
     const headers: Record<string, string> = { Accept: "application/json" };
     if (format === "anthropic") {
       headers["anthropic-version"] = "2023-06-01";
       if (apiKey !== "") headers["x-api-key"] = apiKey;
     } else if (apiKey !== "") headers["Authorization"] = `Bearer ${apiKey}`;
     const attempt = async (url: string): Promise<string[]> => {
-      const res = await profileFetch(proxy)(url, { headers, signal: AbortSignal.timeout(20_000) });
+      const res = await fetcher(url, { headers, signal: AbortSignal.timeout(20_000) });
       if (!res.ok) {
         const raw = await res.text();
         let detail = raw;
@@ -219,14 +222,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
     };
     try {
       let models: string[];
-      try {
-        models = await attempt(`${root}${format === "anthropic" && !root.endsWith('/v1') ? '/v1' : ''}/models`);
-      } catch (err) {
-        // 根路径未暴露 models（OpenAI 惯例挂 /v1）：404/405 时再试一次。
-        const status = (err as { status?: number }).status;
-        if ((status !== 404 && status !== 405) || format === "anthropic" || root.endsWith('/v1')) throw err;
-        models = await attempt(`${root}/v1/models`);
-      }
+      models = await attempt(`${root}/models`);
       return { ok: true, models };
     } catch (err) {
       return { ok: false, models: [], error: describeModelError(err, apiKey) };
@@ -240,7 +236,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
     if (profileID > 0 && !saved) return { ok: false, max_tokens: null, error: '模型配置不存在' };
     return detectModelOutputLimit({
       model: String(b.model ?? saved?.model ?? '').trim(),
-      baseURL: String(b.base_url ?? saved?.baseURL ?? '').trim(),
+      baseURL: String(b.base_url ?? saved?.baseURL ?? ''),
       apiKey: String(b.api_key ?? '').trim() || saved?.apiKey || '',
       format: String(b.format ?? saved?.format ?? 'openai').trim(),
       proxy: String(b.proxy ?? saved?.proxy ?? '').trim(),
