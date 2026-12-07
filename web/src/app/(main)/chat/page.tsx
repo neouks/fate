@@ -30,6 +30,8 @@ import {
 
 import { ConversationPromptFollow } from "@/components/conversation-prompt-follow";
 import { ConversationComposer } from "@/components/conversation-composer";
+import { ConversationToolCalls } from "@/components/conversation-tool-calls";
+import { toolCallRevision } from "@/lib/tool-calls";
 import { ModelPicker } from "@/components/model-picker";
 import { SessionControls } from "@/components/session-controls";
 import { ContextUsage, SessionInsights, SessionUsageButton, useSessionInsights } from "@/components/session-insights";
@@ -722,6 +724,7 @@ function ChatWorkspace() {
             <PanelLeft />
           </Button>
           <nav className="fate-chat-toolbar" aria-label="会话工具">
+            <ConversationToolCalls conversationId={selected} revision={toolCallRevision(conversation.records, running)} />
             <Button variant="ghost" size="sm" onClick={() => showPanel("outline")}>
               <History />
               对话目录

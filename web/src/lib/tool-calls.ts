@@ -21,6 +21,7 @@ export interface ToolCall {
   use_id: number | null;
   result_id: number | null;
   tool_use_id: string;
+  preview?: string;
 }
 export interface ToolCallPage {
   items: ToolCall[];
