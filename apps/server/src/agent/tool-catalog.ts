@@ -1,3 +1,4 @@
+import {customToolUsageStats} from '../db/custom-tool-usage.js';
 import {BASH_COMMAND_SCHEMA} from '../tools/custom-bash.js';
 import {nativeToolNames,nativeToolDefinitions,nativeToolRejection} from './native-tools.js';
 import {GOALS_STAGE_TOOLS,GOALS_STAGE_PROTOCOL} from './goals-policy.js';
@@ -73,15 +74,16 @@ export function effectiveToolState(row:{key:string;kind?:string;enabled?:boolean
  return unavailable('当前会话缺少任务上下文、宿主支持或所需功能开关');
 }
 export async function catalogTools(db:Database){
- const definitions=builtinDefinitions(db),rows=(await db.query('SELECT key,system,description,schema,agents,enabled,kind,exec,updated_at FROM tools ORDER BY key')).rows;
+ const definitions=builtinDefinitions(db),rows=(await db.query('SELECT key,registration_id::text,system,description,schema,agents,enabled,kind,exec,updated_at FROM tools ORDER BY key')).rows;
  const usage=await toolCallStats(db,rows.map(row=>String(row.key)));
+ const customUsage=await customToolUsageStats(db);
  const roles:Awaited<ReturnType<typeof previewRoleTools>>[]=[];for(const {key:role} of await db.platform().listAgents())roles.push(await previewRoleTools(db,role));
  return {roles,tools:rows.filter(row=>!['retired','unsupported'].includes(toolIdentity(String(row.key),String(row.kind)).implementation_status)).map(row=>{
   const identity=toolIdentity(String(row.key),String(row.kind)),definition=definitions.get(String(row.key));
   const effective=Object.fromEntries(roles.map(role=>[role.role,effectiveToolState({...row,key:String(row.key),kind:String(row.kind)},role)]));
   const description=row.kind==='builtin'&&definition?effectiveToolDescription(String(row.key),definition.description,row.description):{description:row.description,source:'configuration'};
-  return {...row,...identity,...emptyToolCallStats,...usage.get(String(row.key)),
-   usage_source:'retained_activity',usage_historical_complete:false,
+  return {...row,...identity,...emptyToolCallStats,...(row.system||row.kind==='builtin'?usage.get(String(row.key)):customUsage.get(String(row.registration_id))),
+   usage_source:row.system||row.kind==='builtin'?'retained_activity':'custom_tool_ledger',usage_historical_complete:false,
    description:description.description,description_source:description.source,
    ...(row.kind==='builtin'?catalogSchema(String(row.key),roles,row.schema):{schema:row.kind==='bash'?BASH_COMMAND_SCHEMA:row.schema??{},schema_source:row.kind==='bash'?'builtin':'configuration'}),
    schema_read_only:row.kind==='builtin'||row.kind==='bash',agents:row.agents??[],effective,loading:Object.fromEntries(Object.entries(effective).filter(([,state])=>state.status!=='unavailable').map(([role,state])=>[role,state.status]))};

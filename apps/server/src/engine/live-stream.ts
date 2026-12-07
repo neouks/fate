@@ -18,7 +18,7 @@ export function runnerActivityMetadata(a: RunnerActivity) {
   const duration = (a.kind === 'assistant_message_end' || a.kind === 'tool_end') && a.durationMs !== undefined
     ? {duration_ms: a.durationMs} : {};
   if(a.kind==='assistant_message_end')return {...native,...duration,final_answer:a.final,stream_id:a.streamID,channel:a.isThinking?'thinking':'text',...(a.response?{response:a.response}:{})};
-  return {...native,...duration,...(a.resource_call?{resource_call:a.resource_call}:{})};
+  return {...native,...duration,...(a.custom_tool_calls?{custom_tool_calls:a.custom_tool_calls}:{}),...(a.resource_call?{resource_call:a.resource_call}:{})};
 }
 
 /** Shared snapshots are presentation state. Acknowledged originals live in

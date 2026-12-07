@@ -1438,6 +1438,7 @@ export interface RoleToolPreview {
 export type CustomToolKind = "bash" | "script" | "http";
 
 export interface Tool {
+  registration_id?: string;
   succeeded?: number;
   failed?: number;
   unknown?: number;

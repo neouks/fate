@@ -1,3 +1,4 @@
+import {classifyCustomToolCalls,type CustomToolIdentity,type CustomToolCall} from './custom-tool-usage.js';
 import {toolAllowedInSession} from '../agent/tool-registry.js';
 import {toolFailureLimit} from './tool-failure-policy.js';
 import {SDK_NATIVE_TOOLS,nativeToolRejection} from '../agent/native-tools.js';
@@ -133,7 +134,7 @@ export type RunnerActivity = (
 	| { kind: 'tool_end'; toolCallId: string; toolName: string; isError: boolean; durationMs?: number; text?: string }
 	| { kind: 'settled'; aborted: boolean; stopReason?: string }
 	| { kind: 'usage'; input: number; output: number; cacheRead: number; cacheWrite: number }
-	| { kind: 'queue_update'; steering: readonly string[]; followUp: readonly string[] }) & {native_event?:NativeActivityReference;resource_call?:ResourceCall};
+	| { kind: 'queue_update'; steering: readonly string[]; followUp: readonly string[] }) & {native_event?:NativeActivityReference;resource_call?:ResourceCall;custom_tool_calls?:CustomToolCall[]};
 
 export interface AgentRunnerOptions {
   /** Observability only: manual compaction must not replace an agent tool snapshot. */
@@ -141,6 +142,7 @@ export interface AgentRunnerOptions {
   humanInput?:HumanInputHandler;
   resourceOwners?:Map<string,McpOwner>;
   resourceServers?:Map<string,number>;
+  customUsageCatalog?:CustomToolIdentity[];
   nativeActivity?:NativeActivityIdentity;
   nativeActivityRuntime?:string;
   flushNativeSession?:()=>Promise<void>;
@@ -810,16 +812,16 @@ export class AgentRunner {
     return this.opts.nativeActivityRuntime?withNativeActivity(activity,this.opts.nativeActivityRuntime,this.nativeActivitySequence):activity;
   }
   private emitActivity(activity:RunnerActivity):void {
-    if(activity.kind==='tool_start')activity={...activity,resource_call:classifyResourceCall(activity.toolName,activity.args,this.opts,this.opts.resourceOwners??new Map(),this.opts.resourceServers??new Map())};
+    if(activity.kind==='tool_start')activity={...activity,custom_tool_calls:classifyCustomToolCalls(activity.toolName,activity.args,this.opts.customUsageCatalog??[],this.opts.cwd),resource_call:classifyResourceCall(activity.toolName,activity.args,this.opts,this.opts.resourceOwners??new Map(),this.opts.resourceServers??new Map())};
     this.nativeActivityRevision++;
     const delivered=this.nativeActivity(activity);
     this.activityDelivery.emit(() => {
       // PI custom entries are host metadata, excluded from model context. Keep
       // the exact registration identity before delivery, so recovery does not
       // guess server names or consult bindings/files that may have changed.
-      if(delivered.kind==='tool_start'&&delivered.resource_call&&delivered.native_event){
+      if(delivered.kind==='tool_start'&&(delivered.resource_call||delivered.custom_tool_calls?.length)&&delivered.native_event){
         this.appendSessionEntry(NATIVE_RESOURCE_CALL,{runtime_id:delivered.native_event.runtime_id,
-          call_key:delivered.native_event.call_key,tool_call_id:delivered.toolCallId,resource_call:delivered.resource_call});
+          call_key:delivered.native_event.call_key,tool_call_id:delivered.toolCallId,resource_call:delivered.resource_call,custom_tool_calls:delivered.custom_tool_calls});
       }
       return this.opts.onActivity?.(delivered);
     });

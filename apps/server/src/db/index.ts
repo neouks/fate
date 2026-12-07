@@ -55,6 +55,7 @@ const usageRollupSQL=readFileSync(path.join(__dirname,'sql','usage-rollups.sql')
 const usageLegacySQL=readFileSync(path.join(__dirname,'sql','usage-legacy-intervals.sql'),'utf8');
 const activityRollupSQL=`CREATE OR REPLACE FUNCTION activity_presentation_metadata(source JSONB) RETURNS JSONB LANGUAGE plpgsql IMMUTABLE AS $$ BEGIN RETURN ${activityMetadataSQL('source')}; END $$;\n`+
  readFileSync(path.join(__dirname,'sql','activity-rollups.sql'),'utf8');
+const customToolUsageSQL=readFileSync(path.join(__dirname,'sql','custom-tool-usage.sql'),'utf8');
 const toolCallRollupSQL=readFileSync(path.join(__dirname,'sql','tool-call-rollups.sql'),'utf8');
 const nativeResponseRollupSQL=readFileSync(path.join(__dirname,'sql','native-response-rollups.sql'),'utf8');
 const nativeRangeRollupSQL=readFileSync(path.join(__dirname,'sql','native-range-rollups.sql'),'utf8');
@@ -236,7 +237,7 @@ export async function openDatabase(): Promise<Database> {
     try {
       await prepareToolOutputAccessMigration(client);
       // 无参数的 query 走简单查询协议，支持单次执行整份多语句 schema。
-      const ddl = retirementSQL + "\n" + schemaSQL+'\n'+dictionariesSQL+'\n'+streamStorageSQL+'\n'+usageSQL+'\n'+turnReadSQL+'\n'+turnFileChangesSQL+'\n'+taskFileCleanupsSQL+'\n'+usageRollupSQL+'\n'+usageLegacySQL+'\n'+activityRollupSQL+'\n'+toolCallRollupSQL+'\n'+nativeResponseRollupSQL+'\n'+nativeRangeRollupSQL+'\n'+activityOutboxSQL+'\n'+plannerRoundsSQL+'\n'+reproductionSQL+'\n'+graphMaintenanceSQL+'\n'+intentWorkIndexSQL+'\n'+plannerContextDeltasSQL+'\n'+plannerHistorySQL+'\n'+agentHistorySQL+'\n'+graphProjectionSQL+'\n'+goalIntegritySQL+'\n'+resourceUsageSQL+'\n'+findingAmendmentsSQL+'\n'+humanInputSQL;
+      const ddl = retirementSQL + "\n" + schemaSQL+'\n'+dictionariesSQL+'\n'+streamStorageSQL+'\n'+usageSQL+'\n'+turnReadSQL+'\n'+turnFileChangesSQL+'\n'+taskFileCleanupsSQL+'\n'+usageRollupSQL+'\n'+usageLegacySQL+'\n'+activityRollupSQL+'\n'+toolCallRollupSQL+'\n'+customToolUsageSQL+'\n'+nativeResponseRollupSQL+'\n'+nativeRangeRollupSQL+'\n'+activityOutboxSQL+'\n'+plannerRoundsSQL+'\n'+reproductionSQL+'\n'+graphMaintenanceSQL+'\n'+intentWorkIndexSQL+'\n'+plannerContextDeltasSQL+'\n'+plannerHistorySQL+'\n'+agentHistorySQL+'\n'+graphProjectionSQL+'\n'+goalIntegritySQL+'\n'+resourceUsageSQL+'\n'+findingAmendmentsSQL+'\n'+humanInputSQL;
       for (let attempt = 0; ; attempt++) {
         try {
           await client.query(ddl);

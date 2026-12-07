@@ -38,11 +38,11 @@ export function nativeMessageActivities(message:any,runtime:string,sequence:numb
  if(message.usage){const u=message.usage;out.push({kind:'usage',input:u.input,output:u.output,cacheRead:u.cacheRead,cacheWrite:u.cacheWrite});}
  return out.map(a=>withNativeActivity(a,runtime,sequence));
 }
-export function nativeToolActivities(message:any,assistant:any,runtime:string,sequence:number):RunnerActivity[]{
+export function nativeToolActivities(message:any,assistant:any,runtime:string,sequence:number,customToolCalls?:RunnerActivity['custom_tool_calls']):RunnerActivity[]{
  if(message.role!=='toolResult')return [];
  const call=assistant?.content?.find((b:any)=>b.type==='toolCall'&&b.id===message.toolCallId&&b.name===message.toolName);
  if(!call)throw new Error('Native tool result has no matching original call; source retained');
  const texts=(message.content??[]).filter((b:any)=>b.type==='text').map((b:any)=>b.text);
- return [withNativeActivity({kind:'tool_start',toolCallId:call.id,toolName:call.name,args:call.arguments},runtime,sequence),
+ return [withNativeActivity({kind:'tool_start',toolCallId:call.id,toolName:call.name,args:call.arguments,custom_tool_calls:customToolCalls},runtime,sequence),
   withNativeActivity({kind:'tool_end',toolCallId:call.id,toolName:call.name,isError:!!message.isError,text:maskedHumanResult(message)??(texts.length?texts.join('\n'):undefined)},runtime,sequence)];
 }

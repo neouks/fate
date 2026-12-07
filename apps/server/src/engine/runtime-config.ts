@@ -1,3 +1,4 @@
+import {customToolUsageCatalog} from '../db/custom-tool-usage.js';
 import {seriesRuntimeToolPrompt} from '../agent/series-exact-prompts.js';
 import {waitForHumanInput,interruptHumanInputs,reconcileHumanInputs} from '../db/human-input.js';
 import {acquireRuntimeResources,resourceScope,type RuntimeResourceLease} from './runtime-resources.js';
@@ -63,6 +64,14 @@ async function createAdmittedRunner(db:Database,taskID:number,role:string,option
  }
  options={...options,...await prepareToolDeclarations(db,role,options)};
  const registrations = new Map(options.customTools?.map(tool => [tool.name, customToolRegistration(tool)]));
+ const usageCatalog=await customToolUsageCatalog(db);
+ // A declaration may outlive a rename/delete-and-recreate. Attribute a direct
+ // request to the registration that was loaded into this runner.
+ for(const [key,registration_id] of registrations){
+  if(registration_id&&!usageCatalog.some(tool=>tool.key===key&&tool.registration_id===registration_id))
+   usageCatalog.unshift({key,registration_id});
+ }
+ options={...options,customUsageCatalog:usageCatalog};
  options.modelPolicy?.setRuntimeID?.(id);
  options.modelPolicy?.setScope?.({intentID:options.intentID,mainSegment:options.mainSegment,turnID:options.turnID});
  const controller=new AbortController();

@@ -1072,7 +1072,8 @@ export const api = {
     > & { key?: string },
   ) => put<{ ok: boolean; key: string }>(`/tools/custom/${encodeURIComponent(key)}`, t),
   deleteCustomTool: (key: string) => del<{ deleted: string }>(`/tools/custom/${key}`),
-  testCustomTool: (body: { kind: string; exec: Record<string, unknown>; params: Record<string, unknown> }, signal?: AbortSignal) =>
+  toolUsageStats: () => get<{tools: Array<Pick<Tool, "key" | "registration_id" | "calls" | "succeeded" | "failed" | "unknown">>}>("/tools/usage-stats"),
+  testCustomTool: (body: { key?: string; registration_id?: string; kind: string; exec: Record<string, unknown>; params: Record<string, unknown> }, signal?: AbortSignal) =>
     http<{ output: string; is_error: boolean; duration_ms?: number }>("/tools/custom/test", { method: "POST", body: JSON.stringify(body), signal }),
   detectPython: () => post<{ python_interpreter: string }>("/settings/python/detect", {}),
 

@@ -1,3 +1,5 @@
+import {beginCustomToolTest,customToolUsageStats} from '../../db/custom-tool-usage.js';
+import {toolCallStats,emptyToolCallStats} from '../../db/tool-call-stats.js';
 import {pythonInterpreter,runProgram} from '../../config/execution.js';
 import {targetProxy} from '../../egress/upstream.js';
 import {targetFetch} from '../../evidence/target-transport.js';
@@ -11,7 +13,7 @@ import {registerToolFileRoutes} from './tool-files.js';
 
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 
 const TEST_TIMEOUT_MS = 15_000;
 
@@ -68,6 +70,14 @@ function testWorkdir(app: FastifyInstance, directory: string): string {
 export function registerCustomToolRoutes(app: FastifyInstance): void {
   const db = () => app.db;
   registerToolFileRoutes(app);
+
+  app.get('/api/tools/usage-stats',async (_req,reply)=>{
+    reply.header('Cache-Control','no-store');
+    const rows=(await db().query('SELECT key,registration_id::text,system,kind FROM tools')).rows;
+    const [builtin,custom]=await Promise.all([toolCallStats(db(),rows.filter(r=>r.system||r.kind==='builtin').map(r=>String(r.key))),customToolUsageStats(db())]);
+    return {tools:rows.map(row=>({key:row.key,registration_id:row.registration_id,...emptyToolCallStats,
+      ...(row.system||row.kind==='builtin'?builtin.get(String(row.key)):custom.get(String(row.registration_id)))}))};
+  });
 
   // ─── CRUD ─────────────────────────────────────────────────────────────────
 
@@ -147,7 +157,7 @@ export function registerCustomToolRoutes(app: FastifyInstance): void {
 
   // ─── 一次性测试执行 ───────────────────────────────────────────────────────
 
-  app.post("/api/tools/custom/test", async (req, reply) => {
+  const executeTest = async (req: FastifyRequest, reply: FastifyReply) => {
     const b = (req.body ?? {}) as Record<string, unknown>;
     const kind = String(b["kind"] ?? "");
     const exec = (typeof b["exec"] === "object" && b["exec"] !== null && !Array.isArray(b["exec"])
@@ -229,5 +239,18 @@ export function registerCustomToolRoutes(app: FastifyInstance): void {
       }catch(error){return {output:(error as Error).message,is_error:true,duration_ms:Date.now()-started};}
     }
     return {output:`不支持的工具类型：${kind}`,is_error:true};
+  };
+  app.post('/api/tools/custom/test',async(req,reply)=>{
+    const body=(req.body??{}) as Record<string,unknown>;
+    const identity=body.action==='check'?undefined:await beginCustomToolTest(db(),
+      typeof body.key==='string'?body.key:undefined,typeof body.registration_id==='string'?body.registration_id:undefined);
+    let failed=true;
+    try {
+      const result=await executeTest(req,reply);
+      failed=result.is_error===true;
+      return result;
+    } finally {
+      if(identity)await db().query('SELECT record_custom_tool_result($1::jsonb,$2)',[identity,failed]);
+    }
   });
 }

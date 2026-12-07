@@ -15,7 +15,7 @@ import {streamChanges} from './stream-changes.js';
 
 const hash=(v:Buffer|string)=>createHash('sha256').update(v).digest('hex');
 async function tail(file:FileHandle,end:number){return hash(await readPlannerBytes(file,Math.max(0,end-65536),Math.min(end,65536)));}
-type Scan={bound:boolean;sequence:number;assistant?:{offset:number;length:number;hash:string}};
+type Scan={bound:boolean;sequence:number;assistant?:{offset:number;length:number;hash:string};customToolCalls?:Record<string,NonNullable<RunnerActivity['custom_tool_calls']>>};
 
 /** Register before any model/tool execution. The marker is host metadata in PI,
  * not a model-authored checkpoint or completion protocol. */
@@ -94,19 +94,20 @@ export class NativeActivityRecovery {
       if(hash(raw)!==state.assistant.hash)throw new Error('Native call source changed');
       const call=JSON.parse(raw.toString()).message.content?.find((b:any)=>b.type==='toolCall'&&b.id===entry.data.tool_call_id);
       if(!call)throw new Error('Resource call lacks an original native tool call');
-      const activity=withNativeActivity({kind:'tool_start',toolCallId:call.id,toolName:call.name,args:call.arguments,resource_call:entry.data.resource_call},id,state.sequence);
+      const activity=withNativeActivity({kind:'tool_start',toolCallId:call.id,toolName:call.name,args:call.arguments,resource_call:entry.data.resource_call,custom_tool_calls:entry.data.custom_tool_calls},id,state.sequence);
       if(activity.native_event?.call_key!==entry.data.call_key)throw new Error('Resource call identity changed');
+      if(Array.isArray(entry.data.custom_tool_calls))state={...state,customToolCalls:{...state.customToolCalls,[call.id]:entry.data.custom_tool_calls}};
       activities=[activity];
      }
      if(state.bound&&entry?.type==='message'){
       if(entry.message.role==='assistant'){
-       state={...state,sequence:state.sequence+1,assistant:{offset:line.offset,length:line.raw.length,hash:hash(line.raw)}};
+       state={...state,sequence:state.sequence+1,assistant:{offset:line.offset,length:line.raw.length,hash:hash(line.raw)},customToolCalls:{}};
        activities=nativeMessageActivities(entry.message,id,state.sequence);
       }else if(entry.message.role==='toolResult'){
        if(!state.assistant)throw new Error('Native result lacks an original assistant');
        const raw=await readPlannerBytes(handle,state.assistant.offset,state.assistant.length);
        if(hash(raw)!==state.assistant.hash)throw new Error('Native call source changed');
-       activities=nativeToolActivities(entry.message,JSON.parse(raw.toString()).message,id,state.sequence);
+       activities=nativeToolActivities(entry.message,JSON.parse(raw.toString()).message,id,state.sequence,state.customToolCalls?.[entry.message.toolCallId]);
       }
      }
      const nextHash=await tail(handle,line.end),created=entry?.timestamp??new Date().toISOString();

@@ -208,7 +208,9 @@ function ToolGridCard({ tool, onClick }: { tool: Tool; onClick: () => void }) {
         <Badge
           variant="secondary"
           className="ml-auto px-1.5 py-0 text-[10px] tabular-nums"
-          title={tool.calls == null ? "历史统计未记录" : `保留日志中调用 ${tool.calls} 次；成功 ${tool.succeeded ?? 0}，失败 ${tool.failed ?? 0}，结果未记录 ${tool.unknown ?? 0}。不含已清理日志或未投递的记录。`}
+          title={tool.calls == null ? "历史统计未记录" : tool.usage_source === "custom_tool_ledger"
+            ? `调用请求 ${tool.calls} 次；请求成功 ${tool.succeeded ?? 0}，请求失败 ${tool.failed ?? 0}，结果未知或执行中 ${tool.unknown ?? 0}。包含直接调用、可识别命令路径及已保存工具的测试。历史日志不完整时无法补齐。`
+            : `保留日志中调用 ${tool.calls} 次；成功 ${tool.succeeded ?? 0}，失败 ${tool.failed ?? 0}，结果未记录 ${tool.unknown ?? 0}。不含已清理日志或未投递的记录。`}
         >
           调用 {tool.calls ?? "未记录"}
         </Badge>
@@ -246,6 +248,32 @@ export default function ToolsPage() {
   React.useEffect(() => {
     reload();
   }, [reload]);
+
+  React.useEffect(() => {
+    let active = true;
+    let pending = false;
+    const refresh = async () => {
+      if (pending || document.hidden) return;
+      pending = true;
+      try {
+        const { tools: counts } = await api.toolUsageStats();
+        if (active) setTools(current => current.map(tool => {
+          const count = counts.find(item => item.key === tool.key && item.registration_id === tool.registration_id);
+          return count ? { ...tool, ...count } : tool;
+        }));
+      } catch { /* Retain the last confirmed counts until the next refresh. */ }
+      finally { pending = false; }
+    };
+    const timer = setInterval(refresh, 10000);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, []);
 
   const [query, setQuery] = React.useState("");
 
@@ -375,7 +403,7 @@ export default function ToolsPage() {
 
       <CustomToolDialog
         edit={customEdit}
-        onClose={() => setCustomEdit(null)}
+        onClose={() => { setCustomEdit(null); reload(); }}
         onSaved={() => {
           setCustomEdit(null);
           reload();
@@ -624,7 +652,7 @@ function CustomToolDialog({
     setTestResult(null);
     try {
       const r = await api.testCustomTool(
-        { kind, exec: buildExec(), params },
+        { key: tool?.key, registration_id: tool?.registration_id, kind, exec: buildExec(), params },
         controller.signal,
       );
       if (testAbort.current === controller && !controller.signal.aborted) setTestResult(r);
