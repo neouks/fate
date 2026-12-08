@@ -1,3 +1,4 @@
+import {evidenceScopePreview,EVIDENCE_INTERPRETATION} from '../evidence/fact-integrity.js';
 import {contextQueryProperties,contextQueryGroups,CONTEXT_SEARCH_MATCHES,type SearchMatch,type SearchTopic} from './context-search-query.js';
 import {assetScopeSummary} from '../db/asset-scope.js';
 import {contextItemLimitError} from './input-contracts.js';
@@ -93,7 +94,7 @@ export async function searchContext(c:ToolRunContext,args:Search) {
       AND ($8::bigint=0 OR n.id=$8 OR EXISTS(SELECT 1 FROM exploration_edges e WHERE e.exploration_id=$1 AND e.src_id=$8 AND e.dst_id=n.id AND e.rel='yields'))
       AND exploration_node_readable($1,n.id) ORDER BY n.id ${order==='desc'?'DESC':'ASC'} LIMIT $9
     ) SELECT n.id,n.kind,CASE WHEN n.kind='goal' THEN goal_display_state(n.id) ELSE n.state END state,left(COALESCE(n.payload->>'summary',n.payload->>'text',''),300) summary,n.content_version,n.owner,n.payload->>'observation_type' observation_type,n.payload->'writeback' writeback,
-      left(n.payload->'scope'->>'not_tested',180) not_tested,
+      n.payload->'scope' evidence_scope,
       hit.field,hit.snippet,hit.match_offset
     FROM selected chosen JOIN exploration_nodes n ON n.id=chosen.id
     LEFT JOIN LATERAL (
@@ -108,7 +109,7 @@ export async function searchContext(c:ToolRunContext,args:Search) {
  ORDER BY n.id ${order==='desc'?'DESC':'ASC'}`,[source.expID,after,upper,types,groups.length?'indexed':'',args.state??'',assetIDs??null,args.intent_id??0,limit+1,JSON.stringify(groups),args.observation_type??null]);
   });
   const bindings=await contextAssetBindings(c.db,source.expID,result.rows.slice(0,limit).map(n=>Number(n.id)));
-  const items=boundedContextPage(result.rows.slice(0,limit).map(n=>({ref:`node:${n.id}`,node_id:Number(n.id),version:Number(n.content_version),kind:n.kind,state:n.state,summary:n.summary,...contextAssetSummary(bindings.get(Number(n.id))),owner:String(n.owner??'').slice(0,100),...(['fact','finding'].includes(String(n.kind))?{observation_type:n.observation_type??'unknown',writeback:n.writeback??{scope_status:'legacy_unspecified'},...(n.not_tested?{not_tested:n.not_tested}:{})}:{}),
+  const items=boundedContextPage(result.rows.slice(0,limit).map(n=>({ref:`node:${n.id}`,node_id:Number(n.id),version:Number(n.content_version),kind:n.kind,state:n.state,summary:n.summary,...contextAssetSummary(bindings.get(Number(n.id))),owner:String(n.owner??'').slice(0,100),...(['fact','finding'].includes(String(n.kind))?{...evidenceScopePreview(n.evidence_scope,n.observation_type),writeback:n.writeback??{scope_status:'legacy_unspecified'}}:{}),
     ...(n.field?{field:n.field,snippet:n.snippet,match_offset:Number(n.match_offset),read:{ref:`node:${n.id}`,view:'detail',field:n.field,version:Number(n.content_version),offset:Math.max(0,Number(n.match_offset)-60)}}:{})})));
   const more=result.rows.length>items.length;
   return {source_task_id:source.taskID,inherited:source.taskID!==c.taskID,read_only:true,items,
@@ -116,7 +117,7 @@ export async function searchContext(c:ToolRunContext,args:Search) {
       guidance:ASSET_CONTEXT_GUIDANCE,...(!items.length?{note:'当前查询未命中图谱节点；可指定 asset_id 或 scope="task" 补查，不能据此断言从未执行。'}:{})},
     has_more:more,order:order==='desc'?'newest_first':'oldest_first',
     next_cursor:more&&items.length?Buffer.from(JSON.stringify({signature,upper,after:items.at(-1)!.node_id,...(order==='desc'?{order}: {})})).toString('base64url'):null,
-    detail_tool:'context_get'};
+    detail_tool:'context_get',evidence_interpretation:EVIDENCE_INTERPRETATION};
 }
 
 export function contextSearchTool(c:ToolRunContext){return domainTool<Search>({name:'context_search',description:ASSET_CONTEXT_GUIDANCE+' 按索引文本、方向 topic、观察类型 observation_type、资产、意图和状态检索授权探索图；措辞不一致时用 topic 或 match=related 扩展已知别名，包含冷图原始节点。节点按新到旧返回；默认 fact/finding/intent。返回命中片段、Unicode match_offset 和可直接交给 context_get 的 read。has_more=true 时保留查询参数用 next_cursor 续页；第一页无结果不能证明方向未测试，优先按 asset_id 核对。来源任务只读。',readOnly:true,
@@ -320,24 +321,27 @@ export function contextGetTool(c:ToolRunContext){return domainTool<RecallArgs>({
           }
           else{
             const meta=await contextNode(ctx,id);
+            if(['fact','finding'].includes(meta.kind))evidenceScope={...evidenceScopePreview(meta.scope,meta.observation_type),
+              claim:meta.observation_type==='negative'?'reported_negative':'reported',scope_verified:false,unmeasured_directions:'unknown',direction_exclusions:[]};
             if(view!=='parents'&&view!=='members')await assertNodeAsset(ctx,id,item.asset_id);
             sourceTask=meta.taskID;version=meta.version;
             checkReadView(item,view,nodeViews(meta.kind),version);
             checkReadVersion(item,version,view);
             if(view==='summary'){
-              data={ref:item.ref,kind:meta.kind,state:meta.state,summary:meta.summary,version};
+              data={ref:item.ref,kind:meta.kind,state:meta.state,summary:meta.summary,version,...(['fact','finding'].includes(meta.kind)?{...evidenceScopePreview(meta.scope,meta.observation_type),evidence_interpretation:EVIDENCE_INTERPRETATION}:{})};
             }else if(view==='parents'||view==='members'){
               await recallPermission(ctx,view==='members'?'expand_digest':'node_detail');
               const page=await contextRelations(ctx,meta,view,item.cursor,item.asset_id);data=page.items;nextCursor=page.next_cursor;pageCursor=page.page_cursor;
             }else {
             if(view==='detail'&&item.field){
               const field=await contextNodeString(ctx,meta,item.field,offset,take);
-              if(field){sliced=field;if(field.negative)evidenceScope={claim:'reported_negative',scope_verified:false,unmeasured_directions:'unknown',direction_exclusions:[]};}
+              if(field)sliced=field;
             }
             if(!sliced){
             const r=await resolveGraphNode(ctx.db,ctx.taskID,ctx.expID,id);
             version=r.node.content_version;
-            if(r.node.kind==='fact'&&r.node.payload.observation_type==='negative')evidenceScope={claim:'reported_negative',scope_verified:false,unmeasured_directions:'unknown',direction_exclusions:[]};
+            if(['fact','finding'].includes(r.node.kind))evidenceScope={...evidenceScopePreview(r.node.payload.scope,r.node.payload.observation_type),
+              claim:r.node.payload.observation_type==='negative'?'reported_negative':'reported',scope_verified:false,unmeasured_directions:'unknown',direction_exclusions:[]};
             if(view==='output'){
               await recallPermission(ctx,'get_worker_trace');
               if(r.node.kind!=='intent')throw new Error('output 仅支持意图');

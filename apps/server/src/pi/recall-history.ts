@@ -15,10 +15,11 @@ const omitted = JSON.stringify({history_omitted: true, read_from_original_call: 
 const size = (text: string) => Array.from(text).length;
 const indexFields = new Set(['ref', 'version', 'content_version', 'source_task_id', 'inherited', 'read_only',
   'field', 'offset', 'next_offset', 'next_cursor', 'next_item', 'read', 'read_options', 'read_receipt',
-  'has_more', 'evidence_scope', 'node_id', 'asset_id', 'id', 'kind', 'state', 'view']);
+  'has_more', 'evidence_scope', 'node_id', 'asset_id', 'id', 'kind', 'state', 'view',
+  'observation_type','semantic_verified','scope_status','scope_missing','scope_truncated','requires_evidence_read']);
 
 function readIndex(value: Row): Row {
-  const out: Row = {};
+  const out: Row = {requires_evidence_read:true};
   for (const [key, field] of Object.entries(value)) {
     if (indexFields.has(key)) out[key] = field;
     else if (key === 'items' && Array.isArray(field)) out.items = field.filter(object).map(readIndex);

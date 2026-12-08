@@ -1,3 +1,4 @@
+import {evidenceScopePreview,EVIDENCE_INTERPRETATION} from '../evidence/fact-integrity.js';
 import {assetScopeSummary,expandAssetScope} from '../db/asset-scope.js';
 import {assetCounts} from '../db/asset-query.js';
 import {ASSET_CONTEXT_GUIDANCE,currentAssetFocus,contextAssetBindings,contextAssetSummary,assetFilterProperties,resolveAssetFilter,type AssetFilter} from '../db/asset-context.js';
@@ -143,7 +144,7 @@ async function buildGraphProjection(c:ToolRunContext,opts:OverviewOptions):Promi
   // original once rather than once per summary/confidence/writeback expression.
   const recentFacts = await c.db.query(
     `SELECT n.id,n.kind,n.content_version, left(p.summary,180) AS summary, left(p.confidence,40) AS confidence,
-            left(p.scope->>'not_tested',180) not_tested,
+            p.scope AS evidence_scope,
             p.from_intent AS from_intent,left(p.observation_type,40) observation_type,
             CASE WHEN jsonb_typeof(p.writeback)='object' THEN jsonb_build_object(
              'version',p.writeback->'version','asset_binding',left(p.writeback->>'asset_binding',40),
@@ -215,12 +216,11 @@ async function buildGraphProjection(c:ToolRunContext,opts:OverviewOptions):Promi
       ref:`node:${r.id}`,version:Number(r.content_version),
       summary: String(r["summary"]??""),
       confidence: r["confidence"] ?? "medium",
-      observation_type:r.observation_type??'unknown',writeback:r.writeback??{scope_status:'legacy_unspecified'},
-      ...(r.not_tested?{not_tested:r.not_tested}:{}),
+      ...evidenceScopePreview(r.evidence_scope,r.observation_type),writeback:r.writeback??{scope_status:'legacy_unspecified'},
       from_intent: r["from_intent"] === null ? null : Number(r["from_intent"]),
     })),
     facts_total: factsCount,
-    facts_total_hint: "使用 context_search 按 fact 类型检索摘要，context_get 按引用读取所需字段",
+    facts_total_hint: "使用 context_search 按 fact 类型检索摘要，context_get 按引用读取所需字段。"+EVIDENCE_INTERPRETATION,
     findings_total: findingsCount,
     active_hints: hints.filter((h) => h.state === "active").map((h) => ({ id: h.id, text: String(h.payload["text"]??""), preview:true, read:{items:[{ref:`node:${h.id}`,field:"/payload/text",version:h.content_version,offset:0}]} })),
     cold_digests: digests

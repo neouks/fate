@@ -1,4 +1,5 @@
 import {expandAssetScope} from '../db/asset-scope.js';
+import {evidenceScopePreview} from '../evidence/fact-integrity.js';
 import {createHash} from 'node:crypto';
 import type {ToolRunContext} from './context.js';
 
@@ -19,14 +20,15 @@ export function boundedContextPage<T>(rows:T[]):T[] {
 /** Read identity and authorization without materializing a node's evidence. */
 export async function contextNode(c:ToolRunContext,id:number){
   const row=(await c.db.query(`SELECT n.id,n.kind,n.state,n.content_version,n.exploration_id,t.id task_id,
-    left(COALESCE(n.payload->>'summary',n.payload->>'text',''),300) summary
+    left(COALESCE(n.payload->>'summary',n.payload->>'text',''),300) summary,
+    n.payload->'scope' scope,n.payload->>'observation_type' observation_type
     FROM exploration_nodes n JOIN tasks t ON t.exploration_id=n.exploration_id
     WHERE n.id=$1 AND t.deleted_at IS NULL AND
       (t.id=$2 OR t.id IN (SELECT source_task_id FROM task_relations WHERE task_id=$2))
       AND exploration_node_readable(n.exploration_id,n.id)`,[id,c.taskID])).rows[0];
   if(!row)throw new Error('节点不存在或不属于当前授权范围');
   return {id:Number(row.id),kind:String(row.kind),state:String(row.state),version:Number(row.content_version),
-    expID:Number(row.exploration_id),taskID:Number(row.task_id),summary:String(row.summary)};
+    expID:Number(row.exploration_id),taskID:Number(row.task_id),summary:String(row.summary),scope:row.scope,observation_type:row.observation_type};
 }
 
 /** Exact string fields are sliced inside PostgreSQL, so requesting a small
@@ -67,13 +69,14 @@ export async function contextRelations(c:ToolRunContext,node:Awaited<ReturnType<
     ? `EXISTS(SELECT 1 FROM exploration_edges e WHERE e.exploration_id=$1 AND e.dst_id=$2 AND e.src_id=n.id AND e.rel='derived_from')`
     : `n.id IN (SELECT value::bigint FROM exploration_nodes d CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(d.payload->'member_ids','[]'::jsonb)) WHERE d.id=$2 AND d.exploration_id=$1)`;
   const rows=(await c.db.query(`SELECT n.id,n.kind,n.state,n.content_version,
-    left(COALESCE(n.payload->>'summary',n.payload->>'text',''),300) summary
+    left(COALESCE(n.payload->>'summary',n.payload->>'text',''),300) summary,n.payload->'scope' scope,n.payload->>'observation_type' observation_type
     FROM exploration_nodes n WHERE n.exploration_id=$1 AND n.id>$3 AND n.id<=$4 AND ${relation}
       AND ($5::bigint[] IS NULL OR EXISTS(SELECT 1 FROM exploration_context_assets a WHERE a.node_id=n.id AND a.asset_id=ANY($5)))
       AND exploration_node_readable($1,n.id) ORDER BY n.id LIMIT 21`,[node.expID,node.id,after,upper,assetIDs??null])).rows;
   const current=await contextNode(c,node.id);
   if(current.version!==node.version)throw new Error('关系或节点版本已变化，请重新读取');
-  const items=boundedContextPage(rows.slice(0,20).map(n=>({ref:`node:${n.id}`,kind:n.kind,version:Number(n.content_version),state:n.state,summary:n.summary})));
+  const items=boundedContextPage(rows.slice(0,20).map(n=>({ref:`node:${n.id}`,kind:n.kind,version:Number(n.content_version),state:n.state,summary:n.summary,
+    ...(['fact','finding'].includes(String(n.kind))?evidenceScopePreview(n.scope,n.observation_type):{})})));
   const hash=createHash('sha256').update(JSON.stringify(items)).digest('hex');
   if(pageHash!==undefined&&pageHash!==hash)throw new Error('本页成员或授权已变化，请重新读取本页');
   const last=items.at(-1);

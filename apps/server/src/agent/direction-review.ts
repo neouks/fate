@@ -1,4 +1,5 @@
 import {expandAssetScope} from '../db/asset-scope.js';
+import {assertScopedDecisionEvidence} from '../evidence/fact-integrity.js';
 import {stableJSON} from '../db/operation-journal.js';
 import type {ToolRunContext,TodoItem} from '../tools/context.js';
 import {resolveGraphNode} from '../db/graph_view.js';
@@ -51,7 +52,7 @@ export async function validateDirectionReviews(ctx:ToolRunContext,todos:TodoItem
    const {node}=await resolveGraphNode(ctx.db,ctx.taskID,ctx.expID,ref.node_id);
    if(!['fact','finding'].includes(node.kind)||node.content_version!==ref.version)throw new Error('方向依据已变化或不是事实/漏洞，请重新读取');
    if(r.state==='closed'){
-    if(!node.payload.evidence||!node.payload.scope)throw new Error('关闭方向需要带 evidence 和 scope 的证据；条件不足请暂缓并说明恢复条件');
+    assertScopedDecisionEvidence(node.kind,node.payload);
     if(!hasDirectionEvidenceRead(grounding!.reads,ref))throw new Error(`关闭前请用 context_get 读完 node:${ref.node_id} 当前版本的 /payload/evidence 与 /payload/scope`);
    }
   }

@@ -145,6 +145,26 @@ test('asset-focused retrieval, legacy associations and scope isolation',{skip:pr
   assert.deepEqual((await plannerConvergenceState(db,1,10,{forPrompt:true,assetIDs:[1]})).observations.map(n=>Number(n.id)),[111,110]);
   assert.deepEqual((await directionFollowUps(planner)).items.map(n=>Number(n.id)),[110]);
  });
+ await t.test('a conditional negative report keeps scope on search, overview and paged reads',async()=>{
+  const original=(await db.query('SELECT payload FROM exploration_nodes WHERE id=111')).rows[0].payload;
+  const scope={tested:'匿名 GET /example 返回 403',not_tested:'其他身份未验证',limitations:'仅当前身份和请求条件'};
+  try{
+   await db.query("UPDATE exploration_nodes SET payload=payload||$1::jsonb,content_version=content_version+1 WHERE id=111",[JSON.stringify({scope,observation_type:'negative',evidence:'HTTP 403 Forbidden'})]);
+   const found=(await searchContext(planner,{q:'legacy A'})).items.find(i=>i.node_id===111)!;
+   assert.deepEqual(found.scope_preview,scope);assert.equal(found.semantic_verified,false);assert.equal(found.requires_evidence_read,true);
+   const overview=await db.transaction(tx=>buildGraphOverview({...planner,db:tx},{forWorker:true,localOnly:true}));
+   const recent=(overview.recent_facts as any[]).find(i=>i.id===111);
+   assert.deepEqual(recent.scope_preview,scope);assert.equal(recent.observation_type,'negative');
+   const tool=contextGetTool(planner);
+   const response=await tool.execute('read-scoped',{items:[{ref:'node:111',view:'detail',field:'/payload/evidence',offset:0,max_chars:4}]} as any);
+   const item=JSON.parse(response.content[0]!.text!).items[0];
+   assert.equal(item.content,'HTTP');assert.ok(item.next_item);
+   assert.deepEqual(item.evidence_scope.scope_preview,scope);assert.equal(item.evidence_scope.scope_verified,false);
+   assert.equal(item.evidence_scope.claim,'reported_negative');
+   const legacy=(await searchContext(planner,{q:'A fact'})).items.find(i=>i.node_id===110)!;
+   assert.equal(legacy.scope_status,'incomplete');assert.equal(legacy.semantic_verified,false);
+  }finally{await db.query('UPDATE exploration_nodes SET payload=$1,content_version=content_version+1 WHERE id=111',[original]);clearGraphProjectionCache(db);}
+ });
  await t.test('operation queries support optional asset filters without widening Worker ownership',async()=>{
   assert.deepEqual((await readOperations(planner)).items.map(i=>i.id),[1]);
   assert.deepEqual((await readOperations(planner,{asset_id:2})).items.map(i=>i.id),[2]);

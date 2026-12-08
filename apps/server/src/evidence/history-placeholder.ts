@@ -1,5 +1,5 @@
-export const HISTORY_EXCERPT_NOTE = '旧工具结果仅保留摘要；按原调用参数或引用、版本和字段重读。分页坐标对应原文。';
-export const HISTORY_INDEX_NOTE = '仅历史索引，非完整证据；按引用或原调用参数重读。';
+export const HISTORY_EXCERPT_NOTE = '旧工具结果仅保留摘要；条件可能未完整展示，不能据此扩大结论或否定未测范围。按原调用参数或引用、版本和字段重读。分页坐标对应原文。';
+export const HISTORY_INDEX_NOTE = '仅历史索引，非完整证据；条件未知不代表无条件成立，按引用或原调用参数重读。';
 export const HISTORY_OMITTED_NOTE = '历史正文未展示不代表没有结果；按原调用参数重读，不将索引当作证据。';
 
 /** A former request projection generated this text inside write arguments.
@@ -13,7 +13,9 @@ export function hasHistoryPlaceholder(value: unknown): boolean {
   try {
     const row = JSON.parse(value);
     return !!row && typeof row === 'object' &&
-      [HISTORY_EXCERPT_NOTE,HISTORY_INDEX_NOTE,HISTORY_OMITTED_NOTE].includes(row.history_note);
+      [HISTORY_EXCERPT_NOTE,HISTORY_INDEX_NOTE,HISTORY_OMITTED_NOTE,
+        '旧工具结果仅保留摘要；按原调用参数或引用、版本和字段重读。分页坐标对应原文。',
+        '仅历史索引，非完整证据；按引用或原调用参数重读。'].includes(row.history_note);
   } catch { return false; }
 }
 

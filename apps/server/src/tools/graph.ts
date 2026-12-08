@@ -1,4 +1,5 @@
 import {isIP} from 'node:net';
+import {factScopeSchema,validateFactIntegrity,evidenceScopePreview,EVIDENCE_INTERPRETATION} from '../evidence/fact-integrity.js';
 import {contextBindingReceipt} from '../db/asset-context.js';
 import {followUpSchema,normalizeFollowUp,type FollowUp} from '../agent/direction-review.js';
 import {writeOrigin,writeAnchors,assertDirectWrite,sourceFields,sameSource} from './write-origin.js';
@@ -11,7 +12,7 @@ import { domainTool } from "./define.js";
 import {ToolResultError} from "./errors.js";
 import type { ToolRunContext } from "./context.js";
 import { KindFact, RelYields } from "../db/exploration.js";
-import {normalizeWritebackScope,writebackReceipt,savedWritebackReceipt,writebackScopeSchema,type WritebackScope} from './writeback-scope.js';
+import {writebackReceipt,savedWritebackReceipt,type WritebackScope} from './writeback-scope.js';
 
 // ─── record_fact：worker 写回事实（intent --yields--> fact）─────────────────
 
@@ -25,7 +26,7 @@ export function recordFactTool(ctx: ToolRunContext) {
     important_reason: {type:'string',minLength:1,maxLength:500,pattern:'\\S',description:'可选：仅对影响目标判断、关键阻碍或后续决策的重要事实说明原因；用于系统审计，不改变执行和调度。普通请求观察不标记。'},
     evidence: {type:'string', pattern:'\\S', description:ctx.role==='worker'?'Worker 必填：支撑结论的证据原文':'支撑结论的证据原文'},
     detail: {type:'string', description:'汇总支撑结论的相关观察、验证方法、细节和限制，标明各观察的条件及不确定性'+(ctx.role==='worker'?'。有待规划线索时注明实际观察、原文来源、未验证部分和后续问题；线索不是本意图的新验收项，不自行验证。':'')},
-    scope: writebackScopeSchema,
+    scope: factScopeSchema,
     follow_up:{...followUpSchema,description:"可选的重要待规划线索。保留实际正向观察和未解问题，必须以本条 evidence 支撑；没有新增线索不填。"},
     observation_type: {type:'string', enum:['observed','inferred','negative','unknown'], description:'区分实测、推断、负面或未知'},
     confidence: {type:'string', enum:['low','medium','high'], description:'默认 medium'},
@@ -34,7 +35,7 @@ export function recordFactTool(ctx: ToolRunContext) {
       kind:{type:'string',enum:['waf','source_ip_block']},detected:{type:'boolean'},source_ip:{type:'string'},
     },required:['kind','detected'],description:'可选：已实测的防护状态；必须同时提供真实 evidence、asset_ids 和 observed/negative 类型。来源 IP 封禁需填写 source_ip。'},
   };
-  const required = ctx.role === 'worker' ? ['summary', 'evidence'] : ['summary'];
+  const required = ['summary', 'evidence', 'scope', 'observation_type'];
   return domainTool<RecordFactArgs>(
     {
       name: "record_fact",
@@ -88,6 +89,7 @@ export function recordFactTool(ctx: ToolRunContext) {
           }
         }
         assertOriginalEvidence(args);
+        const integrity=validateFactIntegrity(args);
         const payload: Record<string, unknown> = {
           summary: args.summary,
           ...sourceFields(c,origin),
@@ -97,11 +99,12 @@ export function recordFactTool(ctx: ToolRunContext) {
         if(args.detail)payload.detail=args.detail;
         const followUp=normalizeFollowUp(args.follow_up);
         if(followUp){if(!args.evidence?.trim())throw new Error("待规划线索需要实际证据");payload.follow_up=followUp;}
-        payload.observation_type=args.observation_type??'unknown';
+        payload.observation_type=integrity.observation_type;
+        payload.semantic_verified=false;
         if(args.protection)payload.protection=args.protection;
         payload["confidence"] = args.confidence ?? "medium";
-        const scope=normalizeWritebackScope(args.scope);
-        if(scope)payload.scope=scope;
+        const scope=integrity.scope;
+        payload.scope=scope;
         payload.writeback=writebackReceipt(anchors,scope,args.evidence,String(payload.observation_type));
 
         const factID = await s.addNode(KindFact, payload, 0, "confirmed", c.workerName ?? c.role, anchors);
@@ -171,7 +174,8 @@ export function nodeDetailTool(ctx: ToolRunContext) {
         const payload=JSON.stringify(node.payload),offset=Math.max(0,args.offset??0),full=Buffer.byteLength(payload)<8000;
         return {
           source_task_id: resolved.taskID, inherited: resolved.inherited,
-          node: { id: node.id, kind: node.kind, state: node.state, payload: full?node.payload:undefined, created_at: node.created_at },
+          node: { id: node.id, kind: node.kind, state: node.state, version:node.content_version,payload: full?node.payload:undefined, created_at: node.created_at,
+            ...(['fact','finding'].includes(node.kind)?{...evidenceScopePreview(node.payload.scope,node.payload.observation_type),evidence_interpretation:EVIDENCE_INTERPRETATION}:{}) },
           payload_json: full?undefined:payload.slice(offset,offset+1000),
           next_offset: full||offset+1000>=payload.length?null:offset+1000,
           edges: visibleEdges,

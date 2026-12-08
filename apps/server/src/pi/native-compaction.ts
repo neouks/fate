@@ -7,6 +7,8 @@ import {requestSize} from '../agent/prompt-diagnostics.js';
 import {projectRecallHistory} from './recall-history.js';
 import {flashPeakCost} from './deepseek-pricing.js';
 import {compactBoundarySnapshots} from './boundary-snapshot.js';
+import {evidenceCheckpoint,attachEvidenceCheckpoint,type EvidenceCheckpoint} from './evidence-checkpoint.js';
+import {EVIDENCE_SUMMARY_RULE} from '../evidence/fact-integrity.js';
 
 export interface CompactionHealth {error?:Error; requests:number; completed:number; failed:number; cancelled?:number;deferred?:number;cacheDeferred?:number;timedOut?:number;lastOutputLimit?:number;}
 const DEFERRED_COMPACTION='fate_compaction_deferred_v1';
@@ -179,7 +181,8 @@ export function nativeCompactionExtension(opts:AgentRunnerOptions,health:Compact
           (previousSummary?.length??0)+checkpointMessages.reduce((total,message)=>total+estimateTokens(message),0)<model.contextWindow/2;
         // Reuse the SDK's exact summary format/file tracking while auditing each physical request.
         const previous=[...event.branchEntries].reverse().find(e=>e.type==='compaction');
-        const details=previous?.type==='compaction'?previous.details as {policy?:string;readFiles?:string[];modifiedFiles?:string[]}|undefined:undefined;
+        const details=previous?.type==='compaction'?previous.details as {policy?:string;readFiles?:string[];modifiedFiles?:string[];evidenceCheckpoint?:EvidenceCheckpoint}|undefined:undefined;
+        const conditions=evidenceCheckpoint(checkpointMessages,details?.evidenceCheckpoint);
         const {fileOps}=event.preparation;
         if(details?.policy==='native'){
           for(const file of details.readFiles??[])fileOps.read.add(file);
@@ -192,7 +195,7 @@ export function nativeCompactionExtension(opts:AgentRunnerOptions,health:Compact
             turnPrefixMessages:unified?[]:project(turnPrefixMessages),
             isSplitTurn:isSplitTurn&&!unified,
           };
-          const instructions=[event.customInstructions,opts.compactionInstructions,
+          const instructions=[event.customInstructions,opts.compactionInstructions,EVIDENCE_SUMMARY_RULE,
             unified?'生成一份可继续执行的检查点。准确保留被截去的当前请求、约束、已执行的动作与回执引用、未读位置，以及接下来要做的事。合并重复事项，每条只写一次，保留原始引用和版本。':undefined,
           ].filter(Boolean).join('\n\n')||undefined;
           return compact(preparation,model,undefined,undefined,instructions,signal,undefined,
@@ -210,7 +213,7 @@ export function nativeCompactionExtension(opts:AgentRunnerOptions,health:Compact
           unified=false;
           result=await summarize(false);
         }
-        return {compaction:{...result,details:{...result.details as object,policy:'native',version:opts.platform?.policy.version,unified_summary:unified,
+        return {compaction:{...result,summary:attachEvidenceCheckpoint(result.summary,conditions),details:{...result.details as object,evidenceCheckpoint:conditions,policy:'native',version:opts.platform?.policy.version,unified_summary:unified,
           model:model.id,provider:model.provider,outputLimit}}};
       }catch(error){
         // A task pause/SDK cancellation may arrive during next-turn compaction.

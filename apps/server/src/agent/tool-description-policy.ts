@@ -85,8 +85,8 @@ export function describeToolContract(name: string, description: string): string 
   if (name === 'asset_search') return description + ' DSL 可用 tested==true 或 tested==false 筛选任务覆盖状态，与 untested 共享角色权限及覆盖度开关。';
   if (name === 'prove_goal') return description + ' 每次只证明一项目标；证据校验成功后直接标记 met，明确的资产覆盖度 100% 另由宿主核对实时覆盖记录。以 met/completion_satisfied 回执为准；goal_operator=AND 要求全部目标完成，OR 任一完成即可。all_goals_met 仅表示是否全部完成，OR 下可为 false 而 completion_satisfied=true。';
   if (name === 'dispatch_intents') return description + ' 提交非空 intent_ids；仅用户明确要求批量下发时传 all_open: true。';
-  if (name === 'record_fact') return description.replace('缺项仍保存但不计覆盖','缺少资产或 scope 时仍保存但不计覆盖')
-    + ' Worker 每条事实必填非空 evidence；不得提交历史压缩占位符或猜测的保存编号。批量逐项核对结果，整批失败返回工具错误。';
+  if (name === 'record_fact') return description.replaceAll('缺项仍保存但不计覆盖','缺少资产关联不计覆盖').replaceAll('缺少资产或 scope 时仍保存但不计覆盖','缺少资产关联不计覆盖')
+    + ' 每条必填 evidence、observation_type、scope.tested/not_tested/limitations；未知条件如实标未知，summary 不得超出已测条件。confirmed 仅表示报告保存，不代表宿主核实语义。不得提交历史压缩占位符或猜测编号。批量逐项核对回执。';
   if (name === 'steer_work') return description + ' stop_criteria 不传 fact_ids；reuse_evidence 必须传 fact_ids。adjust_method 必须传 method 和 reason、不传 fact_ids，仅在原目标、原验收项和原授权内调整方法；说明已观察到的失败或重复尝试。不能新增目标、验收项、资产范围或工具授权；相同纠偏不重复发送，收尾或完成后不再追加。目标变化先 kill_work 确认结束，再 add_intent(replaces_intent_id)，使用新会话。原授权和禁止事项仍有效。';
   if (name === 'kill_work') return description + ' 支持等待中或运行中意图；核对返回 state，停止失败不得下发替代意图，不能绕过用户暂停或取消。';
   if (name === 'insert_assets') return description + ' 整批失败返回工具错误，部分成功只重试失败项。';
