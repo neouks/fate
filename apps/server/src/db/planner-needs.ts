@@ -13,7 +13,7 @@ const compare=(a:Position,b:Position)=>b.priority-a.priority||(a.ref<b.ref?-1:a.
 /** Every historical gap remains reachable, but only one page enters the host.
  * Fingerprints cover the current eligible metadata, so reads/edits/revocations
  * invalidate continuation while the pagination query itself does not. */
-export async function pagePlannerNeeds(db:Database,s:HostSnapshot,current:ContextNeed[],limit:number,cursor?:string,intentID?:number){
+export async function pagePlannerNeeds(db:Database,s:HostSnapshot,current:ContextNeed[],limit:number,cursor?:string,intentID?:number,assetIDs?:number[]){
  await assertPlannerHostState(db,s);
  const {table,column,key,entries}=sessionHostStore(s);
  let after:Position|undefined,previous:string|undefined;
@@ -30,7 +30,9 @@ export async function pagePlannerNeeds(db:Database,s:HostSnapshot,current:Contex
      (h.subject_ref LIKE 'node:%' AND EXISTS(SELECT 1 FROM visible n WHERE n.id=CASE WHEN h.subject_ref ~ '^node:[1-9][0-9]*$' THEN substring(h.subject_ref FROM 6)::bigint END AND n.content_version=h.content_version)) OR
      (h.subject_ref LIKE 'session:%' AND EXISTS(SELECT 1 FROM ${entries} e WHERE e.${column}=$2 AND e.entry_id=substring(h.subject_ref FROM 9) AND e.ordinal<$3)) OR
      (h.subject_ref NOT LIKE 'node:%' AND h.subject_ref NOT LIKE 'session:%')
-    ) ORDER BY h.need_key,h.ordinal DESC
+    ) AND ($9::bigint[] IS NULL OR EXISTS(SELECT 1 FROM exploration_context_assets a
+      WHERE a.node_id=CASE WHEN h.subject_ref ~ '^node:[1-9][0-9]*$' THEN substring(h.subject_ref FROM 6)::bigint END AND a.asset_id=ANY($9)))
+    ORDER BY h.need_key,h.ordinal DESC
   ), page AS (SELECT * FROM eligible WHERE $4::int IS NULL OR need_priority<$4 OR
      (need_priority=$4 AND (subject_ref COLLATE "C">$5 COLLATE "C" OR (subject_ref=$5 AND need_key>$6)))
     ORDER BY need_priority DESC,subject_ref COLLATE "C",need_key LIMIT $7)
@@ -38,9 +40,9 @@ export async function pagePlannerNeeds(db:Database,s:HostSnapshot,current:Contex
    (SELECT md5(COALESCE(string_agg(need_hash,'' ORDER BY need_key),'')) FROM eligible) fingerprint,
    COALESCE((SELECT jsonb_agg(h.need_data ORDER BY p.need_priority DESC,p.subject_ref COLLATE "C",p.need_key)
     FROM page p JOIN ${table} h ON h.${column}=$2 AND h.namespace=p.namespace AND h.key=p.key),'[]'::jsonb) records`,
-   [s.taskID,key,s.count,after?.priority??null,after?.ref??null,after?.key??null,limit+1,local.map(plannerNeedKey)])).rows[0]!;
+   [s.taskID,key,s.count,after?.priority??null,after?.ref??null,after?.key??null,limit+1,local.map(plannerNeedKey),assetIDs??null])).rows[0]!;
  });
- const fingerprint=createHash('sha256').update(JSON.stringify([s.taskID,key,s.generation,intentID,result.fingerprint,local])).digest('hex');
+ const fingerprint=createHash('sha256').update(JSON.stringify([s.taskID,key,s.generation,intentID,result.fingerprint,local,...(assetIDs?[assetIDs]:[])])).digest('hex');
  if(previous&&previous!==fingerprint)throw new Error('上下文状态已变化，请重新获取清单，不沿用旧版本续页');
  const remote=(result.records as string[]).map(v=>JSON.parse(v) as ContextNeed);
  const candidates=[...local.filter(n=>!after||compare(position(n),after)>0),...remote].sort((a,b)=>compare(position(a),position(b)));

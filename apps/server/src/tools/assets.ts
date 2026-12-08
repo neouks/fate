@@ -1,3 +1,4 @@
+import {assetFilterProperties,resolveAssetFilter,type AssetFilter} from '../db/asset-context.js';
 import { domainTool } from "./define.js";
 import { ToolResultError } from "./errors.js";
 import type { ToolRunContext } from "./context.js";
@@ -128,6 +129,7 @@ export function insertAssetsTool(ctx: ToolRunContext) {
 	);
 }
 const searchProperties = {
+  ...assetFilterProperties,
 	dsl: {
 		type: "string",
 		description: ASSET_DSL_HELP,
@@ -138,7 +140,7 @@ const searchProperties = {
 	offset: { type: "integer", minimum: 0 },
 };
 export function assetSearchTool(ctx: ToolRunContext) {
-	return domainTool<{
+	return domainTool<AssetFilter & {
 		dsl?: string;
 		type?: string;
 		untested?: boolean;
@@ -152,7 +154,7 @@ export function assetSearchTool(ctx: ToolRunContext) {
 			parameters: { type: "object", properties: searchProperties },
 			readOnly: true,
 			async run(a, c) {
-				if (!a.untested && !a.dsl?.trim())
+				if (!a.untested && !a.dsl?.trim() && a.asset_id===undefined)
 					throw new Error(
 						"需要 dsl；已知 ID 使用 asset_get，未测使用 untested=true",
 					);
@@ -160,10 +162,12 @@ export function assetSearchTool(ctx: ToolRunContext) {
 					if (a.untested) throw new Error("覆盖状态筛选需要指定任务");
 					return { assets: [], total: 0, count: 0, has_more: false };
 				}
+        const focus=await resolveAssetFilter(c,a,!!a.dsl||a.untested===true);
 				const result = await queryAssets(c.db, {
 					taskID: c.taskID,
 					type: a.type,
 					dsl: a.dsl,
+          ids:focus,
 					untested: a.untested,
 					limit: a.limit ?? 10,
 					offset: a.offset ?? 0,
@@ -172,7 +176,7 @@ export function assetSearchTool(ctx: ToolRunContext) {
 				return {
 					...result,
 					...(result.next_offset !== undefined ? {
-						next: { dsl: a.dsl, type: a.type, untested: a.untested, limit: a.limit ?? 10, offset: result.next_offset },
+						next: { asset_id:a.asset_id,scope:a.scope,dsl: a.dsl, type: a.type, untested: a.untested, limit: a.limit ?? 10, offset: result.next_offset },
 					} : {}),
 				};
 			},
@@ -216,7 +220,8 @@ function groups(a: AssetRow, fields: readonly AssetDetailField[]) {
 }
 export function assetGetTool(ctx: ToolRunContext) {
 	return domainTool<{
-		ids: number[];
+    asset_id?:number;
+		ids?: number[];
 		fields?: AssetDetailField[];
 		field?: string;
 		index?: number;
@@ -229,8 +234,9 @@ export function assetGetTool(ctx: ToolRunContext) {
 				"按 ids 读取1..5个资产。fields 默认 identity/fingerprint；dns、params、auth、extra 按需显式选择。field 使用 JSON Pointer；按返回 next 续读。max_chars 为整批正文字符上限，默认8000，最多24000。",
 			parameters: {
 				type: "object",
-				required: ["ids"],
+				oneOf:[{required:["ids"],not:{required:["asset_id"]}},{required:["asset_id"],not:{required:["ids"]}}],
 				properties: {
+          asset_id:assetFilterProperties.asset_id,
 					ids: {
 						type: "array",
 						minItems: 1,
@@ -253,7 +259,7 @@ export function assetGetTool(ctx: ToolRunContext) {
 			},
 			readOnly: true,
 			async run(a, c) {
-				const ids = [...new Set(a.ids)],
+				const ids = [...new Set(a.asset_id!==undefined?[a.asset_id]:a.ids??[])],
 					fields: AssetDetailField[] = a.fields ?? ["identity", "fingerprint"];
 				if (
 					ids.length < 1 ||
@@ -388,7 +394,7 @@ export function assetGetTool(ctx: ToolRunContext) {
 	);
 }
 export function listAssetsTool(ctx: ToolRunContext) {
-	return domainTool<{
+	return domainTool<AssetFilter & {
 		type?: string;
 		dsl?: string;
 		untested?: boolean;
@@ -411,6 +417,7 @@ export function listAssetsTool(ctx: ToolRunContext) {
 			},
 			readOnly: true,
 			async run(a, c) {
+				if(a.asset_id!==undefined&&(a.ids!==undefined||a.id!==undefined))throw new ToolResultError('asset_id、id、ids 只能提供一种', {error_code:'ASSET_SELECTORS_CONFLICT'});
 				if (a.id !== undefined && a.ids !== undefined) {
 					throw new ToolResultError('id 与 ids 只能提供一个', { error_code: 'ASSET_SELECTORS_CONFLICT' });
 				}
@@ -419,12 +426,13 @@ export function listAssetsTool(ctx: ToolRunContext) {
 					throw new ToolResultError('资产 ID 必须是正整数', { error_code: 'ASSET_ID_INVALID' });
 				}
 				if (c.taskID <= 0) return { assets: [], total: 0, count: 0 };
+        const focus=await resolveAssetFilter(c,a,!!a.dsl||a.untested===true||a.id!==undefined||a.ids!==undefined);
 				const r = await queryAssets(c.db, {
 					taskID: c.taskID,
 					type: a.type,
 					dsl: a.dsl,
 					untested: a.untested,
-					ids: a.ids ?? (a.id !== undefined ? [a.id] : undefined),
+					ids: a.ids ?? (a.id !== undefined ? [a.id] : focus?.length||a.scope==='current_assets'||a.asset_id!==undefined?focus:undefined),
 					limit: Math.min(50, a.limit ?? 20),
 					offset: a.offset,
 					summary: true,

@@ -1,3 +1,5 @@
+import {assertNodeAsset} from '../db/asset-context.js';
+import {trafficAssetPredicate,trafficAssetTargets} from '../evidence/asset-filter.js';
 import {createHash} from 'node:crypto';
 import {assertToolBinding} from '../agent/tool-registry.js';
 import {loadToolOutput} from '../evidence/tool-outputs.js';
@@ -8,7 +10,7 @@ import {ReadSelectionRequired} from './read-coordinate.js';
 import {utf16Page} from '../unicode.js';
 
 /** Evidence references reuse the original access checks and offset units. Never arbitrary filesystem reads. */
-export async function contextEvidence(c:ToolRunContext,item:{ref:string;offset?:number;field?:string;view?:string;cursor?:string;version?:number}) {
+export async function contextEvidence(c:ToolRunContext,item:{asset_id?:number;ref:string;offset?:number;field?:string;view?:string;cursor?:string;version?:number}) {
  const match=/^(output|attachment|traffic):(.+)$/.exec(item.ref);if(!match)return;
  if(item.field||item.cursor||item.version!==undefined||item.view&&item.view!=='detail')throw new Error('证据引用仅支持 detail 与 offset');
  const offset=item.offset??0;if(!Number.isSafeInteger(offset)||offset<0)throw new Error('无效证据偏移');
@@ -19,6 +21,10 @@ export async function contextEvidence(c:ToolRunContext,item:{ref:string;offset?:
   if(!parts)throw new Error('请使用 traffic_search 返回的 request_ref 或 response_ref');
   if(!c.taskID)throw new Error('必须绑定任务才能读取流量');
   await evidenceSnapshot(c.db,parts[1]!,c.taskID);
+  if(item.asset_id!==undefined){
+   const targets=await trafficAssetTargets(c.db,c.taskID,[item.asset_id]);
+   if(!(await c.db.query(`SELECT 1 FROM traffic_evidence_snapshots s WHERE s.id=$1 AND s.task_id=$2 AND ${trafficAssetPredicate('s','$3')}`,[parts[1],c.taskID,JSON.stringify(targets)])).rowCount)throw new Error('流量不匹配指定资产；移除 asset_id 可按已知引用读取');
+  }
   const side=parts[2];
   if(side!=='request'&&side!=='response')throw new ReadSelectionRequired('请明确读取请求还是响应。',
    ['request','response'].map(side=>({ref:'traffic:'+parts[1]+':'+side+':packet',view:'detail',offset:0})));
@@ -26,15 +32,17 @@ export async function contextEvidence(c:ToolRunContext,item:{ref:string;offset?:
   // and the body with one monotonically increasing byte offset.
   const page=await evidenceBody(c.db,parts[1]!,side,offset,1200,parts[3]==='packet');
   return {...page,ref:item.ref,view:'detail',offset_unit:'byte',
-   ...(page.next_offset!==null?{next_item:{ref:item.ref,offset:page.next_offset}}:{})};
+   ...(page.next_offset!==null?{next_item:{ref:item.ref,...(item.asset_id!==undefined?{asset_id:item.asset_id}:{}),offset:page.next_offset}}:{})};
  }
  if(match[1]==='output'){
   await assertToolBinding(c.db,c.role,'read_tool_output');
   if(!/^[0-9a-f-]{36}$/.test(match[2]!))throw new Error('无效工具原文引用');
+  if(item.asset_id!==undefined){const node=(await c.db.query('SELECT node_id FROM tool_output_artifacts WHERE id=$1',[match[2]])).rows[0];await assertNodeAsset(c.db,Number(node?.node_id),item.asset_id);}
   body=await loadToolOutput(c.db,match[2]!,{taskID:c.taskID,conversationID:c.conversationID,agent:true,intentID:c.intentID});
   hash=createHash('sha256').update(body).digest('hex');
  }else{
   await assertToolBinding(c.db,c.role,'read_attachment');
+  if(item.asset_id!==undefined)throw new Error('附件未登记资产归属，请移除 asset_id 按引用读取');
   let path:string;try{path=decodeURIComponent(match[2]!);}catch{throw new Error('无效附件引用');}
   const r=(await c.db.query(`SELECT sha256 FROM chat_artifacts WHERE path=$1 AND ${c.conversationID?'conversation_id':'task_id'}=$2`,[path,c.conversationID??c.taskID])).rows[0];
   if(!r)throw new Error('附件不存在或不属于本任务');hash=String(r.sha256);
@@ -42,5 +50,5 @@ export async function contextEvidence(c:ToolRunContext,item:{ref:string;offset?:
  }
  const page=utf16Page(body,offset,400);
  return {ref:item.ref,view:'detail',offset_unit:'utf16',source_hash:hash,...page,
-  ...(page.next_offset!==null?{next_item:{ref:item.ref,offset:page.next_offset}}:{})};
+  ...(page.next_offset!==null?{next_item:{ref:item.ref,...(item.asset_id!==undefined?{asset_id:item.asset_id}:{}),offset:page.next_offset}}:{})};
 }

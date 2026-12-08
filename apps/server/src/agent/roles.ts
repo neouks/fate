@@ -1,3 +1,4 @@
+import {ASSET_CONTEXT_GUIDANCE,currentAssetFocus,focusPlannerChanges} from '../db/asset-context.js';
 import {ensureTaskWorkspace} from '../task-workspace.js';
 import {priorityHintContext} from './priority-hints.js';
 import {directionFollowUpContext,directionFollowUps} from './direction-review.js';
@@ -462,7 +463,11 @@ async function runPlannerSession(input:PlannerRoundInput,history?:PlannerHistory
   }
   const system = await systemRolePrompt(db, "planner", { Goal: goal }, input.terminalOnly, input.terminalOnly ? input.wrapupPromptOverride : undefined);
 
+  const eventNodeIDs=[...(input.changes??[]),...(input.events??[])].flatMap(value=>{const ref=(value as {ref?:string})?.ref;return /^node:\d+$/.test(ref??'')?[Number(ref!.slice(5))]:[];});
+  const assetFocus=await currentAssetFocus(ctx,eventNodeIDs);
+  ctx.contextAssetIDs=assetFocus.asset_ids;
   const overview = await buildGraphOverview(ctx);
+  overview.asset_context={...assetFocus,guidance:ASSET_CONTEXT_GUIDANCE};
   overview.asset_readers=tools.filter(t=>['asset_search','asset_get'].includes(t.name)).map(t=>t.name);
   // Todos are included once in their complete bounded block below.
   delete overview.todos;
@@ -493,7 +498,7 @@ async function runPlannerSession(input:PlannerRoundInput,history?:PlannerHistory
       const state=plannerCurrentState(currentOverview,currentOverview.todos);
       const waiting=await pendingHumanInputSources(db,taskID);
       if(waiting.length)state.waiting_for_input=waiting;
-      const convergence=await plannerConvergenceState(db,taskID,expID,{forPrompt:true});
+      const convergence=await plannerConvergenceState(db,taskID,expID,{forPrompt:true,assetIDs:ctx.contextAssetIDs});
       const followUps=await directionFollowUps(ctx);
       const needs=await contextNeedBoundary(ctx);
       const hints = await priorityHintContext(ctx);
@@ -548,7 +553,7 @@ async function runPlannerSession(input:PlannerRoundInput,history?:PlannerHistory
     if(history&&history.sessionID!==runner.sessionId)throw new Error('Planner 原始会话与历史索引身份不一致');
     const historyEntries=history?undefined:runner.sessionEntries;
     ctx.plannerSession={identity:()=>`${taskID}:${expID}:${runner.sessionId}`,...(history?{index:history}:{entries:()=>historyEntries!})};
-    const changes=input.changes??[],contextIDs=input.contextEventIDs??[];
+    const changes=await focusPlannerChanges(db,expID,input.changes??[],ctx.contextAssetIDs??[]),contextIDs=input.contextEventIDs??[];
     const invalidations=await plannerInvalidations(db,expID,contextIDs,changes);
     const deliveryArgs={taskID,expID,overview,todos:todos.get(expID),changes:[...changes,...invalidations],events:input.events??[],contextIDs,triggers:input.triggersText};
     const {delivery,recovered}=history?await selectIndexedPlannerDelivery(db,history,runner,deliveryArgs):selectPlannerDelivery(runner,deliveryArgs);

@@ -17,7 +17,7 @@ export function upgradePlannerConvergencePrompt(text:string):string{
 
 /** Bounded, authorized evidence index, refreshed on every PI request and after restore.
  * These are observations, not an automatic semantic acceptance or execution gate. */
-export async function plannerConvergenceState(db:Database,taskID:number,expID:number,options:{forPrompt?:boolean}={}){
+export async function plannerConvergenceState(db:Database,taskID:number,expID:number,options:{forPrompt?:boolean;assetIDs?:number[]}={}){
   const task=(await db.query('SELECT id FROM tasks WHERE id=$1 AND exploration_id=$2 AND deleted_at IS NULL',[taskID,expID])).rows[0];
   if(!task)throw new Error('Planner 收敛上下文的任务归属无效');
   const goals=(await db.query(`SELECT g.id,LEFT(g.payload->>'text',1000) text,goal_display_state(g.id) state,
@@ -33,8 +33,9 @@ export async function plannerConvergenceState(db:Database,taskID:number,expID:nu
     f.status finding_status
     FROM exploration_nodes n LEFT JOIN findings f ON f.node_id=n.id
     WHERE n.exploration_id=$1 AND n.kind IN ('fact','finding')
+    AND ($4::bigint[] IS NULL OR EXISTS(SELECT 1 FROM exploration_context_assets a WHERE a.node_id=n.id AND a.asset_id=ANY($4)))
     AND (n.payload->>'from_intent'=ANY($2::text[]) OR n.payload->>'from_intent' IS NULL)
-    AND exploration_node_readable($1,n.id) ORDER BY n.id DESC LIMIT $3`,[expID,work.map(w=>String(w.id)),options.forPrompt?6:24])).rows;
+    AND exploration_node_readable($1,n.id) ORDER BY n.id DESC LIMIT $3`,[expID,work.map(w=>String(w.id)),options.forPrompt?6:24,options.assetIDs??null])).rows;
   return {policy:PLANNER_CONVERGENCE_POLICY,goals,recent_work:work,observations,
     guidance:'这是有界的证据与范围索引，不自动判定充分性。结合用户目标及完整证据；scope 的未知边界不自动生成新目标。prove_goal 校验成功直接达成，证据变化后重新核对。缺失关键数据或新矛盾仍须补全。',
     read_more:'context_search/context_get 读取未展示的事实、漏洞与原文；不要为整理已有证据派新 Worker'};

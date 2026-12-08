@@ -91,7 +91,7 @@ export function plannerCurrentState(overview:ObjectValue,todos:unknown):ObjectVa
     ...(n.relations_truncated?{relations_truncated:true,read:n.read}:{}),
     ...(n.owner?{owner:n.owner}:{}),...(n.execution_stop?{execution_stop:n.execution_stop}:{}),
   }));
-  return {goal_completion:overview.goal_completion,goals:overview.goals,open_intents:active('open_intents'),running_intents:active('running_intents'),
+  return {asset_context:overview.asset_context,goal_completion:overview.goal_completion,goals:overview.goals,open_intents:active('open_intents'),running_intents:active('running_intents'),
     frontier_open:overview.frontier_open,done_intents_total:overview.done_intents_total,
     facts_total:overview.facts_total,findings_total:overview.findings_total,asset_counts:overview.asset_counts,
     coverage:overview.coverage,scheduling:overview.scheduling,active_hints:overview.active_hints,todos,

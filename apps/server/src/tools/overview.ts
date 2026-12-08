@@ -1,4 +1,5 @@
 import {assetCounts} from '../db/asset-query.js';
+import {ASSET_CONTEXT_GUIDANCE,currentAssetFocus,contextAssetBindings,contextAssetSummary,assetFilterProperties,resolveAssetFilter,type AssetFilter} from '../db/asset-context.js';
 import {executionSnapshot} from '../engine/coordinator.js';
 import { graphSources } from "../db/graph_view.js";
 import {progressSummary,resultSummary,stopSummary,progressProjectionSQL,resultProjectionSQL,stopProjectionSQL} from '../agent/context-projection.js';
@@ -13,6 +14,7 @@ import {readTodoSnapshot} from './context.js';
 import {workerCapabilities} from '../agent/worker-capabilities.js';
 
 interface OverviewOptions {
+  focusAssetIDs?:number[]|null;
   /** worker 视角删除 coverage（Go 语义：worker 只看方向不看度量）。 */
   forWorker?: boolean;
   localOnly?: boolean;
@@ -55,8 +57,11 @@ export async function buildGraphOverview(
   c: ToolRunContext,
   opts: OverviewOptions = {},
 ): Promise<Record<string, unknown>> {
-  const overview=await graphProjection(c.db,c.taskID,c.expID,JSON.stringify([opts.forWorker===true,opts.localOnly===true,opts.summaryOnly===true,opts.currentOnly===true]),
+  const focus=opts.focusAssetIDs===undefined&&['planner','worker'].includes(c.role)?await currentAssetFocus(c):undefined;
+  if(focus)opts={...opts,focusAssetIDs:focus.asset_ids};
+  const overview=await graphProjection(c.db,c.taskID,c.expID,JSON.stringify([opts.forWorker===true,opts.localOnly===true,opts.summaryOnly===true,opts.currentOnly===true,opts.focusAssetIDs]),
     db=>buildGraphProjection({...c,db},opts));
+  if(opts.focusAssetIDs)overview.asset_context={asset_ids:opts.focusAssetIDs,has_more:focus?.has_more??false,guidance:ASSET_CONTEXT_GUIDANCE};
   // Policy is live host state, outside the cached graph projection.
   const progress=await c.db.exploration(c.expID).executionCounts();
   overview.goal_completion={operator:progress.goalOperator,satisfied:progress.goalsSatisfied,
@@ -99,7 +104,7 @@ async function buildGraphProjection(c:ToolRunContext,opts:OverviewOptions):Promi
     'member_count',CASE WHEN jsonb_typeof(payload->'member_ids')='array' THEN jsonb_array_length(payload->'member_ids') ELSE 0 END) payload
    FROM exploration_nodes WHERE exploration_id=$1 AND kind=$2 AND ($2 NOT IN ('digest','hint') OR state='active')
     AND exploration_node_readable($1,id) ORDER BY id DESC LIMIT $3`,[c.expID,kind,limit])).rows.map(r=>({id:Number(r.id),content_version:Number(r.content_version),state:String(r.state),payload:r.payload as Record<string,unknown>}));
-  const goals=await smallNodes('goal',30),hints=await smallNodes('hint',10),digests=opts.currentOnly?[]:await smallNodes('digest',20);
+  const goals=await smallNodes('goal',30),hints=await smallNodes('hint',10),digests=opts.currentOnly||opts.focusAssetIDs!=null?[]:await smallNodes('digest',20);
   digests.sort((a,b)=>a.id-b.id);
   const frontier=(await c.db.query(`SELECT id,content_version,state,priority,
    jsonb_build_object('summary',left(payload->>'summary',180),'execution_stop',${stopProjectionSQL('payload')}) payload
@@ -119,7 +124,7 @@ async function buildGraphProjection(c:ToolRunContext,opts:OverviewOptions):Promi
   // Select the page before extracting fields; jsonb_to_record detoasts a large
   // original once rather than once per summary/confidence/writeback expression.
   const recentFacts = opts.currentOnly?{rows:[]}:await c.db.query(
-    `SELECT n.id,n.content_version, left(p.summary,180) AS summary, left(p.confidence,40) AS confidence,
+    `SELECT n.id,n.kind,n.content_version, left(p.summary,180) AS summary, left(p.confidence,40) AS confidence,
             left(p.scope->>'not_tested',180) not_tested,
             p.from_intent AS from_intent,left(p.observation_type,40) observation_type,
             CASE WHEN jsonb_typeof(p.writeback)='object' THEN jsonb_build_object(
@@ -127,22 +132,24 @@ async function buildGraphProjection(c:ToolRunContext,opts:OverviewOptions):Promi
              'scope_status',left(p.writeback->>'scope_status',40),'coverage_eligible',p.writeback->'coverage_eligible',
              'gaps',(SELECT jsonb_agg(left(v #>> '{}',80)) FROM (SELECT value v FROM jsonb_array_elements(
                CASE WHEN jsonb_typeof(p.writeback->'gaps')='array' THEN p.writeback->'gaps' ELSE '[]'::jsonb END) LIMIT 8) g)) END writeback, n.created_at
-     FROM (SELECT id,content_version,payload,created_at FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND state='confirmed'
-       AND NOT EXISTS (SELECT 1 FROM exploration_edges e JOIN exploration_nodes d ON d.id=e.src_id
-        WHERE e.dst_id=exploration_nodes.id AND e.rel='covers' AND d.kind='digest' AND d.state='active')
+     FROM (SELECT id,kind,content_version,payload,created_at FROM exploration_nodes WHERE exploration_id=$1 AND kind IN ('fact','finding') AND state='confirmed'
+       AND ($2::bigint[] IS NULL OR EXISTS(SELECT 1 FROM exploration_context_assets a WHERE a.node_id=exploration_nodes.id AND a.asset_id=ANY($2)))
+       AND ($2::bigint[] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM exploration_edges e JOIN exploration_nodes d ON d.id=e.src_id
+        WHERE e.dst_id=exploration_nodes.id AND e.rel='covers' AND d.kind='digest' AND d.state='active'))
      ORDER BY id DESC LIMIT 20) n
      CROSS JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(n.payload)='object' THEN n.payload ELSE '{}'::jsonb END)
        p(summary text,confidence text,from_intent text,observation_type text,writeback jsonb,scope jsonb)
      ORDER BY n.id DESC`,
-    [c.expID],
+    [c.expID,opts.focusAssetIDs??null],
   );
   const recentDone = opts.currentOnly?{rows:[]}:await c.db.query(
     `SELECT id,content_version, left(payload->>'summary',180) AS summary, ${resultProjectionSQL('payload')} AS result,${stopProjectionSQL('payload')} AS execution_stop,state FROM exploration_nodes
      WHERE exploration_id=$1 AND kind='intent' AND state IN ('done','exhausted','blocked','stopped')
-       AND NOT EXISTS (SELECT 1 FROM exploration_edges e JOIN exploration_nodes d ON d.id=e.src_id
-        WHERE e.dst_id=exploration_nodes.id AND e.rel='covers' AND d.kind='digest' AND d.state='active')
+       AND ($2::bigint[] IS NULL OR EXISTS(SELECT 1 FROM exploration_context_assets a WHERE a.node_id=exploration_nodes.id AND a.asset_id=ANY($2)))
+       AND ($2::bigint[] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM exploration_edges e JOIN exploration_nodes d ON d.id=e.src_id
+        WHERE e.dst_id=exploration_nodes.id AND e.rel='covers' AND d.kind='digest' AND d.state='active'))
      ORDER BY id DESC LIMIT 12`,
-    [c.expID],
+    [c.expID,opts.focusAssetIDs??null],
   );
   for (const result of [running,recentFacts,recentDone]) {
     if(!result.rows.length)continue;
@@ -154,6 +161,7 @@ async function buildGraphProjection(c:ToolRunContext,opts:OverviewOptions):Promi
     result.rows=result.rows.filter(r=>allowed.has(Number(r.id)));
   }
   const links=await intentLinks(c,[...frontier.map(n=>n.id),...running.rows.map(r=>Number(r.id)),...recentDone.rows.map(r=>Number(r.id))]);
+  const evidenceBindings=await contextAssetBindings(c.db,c.expID,recentFacts.rows.map(r=>Number(r.id)));
   const overview: Record<string, unknown> = {...assetView,
     goals: goals.map((g) => ({ id: g.id,ref:`node:${g.id}`,version:g.content_version,text: String(g.payload["text"]??""), state: g.state })),
     frontier_open: openCount,
@@ -183,6 +191,7 @@ async function buildGraphProjection(c:ToolRunContext,opts:OverviewOptions):Promi
     })),
     recent_facts: recentFacts.rows.map((r: Record<string, unknown>) => ({
       id: Number(r["id"]),
+      kind:r.kind,...contextAssetSummary(evidenceBindings.get(Number(r.id))),
       ref:`node:${r.id}`,version:Number(r.content_version),
       summary: String(r["summary"]??""),
       confidence: r["confidence"] ?? "medium",
@@ -232,7 +241,7 @@ async function buildGraphProjection(c:ToolRunContext,opts:OverviewOptions):Promi
   return overview;
 }
 
-interface GraphOverviewArgs {view?:'summary'|'recent'|'todos';}
+interface GraphOverviewArgs extends AssetFilter {view?:'summary'|'recent'|'todos';}
 
 export function graphOverviewTool(ctx: ToolRunContext, opts: OverviewOptions = {}) {
   return domainTool<GraphOverviewArgs>(
@@ -242,11 +251,11 @@ export function graphOverviewTool(ctx: ToolRunContext, opts: OverviewOptions = {
         "读取当前探索态势：目标状态、frontier、在跑/近期意图、近期事实、漏洞数、覆盖度（planner 决策的输入）。" +
         "只读、可随时刷新。",
       promptSnippet: "读取探索态势总览",
-      parameters: { type: 'object', properties: {view:{type:'string',enum:['summary','recent','todos'],description:'默认 summary：计数和目标索引；recent：近期节点、覆盖与待办摘要；todos：完整待办原文及 todos_version（含空列表），写入冲突或修改内容前使用。超长结果按工具返回的 output 引用续读。'}} },
+      parameters: { type: 'object', properties: {...assetFilterProperties,view:{type:'string',enum:['summary','recent','todos'],description:'默认 summary：计数和目标索引；recent：近期节点、覆盖与待办摘要；todos：完整待办原文及 todos_version（含空列表），写入冲突或修改内容前使用。超长结果按工具返回的 output 引用续读。'}} },
       readOnly: true,
       async run(args, c) {
         if(args.view==='todos')return readTodoSnapshot(c.db,c.expID);
-        return buildGraphOverview(c, {...opts,summaryOnly:args.view!=='recent'});
+        return buildGraphOverview(c, {...opts,focusAssetIDs:await resolveAssetFilter(c,args)??null,summaryOnly:args.view!=='recent'});
       },
     },
     ctx,

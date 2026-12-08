@@ -65,6 +65,8 @@ export interface EngineHooks {
 }
 
 export interface ToolRunContext {
+  /** Host-selected assets for this planning round; not an authorization boundary. */
+  contextAssetIDs?:number[];
   goalsPhase?: import('../db/goals-bootstrap.js').GoalsPhase;
   /** Current native transcript, supplied by the host for read receipts, never by tool arguments. */
   sessionEntries?:()=>readonly SessionEntry[];

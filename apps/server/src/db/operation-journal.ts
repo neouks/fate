@@ -1,3 +1,4 @@
+import {resolveAssetFilter} from './asset-context.js';
 import {createHash,randomUUID} from 'node:crypto';
 import type {Database} from './index.js';
 import type {ToolRunContext} from '../tools/context.js';
@@ -161,7 +162,7 @@ export class WorkerOperationJournal {
   }
 }
 
-export async function readOperations(ctx:ToolRunContext,args:{intent_id?:number;after?:number;limit?:number;id?:number}={}){
+export async function readOperations(ctx:ToolRunContext,args:{asset_id?:number;scope?:'current_assets'|'task';intent_id?:number;after?:number;limit?:number;id?:number}={}){
   if(!['worker','planner','mainagent'].includes(ctx.role))throw new Error('当前角色不能读取 Worker 操作记录');
   const intentID=ctx.role==='worker'?ctx.intentID:args.intent_id;
   if(ctx.role==='worker'&&!intentID)throw new Error('Worker 缺少当前意图');
@@ -169,15 +170,17 @@ export async function readOperations(ctx:ToolRunContext,args:{intent_id?:number;
   if(ctx.role==='worker'&&args.intent_id!==undefined&&args.intent_id!==ctx.intentID)throw new Error('Worker 只能读取自己的操作记录');
   if(intentID){const n=await contextNode(ctx,intentID);if(n.kind!=='intent'||n.taskID!==ctx.taskID)throw new Error('操作记录只属于当前任务的意图');}
   const limit=Math.min(50,Math.max(1,args.limit??10)),after=args.after??0;
+  const assetIDs=await resolveAssetFilter(ctx,args,intentID!==undefined||args.id!==undefined);
   if(!Number.isSafeInteger(after)||after<0)throw new Error('无效操作游标');
   const rows=(await ctx.db.query<Row>(`SELECT id,task_id,intent_id,tool_name,status,is_error,replayed,started_at,finished_at,previous_id,
       CASE WHEN status='uncertain' OR $3::bigint IS NOT NULL THEN result END result
     FROM worker_operations WHERE task_id=$1 AND ($2::bigint IS NULL OR intent_id=$2)
+      AND ($6::bigint[] IS NULL OR EXISTS(SELECT 1 FROM exploration_context_assets a WHERE a.node_id=worker_operations.intent_id AND a.asset_id=ANY($6)))
       AND ($3::bigint IS NULL OR id=$3) AND id>$4
       AND EXISTS(SELECT 1 FROM exploration_nodes n JOIN tasks t ON t.exploration_id=n.exploration_id
         WHERE n.id=worker_operations.intent_id AND t.id=$1 AND t.deleted_at IS NULL AND exploration_node_readable(n.exploration_id,n.id))
       ORDER BY id LIMIT $5`,
-    [ctx.taskID,intentID??null,args.id??null,after,limit+1])).rows;
+    [ctx.taskID,intentID??null,args.id??null,after,limit+1,assetIDs??null])).rows;
   const items=await Promise.all(rows.slice(0,limit).map(async r=>{
     const {result,task_id,...rest}=r;
     const diagnostic=r.status==='uncertain'?await operationInterruption(ctx.db,r):undefined;

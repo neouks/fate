@@ -1,4 +1,5 @@
 import {isIP} from 'node:net';
+import {contextBindingReceipt} from '../db/asset-context.js';
 import {followUpSchema,normalizeFollowUp,type FollowUp} from '../agent/direction-review.js';
 import {writeOrigin,writeAnchors,assertDirectWrite,sourceFields,sameSource} from './write-origin.js';
 import {assertOriginalEvidence} from '../evidence/history-placeholder.js';
@@ -28,7 +29,7 @@ export function recordFactTool(ctx: ToolRunContext) {
     follow_up:{...followUpSchema,description:"可选的重要待规划线索。保留实际正向观察和未解问题，必须以本条 evidence 支撑；没有新增线索不填。"},
     observation_type: {type:'string', enum:['observed','inferred','negative','unknown'], description:'区分实测、推断、负面或未知'},
     confidence: {type:'string', enum:['low','medium','high'], description:'默认 medium'},
-    asset_ids: {type:'array', items:{type:'integer',minimum:1}, description:'本结论实际涉及的资产 ID；缺省不继承意图资产'},
+    asset_ids: {type:'array', items:{type:'integer',minimum:1}, description:'填写本结论实际涉及的资产 ID，供按资产检索与证据归属；新资产先 insert_assets 登记。缺省仅按来源意图提供上下文检索关联，不视为实际受影响资产'},
     protection:{type:'object',additionalProperties:false,properties:{
       kind:{type:'string',enum:['waf','source_ip_block']},detected:{type:'boolean'},source_ip:{type:'string'},
     },required:['kind','detected'],description:'可选：已实测的防护状态；必须同时提供真实 evidence、asset_ids 和 observed/negative 类型。来源 IP 封禁需填写 source_ip。'},
@@ -58,7 +59,7 @@ export function recordFactTool(ctx: ToolRunContext) {
       transactional:false,
       async run(args, ctx) {
         assertDirectWrite(args);
-        const save=(args:Partial<FactInput>,ctx:ToolRunContext)=>ctx.db.transaction(async db=>{
+        const save=async(args:Partial<FactInput>,ctx:ToolRunContext)=>{const result=await ctx.db.transaction(async db=>{
         await ctx.hooks.assertOwnership?.(db);
         assertDirectWrite(args);
         if(args.important_reason!==undefined&&(typeof args.important_reason!=='string'||!args.important_reason.trim()||Array.from(args.important_reason).length>500))throw new Error('important_reason 需要 1–500 字符');
@@ -109,7 +110,7 @@ export function recordFactTool(ctx: ToolRunContext) {
         if(args.important_reason)await s.appendActivity({node_id:factID,worker:'system',kind:'status',summary:args.summary,detail:args.important_reason.trim(),
           metadata:{event_type:'important_fact',source:c.role,important_fact:{fact_id:factID,...(origin.kind==='intent'?{intent_id:origin.id}:{}),reason:args.important_reason.trim()}}});
         return { fact_id: factID,ref:`node:${factID}`,version:Number(saved.rows[0]!.content_version), anchored_assets: anchors.length,asset_ids:anchors,writeback:payload.writeback };
-      });
+      });return {...result,...await contextBindingReceipt(ctx.db,ctx.expID,result.fact_id)};};
         if(args.facts===undefined)return save(args,ctx);
         if(!Array.isArray(args.facts)||!args.facts.length||args.facts.length>20||Object.keys(args).some(key=>key!=='facts'))throw new Error('使用 summary 单条或 facts 批量输入，不能混用');
         const results=[];

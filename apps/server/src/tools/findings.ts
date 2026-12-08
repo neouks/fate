@@ -1,4 +1,5 @@
 import {FINDING_WRITE_GUIDANCE} from '../agent/finding-write-policy.js';
+import {contextBindingReceipt,assetFilterProperties,resolveAssetFilter,type AssetFilter} from '../db/asset-context.js';
 import {assertOriginalEvidence} from '../evidence/history-placeholder.js';
 import {amendFinding,findDuplicate,findingReceipt,readFindingWriteReceipt,saveFindingWriteReceipt,type FindingWriteArgs} from './finding-amendments.js';
 import {proposeGoalAcceptance} from '../db/goal-integrity.js';
@@ -40,7 +41,7 @@ export function reportFindingTool(ctx: ToolRunContext) {
           severity: { type: "string", enum: SEVERITIES },
           summary: { type: "string", pattern:'\\S', description: "影响与成因概述；补正不修改原标题、类别、严重性或概述" },
           evidence: { type: "string", pattern:'\\S', description: worker ? "直接支持结论的一小段原始证据。已归档报文可附 traffic_refs。" : "复现证据（请求/响应/命令输出原文）" },
-          asset_ids: { type: "array", items: { type: "integer",minimum:1 }, description: "本漏洞实际受影响的资产 ID；补正时追加并去重，不删除旧关联。缺省不继承意图资产" },
+          asset_ids: { type: "array", items: { type: "integer",minimum:1 }, description: "填写本漏洞实际受影响的资产 ID，供归属与按资产检索；新资产先 insert_assets。补正时追加去重，不删除旧关联。缺省仅提供来源意图的上下文关联，不断言该资产受影响" },
           scope:writebackScopeSchema,
         },
         oneOf:[
@@ -153,14 +154,14 @@ export function reportFindingTool(ctx: ToolRunContext) {
         });
         // Nested callers leave delivery to the durable wakeup after their outer commit.
         if(created&&!c.db.transactionClient)c.hooks.notifyFinding?.(c.expID, Number(saved.finding_node_id));
-        return saved;
+        return {...saved,...await contextBindingReceipt(c.db,c.expID,Number(saved.finding_node_id))};
       },
     },
     ctx,
   );
 }
 
-interface ListFindingsArgs { limit?: number; offset?: number; include_inherited?: boolean; }
+interface ListFindingsArgs extends AssetFilter { limit?: number; offset?: number; include_inherited?: boolean; }
 
 export function listFindingsTool(ctx: ToolRunContext) {
   return domainTool<ListFindingsArgs>(
@@ -171,6 +172,7 @@ export function listFindingsTool(ctx: ToolRunContext) {
       parameters: {
         type: "object",
         properties: {
+          ...assetFilterProperties,
           limit: { type: "integer", minimum:1, maximum:50, description: "默认 20，上限 50" },
           offset: { type: "integer", minimum:0 },
           include_inherited: { type: "boolean", description: "是否含只读继承的来源任务漏洞，默认 false" },
@@ -189,6 +191,10 @@ export function listFindingsTool(ctx: ToolRunContext) {
           );
           params[0] = [c.taskID, ...src.rows.map((r) => Number(r.source_task_id))];
         }
+        const assetIDs=await resolveAssetFilter(c,args,args.include_inherited===true);
+        params.push(assetIDs??null);
+        where+=` AND ($2::bigint[] IS NULL OR EXISTS(SELECT 1 FROM exploration_context_assets a WHERE a.node_id=f.node_id AND a.asset_id=ANY($2))
+          OR EXISTS(SELECT 1 FROM unnest($2::bigint[]) id WHERE f.asset_ids @> jsonb_build_array(id)))`;
         const res = await c.db.query(
           `SELECT f.id, f.task_id, f.node_id, f.vulnclass, f.name, f.severity, f.summary, f.status, f.asset_ids, f.evidence_version, f.created_at
            FROM findings f WHERE ${where} ORDER BY f.created_at DESC,f.id DESC LIMIT ${limit+1} OFFSET ${args.offset ?? 0}`,
@@ -207,6 +213,7 @@ export function listFindingsTool(ctx: ToolRunContext) {
           }catch{/* Unauthorized evidence is omitted from the role's projection. */}
         }
         return {
+          search_scope:{asset_ids:assetIDs,scope:assetIDs?'current_assets':'task'},
           has_more:res.rows.length>limit,
           next_offset:res.rows.length>limit?(args.offset??0)+limit:null,
           ...(res.rows.length>limit?{next:{...args,offset:(args.offset??0)+limit}}:{}),

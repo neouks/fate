@@ -1,3 +1,4 @@
+import {resolveAssetFilter,type AssetFilter} from '../db/asset-context.js';
 import {isAgentHistory} from '../db/session-host-store.js';
 import {createHash} from 'node:crypto';
 import type {ToolRunContext} from '../tools/context.js';
@@ -57,7 +58,7 @@ function indexedContinuations(ctx:ToolRunContext,entries:readonly SessionEntry[]
 }
 
 /** A bounded dependency/read manifest. Never materializes evidence bodies or rewrites history. */
-export async function contextNeeds(ctx:ToolRunContext,args:{intent_id?:number;limit?:number;cursor?:string}={}){
+export async function contextNeeds(ctx:ToolRunContext,args:AssetFilter&{intent_id?:number;limit?:number;cursor?:string}={}){
   if(!['planner','worker','mainagent'].includes(ctx.role))throw new Error('当前角色没有探索上下文清单');
   const task=await ctx.db.tasks().getTask(ctx.taskID);
   if(!task||task.exploration_id!==ctx.expID)throw new Error('当前任务不存在');
@@ -65,11 +66,13 @@ export async function contextNeeds(ctx:ToolRunContext,args:{intent_id?:number;li
   if(ctx.role==='worker'&&(!intentID||args.intent_id!==undefined&&args.intent_id!==intentID))throw new Error('Worker 清单仅限当前意图');
   const limit=Math.min(20,Math.max(1,args.limit??8));
   if(!Number.isSafeInteger(limit)||intentID!==undefined&&(!Number.isSafeInteger(intentID)||intentID<=0))throw new Error('无效清单参数');
+  const assetIDs=await resolveAssetFilter(ctx,args,intentID!==undefined);
   const intents=(await ctx.db.query(`SELECT id,content_version,payload->'contract'->'basis' basis,count(*) OVER() total
     FROM exploration_nodes WHERE exploration_id=$1 AND kind='intent' AND
       (($2::bigint IS NOT NULL AND id=$2) OR ($2::bigint IS NULL AND state IN ('running','open','paused')))
+      AND ($3::bigint[] IS NULL OR EXISTS(SELECT 1 FROM exploration_context_assets a WHERE a.node_id=exploration_nodes.id AND a.asset_id=ANY($3)))
       AND exploration_node_readable($1,id) ORDER BY CASE state WHEN 'running' THEN 0 ELSE 1 END,id DESC LIMIT 16`,
-    [ctx.expID,intentID??null])).rows;
+    [ctx.expID,intentID??null,assetIDs??null])).rows;
   if(intentID&&!intents.length)throw new Error('意图不存在或不属于当前任务');
   const basis=intents.flatMap(n=>(Array.isArray(n.basis)?n.basis as {node_id:number;version:number;report_revision?:number}[]:[]).map(r=>({...r,intent_id:Number(n.id)})));
   const durable=ctx.role==='planner'?await ctx.plannerState?.():await ctx.agentSessionState?.();
@@ -111,18 +114,26 @@ export async function contextNeeds(ctx:ToolRunContext,args:{intent_id?:number;li
         offset:r.missing[0]![0],...(r.page_cursor?{cursor:r.page_cursor}:{})}]}}});
   }
   const operations=(await ctx.db.query(`SELECT id,intent_id,tool_name,status,count(*) OVER() total FROM worker_operations
-    WHERE task_id=$1 AND ($2::bigint IS NULL OR intent_id=$2) AND status='uncertain' ORDER BY id LIMIT 20`,[ctx.taskID,intentID??null])).rows;
+    WHERE task_id=$1 AND ($2::bigint IS NULL OR intent_id=$2) AND status='uncertain'
+    AND ($3::bigint[] IS NULL OR EXISTS(SELECT 1 FROM exploration_context_assets a WHERE a.node_id=worker_operations.intent_id AND a.asset_id=ANY($3)))
+    ORDER BY id LIMIT 20`,[ctx.taskID,intentID??null,assetIDs??null])).rows;
   for(const o of operations)needs.push({ref:`operation:${o.id}`,priority:110,reason:'operation_uncertain',intent_id:Number(o.intent_id),
     summary:String(o.tool_name),read:{tool:'context_get',args:{items:[{ref:`operation:${o.id}`}]}}});
   const facts=(await ctx.db.query(`SELECT n.id,n.content_version,left(COALESCE(n.payload->>'summary',''),160) summary,n.payload->>'observation_type' observation_type,count(*) OVER() total
     FROM exploration_nodes n WHERE n.exploration_id=$1 AND n.kind IN ('fact','finding') AND n.state='confirmed'
       AND ($2::bigint IS NULL OR EXISTS(SELECT 1 FROM exploration_edges e WHERE e.src_id=$2 AND e.dst_id=n.id AND e.rel='yields'))
-      AND exploration_node_readable($1,n.id) ORDER BY n.id DESC LIMIT 10`,[ctx.expID,intentID??null])).rows;
+      AND ($3::bigint[] IS NULL OR EXISTS(SELECT 1 FROM exploration_context_assets a WHERE a.node_id=n.id AND a.asset_id=ANY($3)))
+      AND exploration_node_readable($1,n.id) ORDER BY n.id DESC LIMIT 10`,[ctx.expID,intentID??null,assetIDs??null])).rows;
   if(durable)coverage.push(...await completeReads(facts.map(n=>Number(n.id))));
   for(const n of facts)if(!coverage.some(r=>r.ref===`node:${n.id}`&&r.version===Number(n.content_version)&&r.view==='detail'&&!r.field&&r.fully_delivered))
     needs.push({ref:`node:${n.id}`,priority:n.observation_type==='negative'?65:60,reason:'saved_result_reference',version:Number(n.content_version),
       summary:String(n.summary),read:nodeRead(Number(n.id),Number(n.content_version))});
-  const unique=[...new Map(needs.sort((a,b)=>b.priority-a.priority||a.ref.localeCompare(b.ref)).map(n=>[JSON.stringify([n.ref,n.reason,n.intent_id,n.read]),n])).values()];
+  // Preserve explicit dependency gaps even across assets; old unrelated read
+  // continuations remain retrievable with scope=task instead of growing every round.
+  const related=assetIDs===undefined?undefined:new Set((await ctx.db.query(`SELECT DISTINCT node_id FROM exploration_context_assets
+    WHERE asset_id=ANY($1::bigint[]) AND node_id=ANY($2::bigint[])`,[assetIDs,needs.filter(n=>/^node:\d+$/.test(n.ref)).map(n=>Number(n.ref.slice(5)))])).rows.map(n=>Number(n.node_id)));
+  const focused=related?needs.filter(n=>n.reason.startsWith('dependency_')||n.reason==='operation_uncertain'||n.ref.startsWith('node:')&&related.has(Number(n.ref.slice(5)))):needs;
+  const unique=[...new Map(focused.sort((a,b)=>b.priority-a.priority||a.ref.localeCompare(b.ref)).map(n=>[JSON.stringify([n.ref,n.reason,n.intent_id,n.read]),n])).values()];
   const signature=hash([ctx.taskID,ctx.role,intentID,unique]);let after=0;
   if(args.cursor&&!durable){
     let c:{signature:string;after:number};try{c=JSON.parse(Buffer.from(args.cursor,'base64url').toString());}catch{throw new Error('无效上下文清单游标');}
@@ -130,7 +141,7 @@ export async function contextNeeds(ctx:ToolRunContext,args:{intent_id?:number;li
     after=c.after;
   }
   const items=boundedContextPage(unique.slice(after,after+limit)),next=after+items.length;
-  const page=durable?await pagePlannerNeeds(ctx.db,durable,unique,limit,args.cursor,intentID):{items,total:unique.length,next_cursor:next<unique.length?Buffer.from(JSON.stringify({signature,after:next})).toString('base64url'):null};
+  const page=durable?await pagePlannerNeeds(ctx.db,durable,unique,limit,args.cursor,intentID,assetIDs):{items,total:unique.length,next_cursor:next<unique.length?Buffer.from(JSON.stringify({signature,after:next})).toString('base64url'):null};
   return {policy:'dependency-first-v1',...page,
     candidate_window:{intents_total:Number(intents[0]?.total??0),intents_returned:intents.length,
       facts_total:Number(facts[0]?.total??0),facts_considered:facts.length,uncertain_total:Number(operations[0]?.total??0),

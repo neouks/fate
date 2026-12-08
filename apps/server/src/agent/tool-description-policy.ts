@@ -61,6 +61,14 @@ export function mandatoryToolContract(name: string, description: string): string
     description=description.replaceAll('运行中纠偏（不打断）','立即中断并纠偏');
     return description.includes(guidance)?description:description+' '+guidance;
   }
+  if(['graph_overview','list_findings','traffic_search','asset_search'].includes(name)){
+    const guidance='可选 asset_id 限定资产；未指定时优先当前资产，scope=task 显式扩展到任务范围，空结果不能证明不存在。';
+    if(!description.includes(guidance))description+=' '+guidance;
+  }
+  if(name==='context_get'){
+    const guidance='asset_id 可选，items.asset_id 可覆盖批量默认值；用于校验节点、活动、操作、流量或工具输出的资产关联。已知跨资产依赖直接按 ref 读取；附件和原始会话没有可靠资产归属，不传 asset_id。';
+    if(!description.includes(guidance))description+=' '+guidance;
+  }
   const contract = name === 'context_get' ? CONTEXT_ITEM_LIMIT_GUIDANCE : name === 'add_intent' ? INTENT_RETRY_GUIDANCE : undefined;
   if(!contract)return description;
   // Replace only the exact shipped suffix; retain user-authored business guidance.
@@ -83,7 +91,7 @@ export function describeToolContract(name: string, description: string): string 
   if (name === 'kill_work') return description + ' 支持等待中或运行中意图；核对返回 state，停止失败不得下发替代意图，不能绕过用户暂停或取消。';
   if (name === 'insert_assets') return description + ' 整批失败返回工具错误，部分成功只重试失败项。';
   if (name === 'register_user_target') return description + ' evidence 引用完整原句或独立目标地址行。精确域名用 subdomain；root_domain 仅用于原文明确的通配根域。';
-  if (name === 'context_search') return description + ' source=operations/needs 不支持图谱筛选 q/types/state/asset_id。';
+  if (name === 'context_search') return description + ' source=operations/needs 支持可选 asset_id 和 scope，不支持图谱筛选 q/types/state。默认按当前资产查图；跨资产用 asset_id 或 scope=task，未命中不能证明不存在。';
   return description;
 }
 
