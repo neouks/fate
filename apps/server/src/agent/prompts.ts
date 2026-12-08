@@ -1,5 +1,6 @@
 import {REPORTER_SAVE_GUIDANCE} from '../evidence/report-sections.js';
 import {CONSTRAINT_PROTOCOL} from './constraint-policy.js';
+import {GOAL_PROOF_PROTOCOL} from './goal-proof-policy.js';
 import {SERIES_ROLE_PROMPTS,SERIES_WRAPUPS,SERIES_TIMEOUTS,SERIES_PROMPT_VERSION,adaptedSeriesPrompt,seriesHostProtocol} from './series-exact-prompts.js';
 
 import {migrateWorkerFactPrompt,migrateWorkerInstructionCleanup} from './worker-fact-policy.js';
@@ -58,7 +59,7 @@ export function hostProtocol(role:string):string {
   if(role==='reporter')return REPORTER_SHARED_PROTOCOL+'\n旧工具入口已删除；按权读取本任务和获准来源，纠偏仅限本任务。'+CONSTRAINT_PROTOCOL+REPORTER_SAVE_GUIDANCE;
   return seriesHostProtocol(role) + (['planner','mainagent'].includes(role)
     ? '\n任务完成条件以宿主实时 goal_completion 为准，优先于历史提示中的全部完成要求：AND 要求全部目标通过有效证据验收，OR 任一目标通过即可。prove_goal 的 completion_satisfied 表示任务条件已满足，all_goals_met 仅表示全部目标是否完成；条件满足后不再为剩余目标自动派单，等待宿主收尾。用户在目标管理中选择规则，模型不能自行修改。'
-    : '');
+    : '') + (['planner','mainagent'].includes(role)?'\n'+GOAL_PROOF_PROTOCOL:'');
 }
 export const PLANNER_WRAPUP=SERIES_WRAPUPS.planner;
 export const WORKER_WRAPUP=SERIES_WRAPUPS.worker;

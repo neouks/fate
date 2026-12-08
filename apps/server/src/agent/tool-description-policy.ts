@@ -2,6 +2,7 @@ import {INTENT_GRANULARITY_GUIDANCE} from './intent-granularity.js';
 import {CONTEXT_ITEM_LIMIT_GUIDANCE,INTENT_RETRY_GUIDANCE} from '../tools/input-contracts.js';
 import { WORKER_FINDING_BRIEF, FINDING_WRITE_GUIDANCE } from './finding-write-policy.js';
 import { REPORTER_SAVE_GUIDANCE } from '../evidence/report-sections.js';
+import {GOAL_PROOF_PROTOCOL} from './goal-proof-policy.js';
 
 /** Exact shipped text from ARTEX agent/tools.go:setConstraints. No fuzzy matching:
  * edited descriptions remain user configuration. */
@@ -50,6 +51,7 @@ export const CONTEXT_READ_PAGING_GUIDANCE = '省略 field 或 field="" 始终读
 
 /** Runtime requirements cannot be replaced by editable business guidance. */
 export function mandatoryToolContract(name: string, description: string): string {
+  if(name==='prove_goal')return description.includes(GOAL_PROOF_PROTOCOL)?description:description+' '+GOAL_PROOF_PROTOCOL;
   if(name==='todo_write'){
     const previous='只改待办状态时优先传 updates:[{index,status}] 与 version（当前态势的 todos_version 或上次写入回执 version），其余条目保持不变；下标从 0 开始。修改内容或 review 时传完整 todos，不能与 updates/version 混用。每个完整条目必须提供 content 和 status，不猜测缺失状态。';
     description=description.replace(previous,'').trim();
@@ -83,7 +85,7 @@ export function mandatoryToolContract(name: string, description: string): string
 export function describeToolContract(name: string, description: string): string {
   description = mandatoryToolContract(name, description);
   if (name === 'asset_search') return description + ' DSL 可用 tested==true 或 tested==false 筛选任务覆盖状态，与 untested 共享角色权限及覆盖度开关。';
-  if (name === 'prove_goal') return description + ' 每次只证明一项目标；证据校验成功后直接标记 met，明确的资产覆盖度 100% 另由宿主核对实时覆盖记录。以 met/completion_satisfied 回执为准；goal_operator=AND 要求全部目标完成，OR 任一完成即可。all_goals_met 仅表示是否全部完成，OR 下可为 false 而 completion_satisfied=true。';
+  if (name === 'prove_goal') return description + ' 每次只证明一项目标，必填 completion_report（summary、steps[{action,observation,evidence_node_ids}]、result、limitations）。宿主先保存独立目标达成 finding，再标记 met；失败不允许完成。以 completion_finding_id、met/completion_satisfied 回执为准；AND 全部目标、OR 任一目标完成即可。';
   if (name === 'dispatch_intents') return description + ' 提交非空 intent_ids；仅用户明确要求批量下发时传 all_open: true。';
   if (name === 'record_fact') return description.replaceAll('缺项仍保存但不计覆盖','缺少资产关联不计覆盖').replaceAll('缺少资产或 scope 时仍保存但不计覆盖','缺少资产关联不计覆盖')
     + ' 每条必填 evidence、observation_type、scope.tested/not_tested/limitations；未知条件如实标未知，summary 不得超出已测条件。confirmed 仅表示报告保存，不代表宿主核实语义。不得提交历史压缩占位符或猜测编号。批量逐项核对回执。';

@@ -1,6 +1,6 @@
 import type { Finding, FindingStatus, Severity } from "@/lib/types";
 
-export const SEVERITIES: Severity[] = ["critical", "high", "medium", "low"];
+export const SEVERITIES: Severity[] = ["critical", "high", "medium", "low", "info"];
 export const FINDING_STATUSES: FindingStatus[] = [
   "pending",
   "in_progress",

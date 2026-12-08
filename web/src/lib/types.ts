@@ -608,7 +608,7 @@ export interface TaskConstraint {
 }
 
 // ---- Findings ----
-export type Severity = "critical" | "high" | "medium" | "low";
+export type Severity = "critical" | "high" | "medium" | "low" | "info";
 
 // 漏洞处置状态:待处理 / 处理中 / 已确认 / 已处理 / 已修复 / 误报 / 忽略 / 重复 / 风险接受。
 export type FindingStatus =
@@ -666,6 +666,7 @@ export interface FindingsPage {
 }
 
 export interface FindingGroup {
+  info: number;
   task_id: string | number | null;
   task_name?: string; // 可选任务名称;空/缺省=未命名
   task_description: string;

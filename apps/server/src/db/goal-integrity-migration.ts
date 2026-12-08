@@ -4,6 +4,10 @@ import {COVERAGE_GOAL_PATTERN} from './goal-criteria.js';
 /** The exact coverage projection used by assetCoverage. No model-provided counts. */
 export const goalIntegritySQL = `
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS goal_operator TEXT NOT NULL DEFAULT 'AND' CHECK(goal_operator IN ('AND','OR'));
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS manual_completed BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS goal_id BIGINT;
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS goal_completion JSONB;
+CREATE UNIQUE INDEX IF NOT EXISTS findings_goal_completion ON findings(task_id,goal_id) WHERE goal_id IS NOT NULL;
 ALTER TABLE tasks DROP CONSTRAINT IF EXISTS tasks_status_check;
 ALTER TABLE tasks ADD CONSTRAINT tasks_status_check CHECK(status IN ('created','running','paused','done','failed','timeout','needs_attention'));
 CREATE TABLE IF NOT EXISTS goal_acceptance (
@@ -17,6 +21,7 @@ CREATE TABLE IF NOT EXISTS goal_acceptance (
  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), reviewed_at TIMESTAMPTZ,
  reviewed_by TEXT
 );
+ALTER TABLE goal_acceptance ADD COLUMN IF NOT EXISTS completion_finding_id BIGINT REFERENCES findings(id) ON DELETE SET NULL;
 -- Keep historical review metadata, but retire the approval workflow. Pending or
 -- rejected proofs must be resubmitted against current evidence; never auto-approve
 -- old requests or restart their tasks during migration.
@@ -53,7 +58,7 @@ CREATE OR REPLACE FUNCTION goal_text_hash(p_id BIGINT) RETURNS TEXT LANGUAGE sql
  FROM exploration_nodes WHERE id=p_id AND kind='goal';
 $$;
 CREATE OR REPLACE FUNCTION goal_evidence_hash(p_id BIGINT) RETURNS TEXT LANGUAGE sql STABLE AS $$
- SELECT md5(jsonb_build_array(n.payload,n.state,n.content_version,f.evidence,f.status)::text)
+ SELECT md5(jsonb_build_array(n.payload,n.state,n.content_version,f.evidence,f.status,f.evidence_version)::text)
  FROM exploration_nodes n LEFT JOIN findings f ON f.node_id=n.id WHERE n.id=p_id;
 $$;
 -- Derive the required verification from the goal, not the historical proof's
@@ -71,7 +76,7 @@ CREATE OR REPLACE FUNCTION goal_coverage_snapshot(p_task BIGINT) RETURNS JSONB L
  WITH ${assetContextCTE.replaceAll('$1','p_task')}
  SELECT jsonb_build_object('enabled',COALESCE((SELECT coverage_enabled FROM tasks WHERE id=p_task),false),
   'denominator',count(*),'tested',count(*) FILTER(WHERE a.id IN(SELECT asset_id FROM tested)),
-  'evidence_fingerprint',(SELECT md5(COALESCE(string_agg(jsonb_build_array(n.id,goal_evidence_hash(n.id),e.asset_id)::text,',' ORDER BY n.id,e.asset_id),'')) FROM exploration_nodes n JOIN exploration_anchors e ON e.node_id=n.id JOIN context_tasks c ON c.exploration_id=n.exploration_id WHERE n.kind IN('fact','finding') AND e.asset_id IN(SELECT id FROM target)),
+  'evidence_fingerprint',(SELECT md5(COALESCE(string_agg(jsonb_build_array(n.id,goal_evidence_hash(n.id),e.asset_id)::text,',' ORDER BY n.id,e.asset_id),'')) FROM exploration_nodes n JOIN exploration_anchors e ON e.node_id=n.id JOIN context_tasks c ON c.exploration_id=n.exploration_id WHERE n.kind IN('fact','finding') AND n.payload->>'finding_kind' IS DISTINCT FROM 'goal_completion' AND e.asset_id IN(SELECT id FROM target)),
   'fingerprint',md5(COALESCE(string_agg(jsonb_build_array(a.id,a.content_version,a.id IN(SELECT asset_id FROM tested))::text,',' ORDER BY a.id),'')))
  FROM assets a JOIN target t ON t.id=a.id;
 $$;
@@ -84,7 +89,24 @@ CREATE OR REPLACE FUNCTION goal_acceptance_valid(p_id BIGINT) RETURNS BOOLEAN LA
   AND COALESCE(e.payload->>'observation_type','observed') NOT IN('inferred','unknown')
   AND (p.method='coverage' OR COALESCE(e.payload->>'observation_type','observed')<>'negative')
   AND COALESCE(e.payload->>'acceptance_status','')<>'unverified'
-  AND exploration_node_readable(t.exploration_id,e.id)
+  AND exploration_node_readable(e.exploration_id,e.id)
+  AND EXISTS(SELECT 1 FROM findings f JOIN exploration_nodes report_node ON report_node.id=f.node_id
+   WHERE f.id=p.completion_finding_id AND f.task_id=p.task_id AND f.goal_id=p.goal_id
+   AND report_node.exploration_id=t.exploration_id AND report_node.kind='finding' AND report_node.state='confirmed'
+   AND f.status NOT IN ('false_positive','ignored','duplicate')
+   AND length(trim(f.report))>0 AND length(trim(f.evidence))>0 AND f.report_evidence_version=f.evidence_version
+   AND f.goal_completion->>'report_hash'=md5(f.report) AND f.goal_completion->>'evidence_hash'=md5(f.evidence)
+   AND f.goal_completion->>'goal_hash'=p.goal_hash
+   AND f.goal_completion->>'evidence_node_id'=p.evidence_id::text
+   AND length(trim(f.goal_completion->>'summary'))>0 AND length(trim(f.goal_completion->>'result'))>0
+   AND length(trim(f.goal_completion->>'limitations'))>0
+   AND jsonb_array_length(f.goal_completion->'steps')>0 AND jsonb_array_length(f.goal_completion->'references')>0
+   AND EXISTS(SELECT 1 FROM jsonb_array_elements(f.goal_completion->'references') ref WHERE ref->>'node_id'=p.evidence_id::text AND ref->>'hash'=p.evidence_hash)
+   AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(f.goal_completion->'references') ref
+    WHERE goal_evidence_hash((ref->>'node_id')::bigint) IS DISTINCT FROM ref->>'hash'
+     OR NOT EXISTS(SELECT 1 FROM exploration_nodes source JOIN tasks owner ON owner.exploration_id=source.exploration_id
+      WHERE source.id=(ref->>'node_id')::bigint AND owner.deleted_at IS NULL AND exploration_node_readable(source.exploration_id,source.id)
+       AND (owner.id=t.id OR EXISTS(SELECT 1 FROM task_relations r WHERE r.task_id=t.id AND r.source_task_id=owner.id)))))
   AND (e.exploration_id=t.exploration_id OR EXISTS(SELECT 1 FROM task_relations r JOIN tasks s ON s.id=r.source_task_id
     WHERE r.task_id=t.id AND s.exploration_id=e.exploration_id AND s.deleted_at IS NULL))
   AND (p.method='evidence' OR (p.coverage=goal_coverage_snapshot(p.task_id)
@@ -138,13 +160,14 @@ CREATE TRIGGER task_goal_operator_change BEFORE UPDATE OF goal_operator ON tasks
 -- Final authority, including direct legacy setters. Never accept a bare met flag.
 CREATE OR REPLACE FUNCTION guard_task_success() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+ IF NEW.status<>'done' THEN NEW.manual_completed:=false; END IF;
  IF NEW.status='done' AND NOT EXISTS(
   SELECT 1 FROM task_goal_progress(NEW.exploration_id) WHERE goal_rule_satisfied(total,met,ready,NEW.goal_operator))
- THEN RAISE EXCEPTION '目标完成条件尚未满足，不能将任务标记为已完成' USING ERRCODE='23514'; END IF;
+ THEN RAISE EXCEPTION '目标完成条件尚未满足或缺少有效的目标达成 finding，请先整理过程与证据并调用 prove_goal' USING ERRCODE='23514'; END IF;
  RETURN NEW;
 END $$;
 DROP TRIGGER IF EXISTS task_success_guard ON tasks;
-CREATE TRIGGER task_success_guard BEFORE INSERT OR UPDATE OF status ON tasks FOR EACH ROW EXECUTE FUNCTION guard_task_success();
+CREATE TRIGGER task_success_guard BEFORE INSERT OR UPDATE OF status,manual_completed ON tasks FOR EACH ROW EXECUTE FUNCTION guard_task_success();
 CREATE OR REPLACE FUNCTION invalidate_completed_task_goals() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE eid BIGINT;
 BEGIN
@@ -172,8 +195,9 @@ CREATE OR REPLACE FUNCTION task_display_status(p_task BIGINT) RETURNS TEXT LANGU
  ELSE t.status END FROM tasks t WHERE t.id=p_task;
 $$;
 CREATE OR REPLACE FUNCTION task_display_reason(p_task BIGINT) RETURNS TEXT LANGUAGE sql STABLE AS $$
- SELECT CASE WHEN task_display_status(t.id)='needs_attention' THEN COALESCE(NULLIF(t.status_reason,''),
-  CASE WHEN t.status='done' THEN '旧完成标记缺少当前有效证明，等待核验' ELSE '当前没有有效执行租约，等待处理' END) ELSE '' END
+ SELECT CASE WHEN t.status='done' AND NOT task_goals_satisfied(t.exploration_id) THEN '缺少有效的目标达成发现或证明已失效，请整理执行过程与证据后重新验收'
+ WHEN t.status='done' AND t.manual_completed THEN '人工标记完成；目标达成发现与证据已保存' WHEN task_display_status(t.id)='needs_attention' THEN COALESCE(NULLIF(t.status_reason,''),
+  '当前没有有效执行租约，等待处理') ELSE '' END
  FROM tasks t WHERE t.id=p_task;
 $$;
 `;

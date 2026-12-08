@@ -4,6 +4,7 @@ import {contextBindingReceipt,assetFilterProperties,resolveAssetFilter,type Asse
 import {assertOriginalEvidence} from '../evidence/history-placeholder.js';
 import {amendFinding,findDuplicate,findingReceipt,readFindingWriteReceipt,saveFindingWriteReceipt,type FindingWriteArgs} from './finding-amendments.js';
 import {proposeGoalAcceptance} from '../db/goal-integrity.js';
+import {goalCompletionReportSchema,type GoalCompletionReport} from '../db/goal-completion.js';
 import {prepareReproduction,attachStepTraffic,reproductionSchema} from '../evidence/reproduction.js';
 import {findingPublished} from '../db/worker-drafts.js';
 import {writeOrigin,writeAnchors,assertDirectWrite,sourceFields,sameSource} from './write-origin.js';
@@ -236,15 +237,15 @@ export function listFindingsTool(ctx: ToolRunContext) {
   );
 }
 
-interface ProveGoalArgs { goal_id: number; evidence_node_id: number; note?: string; }
+interface ProveGoalArgs { goal_id: number; evidence_node_id: number; note?: string; completion_report:GoalCompletionReport; }
 
 export function proveGoalTool(ctx: ToolRunContext) {
   return domainTool<ProveGoalArgs>(
     {
       name: "prove_goal",
       description:
-        "提交 goal_id 的证据；校验通过后直接标记目标达成。明确的资产覆盖度 100% 另由宿主核对实时覆盖记录。" +
-        "仅当用户目标明确要求覆盖度或数量时核对对应实测值；其他目标不追加全站覆盖要求。已有事实与漏洞可共同支持结论，不必合并成单一事实或再次取样；note 说明已有依据与范围。",
+        "提交目标证明及 completion_report。宿主先将达成结论、执行过程、原始证据、结果与范围限制保存为独立的目标达成 finding，成功后才标记目标 met。" +
+        "引用已读取的事实或漏洞，不为整理报告重复探测。明确的资产覆盖度 100% 另由宿主核对实时覆盖记录。",
       promptSnippet: "证明目标并记录达成状态",
       parameters: {
         type: "object",
@@ -252,12 +253,14 @@ export function proveGoalTool(ctx: ToolRunContext) {
           goal_id: { type: "integer", description: "目标节点 id" },
           evidence_node_id: { type: "integer", description: "支撑证据的节点 id（fact 或 finding）" },
           note: { type: "string", description: "一句话判定依据" },
+          completion_report:goalCompletionReportSchema,
         },
-        required: ["goal_id", "evidence_node_id"],
+        required: ["goal_id", "evidence_node_id","completion_report"],
       },
       transactional: false,
       async run(args, c) {
-        const result=await proposeGoalAcceptance(c.db,c.taskID,args.goal_id,args.evidence_node_id,args.note,c.toolCallID,c.hooks.assertOwnership);
+        const result=await proposeGoalAcceptance(c.db,c.taskID,args.goal_id,args.evidence_node_id,args.note,c.toolCallID,c.hooks.assertOwnership,args.completion_report);
+        c.hooks.notifyFinding?.(c.expID,result.completion_finding_node_id);
         if(result.completion_satisfied)c.hooks.notifyGoalMet?.(c.expID,args.goal_id);
         return result;
       },

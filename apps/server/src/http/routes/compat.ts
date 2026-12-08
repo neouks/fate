@@ -435,6 +435,7 @@ export function registerCompatRoutes(app: FastifyInstance): void {
               count(*) FILTER (WHERE f.severity='high') AS high,
               count(*) FILTER (WHERE f.severity='medium') AS medium,
               count(*) FILTER (WHERE f.severity='low') AS low,
+              count(*) FILTER (WHERE f.severity='info') AS info,
               max(f.created_at)::text AS last_found_at
        FROM ${READABLE_FINDINGS} f LEFT JOIN tasks t ON t.id=f.task_id WHERE true
        GROUP BY f.task_id, t.name, t.description, t.status ORDER BY max(f.created_at) DESC LIMIT $1 OFFSET $2`,
@@ -452,6 +453,7 @@ export function registerCompatRoutes(app: FastifyInstance): void {
         high: Number(r["high"]),
         medium: Number(r["medium"]),
         low: Number(r["low"]),
+        info: Number(r["info"]),
         last_found_at: r["last_found_at"],
       })),
       total: rows.rows.length,

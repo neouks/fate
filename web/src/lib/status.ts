@@ -61,6 +61,7 @@ const severity: Record<string, StatusMeta> = {
   high: { label: "高危", tone: "red" },
   medium: { label: "中危", tone: "amber" },
   low: { label: "低危", tone: "slate" },
+  info: { label: "信息", tone: "blue" },
 };
 
 const finding: Record<string, StatusMeta> = {
