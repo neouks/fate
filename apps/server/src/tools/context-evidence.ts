@@ -37,7 +37,7 @@ export async function contextEvidence(c:ToolRunContext,item:{asset_id?:number;re
  if(match[1]==='output'){
   await assertToolBinding(c.db,c.role,'read_tool_output');
   if(!/^[0-9a-f-]{36}$/.test(match[2]!))throw new Error('无效工具原文引用');
-  if(item.asset_id!==undefined){const node=(await c.db.query('SELECT node_id FROM tool_output_artifacts WHERE id=$1',[match[2]])).rows[0];await assertNodeAsset(c.db,Number(node?.node_id),item.asset_id);}
+  if(item.asset_id!==undefined){const node=(await c.db.query('SELECT node_id FROM tool_output_artifacts WHERE id=$1',[match[2]])).rows[0];await assertNodeAsset(c,Number(node?.node_id),item.asset_id);}
   body=await loadToolOutput(c.db,match[2]!,{taskID:c.taskID,conversationID:c.conversationID,agent:true,intentID:c.intentID});
   hash=createHash('sha256').update(body).digest('hex');
  }else{

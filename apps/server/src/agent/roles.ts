@@ -1,3 +1,4 @@
+import {assetScopeSummary} from '../db/asset-scope.js';
 import {ASSET_CONTEXT_GUIDANCE,currentAssetFocus,focusPlannerChanges} from '../db/asset-context.js';
 import {ensureTaskWorkspace} from '../task-workspace.js';
 import {priorityHintContext} from './priority-hints.js';
@@ -467,7 +468,7 @@ async function runPlannerSession(input:PlannerRoundInput,history?:PlannerHistory
   const assetFocus=await currentAssetFocus(ctx,eventNodeIDs);
   ctx.contextAssetIDs=assetFocus.asset_ids;
   const overview = await buildGraphOverview(ctx);
-  overview.asset_context={...assetFocus,guidance:ASSET_CONTEXT_GUIDANCE};
+  overview.asset_context={...assetScopeSummary(assetFocus.asset_ids),has_more:assetFocus.has_more,guidance:ASSET_CONTEXT_GUIDANCE};
   overview.asset_readers=tools.filter(t=>['asset_search','asset_get'].includes(t.name)).map(t=>t.name);
   // Todos are included once in their complete bounded block below.
   delete overview.todos;

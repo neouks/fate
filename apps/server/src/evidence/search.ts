@@ -1,3 +1,4 @@
+import {assetScopeSummary} from '../db/asset-scope.js';
 import type {Database} from '../db/index.js';
 import {trafficSummary} from './store.js';
 import {assetFilterProperties,type AssetFilter} from '../db/asset-context.js';
@@ -46,5 +47,5 @@ export async function searchTraffic<T extends TrafficQuery&Record<string,unknown
   'AND ($8::bigint IS NULL OR (s.captured_at,s.id)<($8,$9::text)) ORDER BY s.captured_at DESC,s.id DESC LIMIT $7',
   [...filters,limit+1,...position,targets?JSON.stringify(targets):null])).rows;
  return {items:rows.slice(0,limit).map(trafficSummary),...trafficPageContinuation(args,scope,rows,limit),
-  ...(assetIDs?{search_scope:{asset_ids:assetIDs,matching:'captured_url_and_method',note:'按已登记资产的 URL/主机筛选；未登记入口可使用 scope="task" 和 query 补查。'}}:{})};
+  ...(assetIDs?{search_scope:{...assetScopeSummary(assetIDs),matching:'captured_url_and_method',note:'按已登记资产的 URL/主机筛选；未登记入口可使用 scope="task" 和 query 补查。'}}:{})};
 }

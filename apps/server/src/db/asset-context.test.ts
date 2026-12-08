@@ -6,6 +6,9 @@ import pg from 'pg';
 import {Database} from './index.js';
 import {postgresDSN} from '../config/index.js';
 import {currentAssetFocus,contextAssetBindings,focusPlannerChanges,resolveAssetFilter,assertNodeAsset} from './asset-context.js';
+import {expandAssetScope} from './asset-scope.js';
+import {conversationDomainTools} from '../tools/conversations.js';
+import {contextNode,contextRelations} from '../tools/context-pages.js';
 import {runContext} from '../tools/context.js';
 import {searchContext,contextGetTool,contextSearchTool} from '../tools/context-read.js';
 import {buildGraphOverview,graphOverviewTool} from '../tools/overview.js';
@@ -67,7 +70,7 @@ test('asset-focused retrieval, legacy associations and scope isolation',{skip:pr
   assert.deepEqual(b.get(112),[{asset_id:2,binding:'explicit'}]);
   assert.deepEqual(b.get(114),[{asset_id:2,binding:'explicit'}]);assert.equal(b.has(113),false);
   assert.equal((await db.query('SELECT count(*) FROM exploration_anchors WHERE node_id=111')).rows[0].count,'0');
-  await assert.rejects(assertNodeAsset(db,112,1));await assertNodeAsset(db,112,2);
+  await assert.rejects(assertNodeAsset(planner,112,1));await assertNodeAsset(planner,112,2);
  });
  await t.test('focus follows own intent and actual new writebacks, explicit overrides are optional',async()=>{
   assert.deepEqual((await currentAssetFocus(worker)).asset_ids,[1,2]);
@@ -188,6 +191,139 @@ test('asset-focused retrieval, legacy associations and scope isolation',{skip:pr
   await db.query("INSERT INTO assets(id,type,domain,port) VALUES(4,'service','b.test',80),(5,'service','b.test',8080); INSERT INTO task_asset_links VALUES(1,4),(1,5)");
   assert.deepEqual((await searchTraffic(db,1,{asset_id:4})).items.map(i=>i.id),['b']);
   assert.equal((await searchTraffic(db,1,{asset_id:5})).items.length,0);
+ });
+ await db.query(`INSERT INTO assets(id,type,domain,ip,url,method,port) VALUES
+ (10,'root_domain','example.com',NULL,NULL,NULL,NULL),
+ (11,'service',NULL,NULL,'https://EXAMPLE.com:443/base',NULL,NULL),
+ (12,'endpoint',NULL,NULL,'https://example.com/api/users','GET',NULL),
+ (13,'endpoint',NULL,NULL,'https://example.com/api/users','POST',NULL),
+ (14,'endpoint',NULL,NULL,'https://example.com:8443/api/users','GET',NULL),
+ (15,'endpoint',NULL,NULL,'http://example.com/api/users','GET',NULL),
+ (16,'endpoint',NULL,NULL,'https://example.com.evil/api/users','GET',NULL),
+ (17,'endpoint',NULL,NULL,'https://sub.example.com/api/users','GET',NULL),
+ (18,'service','another.test','192.0.2.1','https://another.test',NULL,NULL),
+ (19,'endpoint',NULL,NULL,'https://example.com/hidden','GET',NULL),
+ (20,'endpoint',NULL,NULL,'https://example.com/deleted','GET',NULL),
+ (21,'endpoint',NULL,NULL,'https://example.com/source','GET',NULL),
+ (22,'ip',NULL,'192.0.2.1',NULL,NULL,NULL),
+ (23,'endpoint',NULL,NULL,'http://192.0.2.1/api','GET',NULL),
+ (24,'ip',NULL,'2001:db8::1',NULL,NULL,NULL),
+ (25,'endpoint',NULL,NULL,'http://[2001:db8::1]:8080/api','GET',NULL),
+ (26,'service','example.com',NULL,NULL,NULL,8443);
+ INSERT INTO task_asset_links SELECT 1,id FROM assets WHERE id BETWEEN 10 AND 26 AND id NOT IN (19,20,21);
+ INSERT INTO task_asset_links VALUES(3,19),(4,20),(2,21);
+ INSERT INTO exploration_nodes(id,exploration_id,kind,state,payload)
+ SELECT 300+id,CASE id WHEN 19 THEN 30 WHEN 20 THEN 40 WHEN 21 THEN 20 ELSE 10 END,'fact','confirmed',jsonb_build_object('summary','evidence for asset '||id) FROM assets WHERE id BETWEEN 12 AND 25;
+ INSERT INTO exploration_anchors SELECT 300+id,id FROM assets WHERE id BETWEEN 12 AND 25;
+ INSERT INTO exploration_nodes(id,exploration_id,kind,state,payload) VALUES
+ (400,10,'intent','running','{"summary":"endpoint worker","execution_stop":{"reason":"completed"}}'),
+ (401,10,'intent','done','{"summary":"POST worker"}'),
+ (402,10,'intent','done','{"summary":"off host worker"}'),
+ (900,10,'digest','confirmed','{"member_ids":[312,313,316]}');
+ INSERT INTO exploration_anchors VALUES(400,12),(401,13),(402,16);
+ INSERT INTO exploration_edges VALUES(10,400,312,'yields'),(10,313,312,'derived_from'),(10,316,312,'derived_from');
+ UPDATE exploration_nodes SET payload=payload||'{"from_intent":400,"follow_up":{"positive":"child evidence","question":"next","blocker":"none"}}' WHERE id=312;
+ UPDATE exploration_nodes SET kind='finding' WHERE id=313;
+ INSERT INTO findings(id,task_id,node_id,asset_ids,summary) VALUES(2,1,313,'[13]','POST child finding');
+ INSERT INTO worker_operations(id,task_id,intent_id,tool_name,status) VALUES(3,1,400,'bash','completed'),(4,1,402,'bash','completed');
+ CREATE TABLE activity(id bigint,exploration_id bigint,node_id bigint,kind text,summary text,detail text,worker text,is_error boolean,created_at timestamptz DEFAULT now());
+ INSERT INTO activity(id,exploration_id,node_id,kind,summary) VALUES(1,10,400,'tool','child activity'),(2,10,402,'tool','off host activity');
+ INSERT INTO traffic_evidence_snapshots VALUES
+ ('host-get',1,10,'https://EXAMPLE.com:443/api/users?x=1','GET',200,400,'test','complete','complete',1,1),
+ ('host-post',1,11,'https://example.com/api/users','POST',200,400,'test','complete','complete',1,1),
+ ('host-port',1,12,'https://example.com:8443/api/users','GET',200,400,'test','complete','complete',1,1),
+ ('host-http',1,13,'http://example.com/api/users','GET',200,400,'test','complete','complete',1,1),
+ ('host-lookalike',1,14,'https://example.com.evil/api/users','GET',200,400,'test','complete','complete',1,1),
+ ('host-subdomain',1,15,'https://sub.example.com/api/users','GET',200,400,'test','complete','complete',1,1),
+ ('host-unregistered',1,16,'https://example.com/not-registered','GET',200,400,'test','complete','complete',1,1),
+ ('host-root',1,17,'https://example.com?x=1','GET',200,400,'test','complete','complete',1,1);
+ INSERT INTO traffic_exchanges SELECT id,task_id FROM traffic_evidence_snapshots WHERE captured_at>=10;`);
+ const hostPlanner={...planner,contextAssetIDs:[10]};
+ await t.test('host descendants are task scoped, exact hosts; services preserve origin, endpoints preserve identity',async()=>{
+  assert.deepEqual(await expandAssetScope(db,1,[10]),[10,11,12,13,14,15,21,26]);
+  assert.deepEqual(await expandAssetScope(db,1,[11]),[11,12,13,21]);
+  assert.deepEqual(await expandAssetScope(db,1,[12]),[12]);
+  assert.deepEqual(await expandAssetScope(db,1,[26]),[14,26]);
+  assert.deepEqual(await expandAssetScope(db,1,[22]),[22,23]);
+  assert.deepEqual(await expandAssetScope(db,1,[24]),[24,25]);
+  assert.deepEqual(await expandAssetScope(db,1,[19,20]),[]);
+  const anchorCount=(await db.query('SELECT count(*) FROM exploration_anchors')).rows[0].count;
+  assert.deepEqual((await searchContext(planner,{asset_id:10,types:['fact','finding']})).items.map(i=>i.node_id),[315,314,313,312]);
+  assert.deepEqual((await searchContext(planner,{asset_id:11,types:['fact','finding']})).items.map(i=>i.node_id),[313,312]);
+  assert.deepEqual((await searchContext(planner,{asset_id:12,types:['fact','finding']})).items.map(i=>i.node_id),[312]);
+  assert.deepEqual((await searchContext(planner,{asset_id:10,task_id:2})).items.map(i=>i.node_id),[321]);
+  assert.equal((await db.query('SELECT count(*) FROM exploration_anchors')).rows[0].count,anchorCount);
+ });
+ await t.test('default Planner/Worker focus and all evidence summaries include descendants',async()=>{
+  assert.deepEqual(await resolveAssetFilter(hostPlanner,{}),[10,11,12,13,14,15,21,26]);
+  await db.query('INSERT INTO exploration_anchors VALUES(100,10)');
+  assert.ok((await currentAssetFocus(worker)).asset_ids.includes(12));
+  await db.query('DELETE FROM exploration_anchors WHERE node_id=100 AND asset_id=10');
+  assert.deepEqual((await searchContext(hostPlanner,{types:['fact','finding']})).items.map(i=>i.node_id),[315,314,313,312]);
+  const overview=await db.transaction(tx=>buildGraphOverview({...hostPlanner,db:tx},{forWorker:true,localOnly:true}));
+  assert.deepEqual((overview.recent_facts as any[]).map(n=>n.id),[315,314,313,312]);
+  assert.deepEqual((await plannerConvergenceState(db,1,10,{assetIDs:[10]})).observations.map(n=>Number(n.id)),[315,314,313,312]);
+  assert.deepEqual((await directionFollowUps(hostPlanner)).items.map(n=>Number(n.id)),[312]);
+  const findings=await listFindingsTool(hostPlanner).execute('list',{});
+  assert.equal(findings.isError,undefined,findings.content[0]?.text);
+  assert.deepEqual(JSON.parse(findings.content[0]!.text!).findings.map((f:any)=>f.id),[2]);
+  const changes=await focusPlannerChanges(db,10,[{ref:'node:312',kind:'fact',summary:'retained'}],(await currentAssetFocus(hostPlanner)).asset_ids);
+  assert.equal((changes[0] as any).summary,'retained');
+ });
+ await t.test('parent selectors work for reference reads, relation pages, execution records and durable needs',async()=>{
+  await assertNodeAsset(hostPlanner,312,10);await assertNodeAsset(hostPlanner,312,11);
+  await assert.rejects(assertNodeAsset(hostPlanner,313,12));
+  const r=await contextGetTool(hostPlanner).execute('read',{asset_id:10,items:[{ref:'node:312',view:'summary'}]});
+  assert.equal(r.isError,undefined,r.content[0]?.text);
+  assert.deepEqual((await contextRelations(hostPlanner,await contextNode(hostPlanner,900),'members',undefined,10)).items.map(n=>n.ref),['node:312','node:313']);
+  assert.deepEqual((await contextRelations(hostPlanner,await contextNode(hostPlanner,312),'parents',undefined,11)).items.map(n=>n.ref),['node:313']);
+  assert.deepEqual((await readOperations(hostPlanner)).items.map(n=>n.id),[3]);
+  assert.deepEqual((await searchContext(hostPlanner,{asset_id:10,types:['activity']})).items.map(n=>n.ref),['activity:1']);
+  await db.query("INSERT INTO planner_host_state VALUES(10,'child','child',70,'node:312','need','child',$1,1,2)",[JSON.stringify({ref:'node:312',priority:70,reason:'unread_range'})]);
+  const snapshot={taskID:1,expID:10,sessionID:'s',generation:'g',count:3} as PlannerHistorySnapshot;
+  assert.deepEqual((await pagePlannerNeeds(db,snapshot,[],10,undefined,undefined,[10])).items.map(n=>n.ref),['node:312']);
+ });
+ await t.test('finding detail supports parent assets, including legacy findings without graph nodes',async()=>{
+  await db.query(`ALTER TABLE findings ADD COLUMN report_revision int DEFAULT 0;
+   ALTER TABLE findings ADD COLUMN report_evidence_version int;
+   CREATE TABLE finding_traffic_bindings(id bigint,finding_id bigint,snapshot_id text,position int);
+   CREATE FUNCTION finding_readable(bigint) RETURNS boolean LANGUAGE sql AS $$SELECT EXISTS(SELECT 1 FROM findings f JOIN tasks t ON t.id=f.task_id WHERE f.id=$1 AND t.deleted_at IS NULL)$$;
+   INSERT INTO findings(id,task_id,asset_ids,summary) VALUES(3,1,'[12]','legacy endpoint finding');`);
+  const get=conversationDomainTools(hostPlanner,undefined).find(t=>t.name==='get_finding')!;
+  for(const finding_id of [2,3]){
+   const r=await get.execute('get',{finding_id,asset_id:10});
+   assert.equal(r.isError,undefined,r.content[0]?.text);
+  }
+  assert.equal((await get.execute('get',{finding_id:2,asset_id:12})).isError,true);
+  const platform=conversationDomainTools(runContext(db,0,0,'chat'),undefined).find(t=>t.name==='get_finding')!;
+  assert.equal((await platform.execute('get',{finding_id:3,asset_id:10})).isError,undefined);
+ });
+ await t.test('traffic agrees with host, origin and endpoint boundaries, including default ports',async()=>{
+  const ids=async(asset_id:number)=>(await searchTraffic(db,1,{asset_id,limit:20})).items.map(i=>i.id).sort();
+  assert.deepEqual(await ids(10),['host-get','host-http','host-port','host-post','host-root','host-unregistered']);
+  assert.deepEqual(await ids(11),['host-get','host-post','host-root','host-unregistered']);
+  assert.deepEqual(await ids(12),['host-get']);
+  assert.deepEqual(await ids(13),['host-post']);
+  assert.deepEqual(await ids(26),['host-port']);
+ });
+ await t.test('large descendant sets are not truncated for filtering and new children invalidate cursors',async()=>{
+  await db.query(`INSERT INTO assets(id,type,url,method) SELECT i,'endpoint','https://example.com/item/'||i,'GET' FROM generate_series(1000,1060) i;
+   INSERT INTO task_asset_links SELECT 1,i FROM generate_series(1000,1060) i;
+   INSERT INTO exploration_nodes(id,exploration_id,kind,state,payload) SELECT i,10,'fact','confirmed',jsonb_build_object('summary','item '||i) FROM generate_series(1000,1060) i;
+   INSERT INTO exploration_anchors SELECT i,i FROM generate_series(1000,1060) i;`);
+  await db.query(`INSERT INTO exploration_nodes(id,exploration_id,kind,state,payload) VALUES(2000,10,'fact','confirmed','{"summary":"many bindings"}');
+   INSERT INTO exploration_anchors SELECT 2000,i FROM generate_series(1000,1060) i;`);
+  const many=await focusPlannerChanges(db,10,[{ref:'node:2000',kind:'fact',summary:'keep evidence'}],[1060]);
+  assert.equal((many[0] as any).summary,'keep evidence');
+  await db.query('DELETE FROM exploration_anchors WHERE node_id=2000; DELETE FROM exploration_nodes WHERE id=2000');
+  const first=await searchContext(hostPlanner,{asset_id:10,types:['fact'],limit:1});
+  assert.equal(first.items[0]!.node_id,1060);
+  assert.equal(first.search_scope.asset_ids!.length,50);
+  assert.equal(first.search_scope.asset_count,69);assert.equal(first.search_scope.asset_ids_truncated,true);
+  const second=await searchContext(hostPlanner,{asset_id:10,types:['fact'],limit:1,cursor:first.next_cursor!});
+  assert.equal(second.items[0]!.node_id,1059);
+  await db.query("INSERT INTO assets(id,type,url,method) VALUES(1061,'endpoint','https://example.com/new','GET'); INSERT INTO task_asset_links VALUES(1,1061)");
+  await assert.rejects(searchContext(hostPlanner,{asset_id:10,types:['fact'],limit:1,cursor:first.next_cursor!}),/游标不属于当前查询/);
  });
  }finally{await pool.end();await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);await admin.end();}
 });

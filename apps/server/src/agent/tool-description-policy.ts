@@ -62,7 +62,7 @@ export function mandatoryToolContract(name: string, description: string): string
     return description.includes(guidance)?description:description+' '+guidance;
   }
   if(['graph_overview','list_findings','traffic_search','asset_search'].includes(name)){
-    const guidance='可选 asset_id 限定资产；未指定时优先当前资产，scope=task 显式扩展到任务范围，空结果不能证明不存在。';
+    const guidance='可选 asset_id 包含资产及下属服务/接口（主机同 host，服务同协议/端口，接口精确，不自动含子域或同 IP 站点）；未指定时优先当前资产，scope=task 显式扩展到任务范围，空结果不能证明不存在。';
     if(!description.includes(guidance))description+=' '+guidance;
   }
   if(name==='context_get'){

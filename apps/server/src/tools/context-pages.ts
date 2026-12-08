@@ -1,3 +1,4 @@
+import {expandAssetScope} from '../db/asset-scope.js';
 import {createHash} from 'node:crypto';
 import type {ToolRunContext} from './context.js';
 
@@ -52,7 +53,8 @@ export async function contextNodeString(c:ToolRunContext,node:Awaited<ReturnType
 
 export async function contextRelations(c:ToolRunContext,node:Awaited<ReturnType<typeof contextNode>>,view:'parents'|'members',cursor?:string,assetID?:number){
   if(view==='members'&&node.kind!=='digest')throw new Error('members 仅支持摘要');
-  const signature=createHash('sha256').update(JSON.stringify([c.taskID,c.role,node.taskID,node.id,node.version,view,...(assetID!==undefined?[assetID]:[])])).digest('hex');
+  const assetIDs=assetID===undefined?undefined:await expandAssetScope(c.db,c.taskID,[assetID]);
+  const signature=createHash('sha256').update(JSON.stringify([c.taskID,c.role,node.taskID,node.id,node.version,view,...(assetID!==undefined?[assetID,assetIDs]:[])])).digest('hex');
   let pageHash:string|undefined;
   let after=0,upper=Number((await c.db.query('SELECT COALESCE(max(id),0) n FROM exploration_nodes WHERE exploration_id=$1',[node.expID])).rows[0]!.n);
   if(cursor){
@@ -67,8 +69,8 @@ export async function contextRelations(c:ToolRunContext,node:Awaited<ReturnType<
   const rows=(await c.db.query(`SELECT n.id,n.kind,n.state,n.content_version,
     left(COALESCE(n.payload->>'summary',n.payload->>'text',''),300) summary
     FROM exploration_nodes n WHERE n.exploration_id=$1 AND n.id>$3 AND n.id<=$4 AND ${relation}
-      AND ($5::bigint IS NULL OR EXISTS(SELECT 1 FROM exploration_context_assets a WHERE a.node_id=n.id AND a.asset_id=$5))
-      AND exploration_node_readable($1,n.id) ORDER BY n.id LIMIT 21`,[node.expID,node.id,after,upper,assetID??null])).rows;
+      AND ($5::bigint[] IS NULL OR EXISTS(SELECT 1 FROM exploration_context_assets a WHERE a.node_id=n.id AND a.asset_id=ANY($5)))
+      AND exploration_node_readable($1,n.id) ORDER BY n.id LIMIT 21`,[node.expID,node.id,after,upper,assetIDs??null])).rows;
   const current=await contextNode(c,node.id);
   if(current.version!==node.version)throw new Error('关系或节点版本已变化，请重新读取');
   const items=boundedContextPage(rows.slice(0,20).map(n=>({ref:`node:${n.id}`,kind:n.kind,version:Number(n.content_version),state:n.state,summary:n.summary})));

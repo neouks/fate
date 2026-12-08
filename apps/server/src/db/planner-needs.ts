@@ -1,3 +1,4 @@
+import {expandAssetScope} from './asset-scope.js';
 import {sessionHostStore,type HostSnapshot} from './session-host-store.js';
 import type {Database} from './index.js';
 import type {PlannerHistorySnapshot} from './planner-history.js';
@@ -14,6 +15,7 @@ const compare=(a:Position,b:Position)=>b.priority-a.priority||(a.ref<b.ref?-1:a.
  * Fingerprints cover the current eligible metadata, so reads/edits/revocations
  * invalidate continuation while the pagination query itself does not. */
 export async function pagePlannerNeeds(db:Database,s:HostSnapshot,current:ContextNeed[],limit:number,cursor?:string,intentID?:number,assetIDs?:number[]){
+ if(assetIDs!==undefined)assetIDs=await expandAssetScope(db,s.taskID,assetIDs);
  await assertPlannerHostState(db,s);
  const {table,column,key,entries}=sessionHostStore(s);
  let after:Position|undefined,previous:string|undefined;

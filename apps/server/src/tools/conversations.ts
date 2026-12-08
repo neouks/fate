@@ -1,3 +1,4 @@
+import {expandAssetScope} from '../db/asset-scope.js';
 import {assetFilterProperties,assertNodeAsset} from '../db/asset-context.js';
 import {hintTool} from './hints.js';
 import {ToolResultError} from './errors.js';
@@ -82,7 +83,11 @@ export function conversationDomainTools(ctx:ToolRunContext,engine:Pick<Engine,'a
      const reporter=role==='reporter';
      tools.push(domainTool<FindingReadInput>({name:'get_finding',description:'读取漏洞、证据版本及绑定；报告正文使用 offset 续读。',readOnly:true,parameters:{type:'object',properties:{asset_id:assetFilterProperties.asset_id,finding_id:{type:'integer',minimum:1},id_kind:{type:'string',enum:['finding','node'],default:'finding'},offset:{type:'integer',minimum:0,description:'Unicode 字符偏移；将返回的 next 原样续读以保留版本'},evidence_version:{type:'integer',minimum:0,description:'续读使用返回的证据版本'},report_revision:{type:'integer',minimum:0,description:'续读使用返回的报告版本'}},required:['finding_id'],dependencies:{evidence_version:['report_revision'],report_revision:['evidence_version']}},async run(a,c){return c.db.transaction(async db=>{c={...c,db};
      const f=await readFindingRecord(c,taskID,a);
-     if(a.asset_id!==undefined&&!(Array.isArray(f.asset_ids)&&f.asset_ids.includes(a.asset_id)))await assertNodeAsset(c.db,Number(f.node_id),a.asset_id);
+     if(a.asset_id!==undefined){
+      const assetContext={db:c.db,taskID:c.taskID||Number(f.task_id)};
+      const ids=await expandAssetScope(assetContext.db,assetContext.taskID,[a.asset_id]);
+      if(!(Array.isArray(f.asset_ids)&&f.asset_ids.some(id=>ids.includes(Number(id)))))await assertNodeAsset(assetContext,Number(f.node_id),a.asset_id);
+     }
      if(role==='reporter'&&(!f.report||f.report_evidence_version==null||Number(f.report_evidence_version)!==Number(f.evidence_version)))pendingReports.add(Number(f.id));
      const prior=reads.get(Number(f.id));
      if((a.evidence_version!==undefined&&a.evidence_version!==Number(f.evidence_version))||

@@ -236,7 +236,7 @@ export function assetGetTool(ctx: ToolRunContext) {
 				type: "object",
 				oneOf:[{required:["ids"],not:{required:["asset_id"]}},{required:["asset_id"],not:{required:["ids"]}}],
 				properties: {
-          asset_id:assetFilterProperties.asset_id,
+          asset_id:{...assetFilterProperties.asset_id,description:'可选，按单个资产 ID 精确读取详情，不展开下属资产；与 ids 互斥。'},
 					ids: {
 						type: "array",
 						minItems: 1,

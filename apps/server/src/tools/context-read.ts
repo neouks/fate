@@ -1,3 +1,4 @@
+import {assetScopeSummary} from '../db/asset-scope.js';
 import {contextItemLimitError} from './input-contracts.js';
 import {ASSET_CONTEXT_GUIDANCE,currentAssetFocus,contextAssetBindings,contextAssetSummary,resolveAssetFilter,assetFilterProperties,assertNodeAsset} from '../db/asset-context.js';
 import {contextEvidence} from './context-evidence.js';
@@ -61,7 +62,7 @@ export async function searchContext(c:ToolRunContext,args:Search) {
   let types=[...new Set(args.types??['fact','finding','intent'])].sort();
   if(types.some(t=>!['fact','finding','intent','goal','hint','digest'].includes(t)))throw new Error('未知上下文类型');
   const limit=Math.min(50,Math.max(1,args.limit??10));
-  const sign=(kinds:string[])=>createHash('sha256').update(JSON.stringify([c.taskID,c.role,source.taskID,kinds,args.q??'',args.state??'',args.asset_id??0,args.intent_id??0,limit,...(focused?[assetIDs]:[])])).digest('hex');
+  const sign=(kinds:string[])=>createHash('sha256').update(JSON.stringify([c.taskID,c.role,source.taskID,kinds,args.q??'',args.state??'',args.asset_id??0,args.intent_id??0,limit,...(assetIDs?[assetIDs]:[])])).digest('hex');
   let signature=sign(types);
   let after=0,order:'asc'|'desc'='desc',upper=Number((await c.db.query('SELECT COALESCE(max(id),0) n FROM exploration_nodes WHERE exploration_id=$1',[source.expID])).rows[0]!.n);
   if(args.cursor){
@@ -100,7 +101,7 @@ export async function searchContext(c:ToolRunContext,args:Search) {
     ...(n.field?{field:n.field,snippet:n.snippet,match_offset:Number(n.match_offset),read:{ref:`node:${n.id}`,view:'detail',field:n.field,version:Number(n.content_version),offset:Math.max(0,Number(n.match_offset)-60)}}:{})})));
   const more=result.rows.length>items.length;
   return {source_task_id:source.taskID,inherited:source.taskID!==c.taskID,read_only:true,items,
-    search_scope:{types,activity_included:false,scope:assetIDs?'current_assets':'task',asset_ids:assetIDs,focus_truncated:focus?.has_more??false,
+    search_scope:{types,activity_included:false,scope:assetIDs?'current_assets':'task',...assetScopeSummary(assetIDs),focus_truncated:focus?.has_more??false,
       guidance:ASSET_CONTEXT_GUIDANCE,...(!items.length?{note:'当前查询未命中图谱节点；可指定 asset_id 或 scope="task" 补查，不能据此断言从未执行。'}:{})},
     has_more:more,order:order==='desc'?'newest_first':'oldest_first',
     next_cursor:more&&items.length?Buffer.from(JSON.stringify({signature,upper,after:items.at(-1)!.node_id,...(order==='desc'?{order}: {})})).toString('base64url'):null,
@@ -108,7 +109,7 @@ export async function searchContext(c:ToolRunContext,args:Search) {
 }
 
 export function contextSearchTool(c:ToolRunContext){return domainTool<Search>({name:'context_search',description:ASSET_CONTEXT_GUIDANCE+' 按全文、类型、资产、意图和状态检索授权探索图，包含冷图原始节点。节点按新到旧返回；默认 fact/finding/intent。返回命中片段、Unicode match_offset 和可直接交给 context_get 的 read。has_more=true 时保留查询参数用 next_cursor 续页；第一页无结果不能证明方向未测试，优先按 asset_id 核对。来源任务只读。',readOnly:true,
-  parameters:{type:'object',properties:{scope:{type:'string',enum:['current_assets','task'],description:'graph 默认按当前测试资产检索；task 显式扩展到所选任务全图（包括未绑定资产的记录）。指定 asset_id/intent_id/task_id 时按显式范围检索。'},source:{type:'string',enum:c.role==='planner'?['graph','planner_session','operations','needs']:['worker','mainagent'].includes(c.role)?['graph','operations','needs']:['graph','needs'],description:'默认 graph。needs/operations 支持 asset_id、scope、intent_id、task_id、limit、cursor；operations 查询本任务工具执行记录，Worker 仅能读取自己的记录；planner_session 召回规划历史'},...(c.role==='planner'?{include_content:{type:'boolean',description:'仅 planner_session：同时读取可完整容纳的短原文，最多3条、每条3000字符且总输出有界。original=true 且有 content/read_receipt 才是已返回原文；其他项按 read 用 context_get 续读。'},roles:{type:'array',minItems:1,maxItems:6,items:{type:'string',enum:PLANNER_HISTORY_ROLES},description:'仅 planner_session：按原始条目角色筛选。查规划结论可选 assistant；未指定保留所有角色。'}}:{}),q:{type:'string',maxLength:200,description:'不区分大小写的字面关键词；多个词按完整短语匹配，不是语义搜索。空值按筛选条件列出。'},types:{type:'array',items:{type:'string',enum:['fact','finding','intent','goal','hint','digest','activity']}},state:{type:'string'},asset_id:{type:'integer',minimum:1},intent_id:{type:'integer',minimum:1},task_id:{type:'integer',minimum:1},limit:{type:'integer',minimum:1,maximum:50},cursor:{type:'string'}},
+  parameters:{type:'object',properties:{scope:{type:'string',enum:['current_assets','task'],description:'graph 默认按当前测试资产检索；task 显式扩展到所选任务全图（包括未绑定资产的记录）。指定 asset_id/intent_id/task_id 时按显式范围检索。'},source:{type:'string',enum:c.role==='planner'?['graph','planner_session','operations','needs']:['worker','mainagent'].includes(c.role)?['graph','operations','needs']:['graph','needs'],description:'默认 graph。needs/operations 支持 asset_id、scope、intent_id、task_id、limit、cursor；operations 查询本任务工具执行记录，Worker 仅能读取自己的记录；planner_session 召回规划历史'},...(c.role==='planner'?{include_content:{type:'boolean',description:'仅 planner_session：同时读取可完整容纳的短原文，最多3条、每条3000字符且总输出有界。original=true 且有 content/read_receipt 才是已返回原文；其他项按 read 用 context_get 续读。'},roles:{type:'array',minItems:1,maxItems:6,items:{type:'string',enum:PLANNER_HISTORY_ROLES},description:'仅 planner_session：按原始条目角色筛选。查规划结论可选 assistant；未指定保留所有角色。'}}:{}),q:{type:'string',maxLength:200,description:'不区分大小写的字面关键词；多个词按完整短语匹配，不是语义搜索。空值按筛选条件列出。'},types:{type:'array',items:{type:'string',enum:['fact','finding','intent','goal','hint','digest','activity']}},state:{type:'string'},asset_id:assetFilterProperties.asset_id,intent_id:{type:'integer',minimum:1},task_id:{type:'integer',minimum:1},limit:{type:'integer',minimum:1,maximum:50},cursor:{type:'string'}},
     allOf:[
       {not:{required:['source'],properties:{source:{enum:['operations','needs']}},anyOf:graphOnlySearchFields.map(key=>({required:[key]}))}},
       {not:{anyOf:[{required:['roles']},{required:['include_content']}],not:{required:['source'],properties:{source:{const:'planner_session'}}}}},
@@ -184,7 +185,7 @@ async function searchActivitiesAndNodes(c:ToolRunContext,args:Search){
     [c.expID,cursor.nodes,cursor.activities,types,cursor.after,cursor.kind,args.q??'',args.state??'',args.intent_id??0,assetIDs??null,limit+1,cursor.time??null])).rows;
   const page=boundedContextPage(rows.slice(0,limit)),last=page.at(-1);
   return {source_task_id:c.taskID,read_only:true,items:page.map(r=>({ref:`${r.category}:${r.id}`,kind:r.category==='activity'?'activity':r.kind,activity_kind:r.category==='activity'?r.kind:undefined,intent_id:r.category==='activity'?Number(r.node_id):undefined,state:r.state,version:Number(r.version),summary:Array.from(String(r.summary??'')).slice(0,300).join(''),is_error:r.is_error,worker:r.worker})),
-    search_scope:{types,activity_included:true,asset_ids:assetIDs,...(!page.length?{note:'当前查询未命中已索引的图谱或活动；原生会话可能包含尚未投影到活动中的原始记录。'}:{})},
+    search_scope:{types,activity_included:true,...assetScopeSummary(assetIDs),...(!page.length?{note:'当前查询未命中已索引的图谱或活动；原生会话可能包含尚未投影到活动中的原始记录。'}:{})},
     has_more:rows.length>page.length,order:cursor.order==='desc'?'newest_first':'oldest_first',
     next_cursor:rows.length>page.length&&last?Buffer.from(JSON.stringify({...cursor,after:Number(last.id),kind:last.category,...(cursor.order==='desc'?{time:String(last.created_at)}:{})})).toString('base64url'):null};
 }
@@ -294,7 +295,7 @@ export function contextGetTool(c:ToolRunContext){return domainTool<RecallArgs>({
           if(!a)throw new Error('活动不存在');
           const resolved=await resolveGraphNode(ctx.db,ctx.taskID,ctx.expID,Number(a.node_id));
           if(resolved.node.kind!=='intent')throw new Error('仅支持 Worker 活动');
-          await assertNodeAsset(ctx.db,Number(a.node_id),item.asset_id);
+          await assertNodeAsset(ctx,Number(a.node_id),item.asset_id);
           sourceTask=resolved.taskID;version=resolved.node.content_version;
           checkReadView(item,view,REFERENCE_VIEWS.activity,version);
           data={ref:item.ref,intent_id:Number(a.node_id),kind:a.kind,is_error:a.is_error,summary:a.summary,detail:a.detail,output_type:a.is_error?'error':(a.metadata as Record<string,unknown>|undefined)?.event_type==='outcome'?'final':'progress'};
@@ -308,7 +309,7 @@ export function contextGetTool(c:ToolRunContext){return domainTool<RecallArgs>({
           }
           else{
             const meta=await contextNode(ctx,id);
-            if(view!=='parents'&&view!=='members')await assertNodeAsset(ctx.db,id,item.asset_id);
+            if(view!=='parents'&&view!=='members')await assertNodeAsset(ctx,id,item.asset_id);
             sourceTask=meta.taskID;version=meta.version;
             checkReadView(item,view,nodeViews(meta.kind),version);
             checkReadVersion(item,version,view);

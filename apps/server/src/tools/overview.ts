@@ -1,3 +1,4 @@
+import {assetScopeSummary,expandAssetScope} from '../db/asset-scope.js';
 import {assetCounts} from '../db/asset-query.js';
 import {ASSET_CONTEXT_GUIDANCE,currentAssetFocus,contextAssetBindings,contextAssetSummary,assetFilterProperties,resolveAssetFilter,type AssetFilter} from '../db/asset-context.js';
 import {executionSnapshot} from '../engine/coordinator.js';
@@ -58,10 +59,11 @@ export async function buildGraphOverview(
   opts: OverviewOptions = {},
 ): Promise<Record<string, unknown>> {
   const focus=opts.focusAssetIDs===undefined&&['planner','worker'].includes(c.role)?await currentAssetFocus(c):undefined;
+  if(opts.focusAssetIDs)opts={...opts,focusAssetIDs:await expandAssetScope(c.db,c.taskID,opts.focusAssetIDs)};
   if(focus)opts={...opts,focusAssetIDs:focus.asset_ids};
   const overview=await graphProjection(c.db,c.taskID,c.expID,JSON.stringify([opts.forWorker===true,opts.localOnly===true,opts.summaryOnly===true,opts.currentOnly===true,opts.focusAssetIDs]),
     db=>buildGraphProjection({...c,db},opts));
-  if(opts.focusAssetIDs)overview.asset_context={asset_ids:opts.focusAssetIDs,has_more:focus?.has_more??false,guidance:ASSET_CONTEXT_GUIDANCE};
+  if(opts.focusAssetIDs)overview.asset_context={...assetScopeSummary(opts.focusAssetIDs),has_more:focus?.has_more??false,guidance:ASSET_CONTEXT_GUIDANCE};
   // Policy is live host state, outside the cached graph projection.
   const progress=await c.db.exploration(c.expID).executionCounts();
   overview.goal_completion={operator:progress.goalOperator,satisfied:progress.goalsSatisfied,

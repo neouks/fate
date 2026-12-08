@@ -1,3 +1,4 @@
+import {expandAssetScope} from '../db/asset-scope.js';
 import type {Database} from '../db/index.js';
 
 export const PLANNER_CONVERGENCE_POLICY='planner-evidence-convergence-v1';
@@ -18,6 +19,7 @@ export function upgradePlannerConvergencePrompt(text:string):string{
 /** Bounded, authorized evidence index, refreshed on every PI request and after restore.
  * These are observations, not an automatic semantic acceptance or execution gate. */
 export async function plannerConvergenceState(db:Database,taskID:number,expID:number,options:{forPrompt?:boolean;assetIDs?:number[]}={}){
+  if(options.assetIDs!==undefined)options={...options,assetIDs:await expandAssetScope(db,taskID,options.assetIDs)};
   const task=(await db.query('SELECT id FROM tasks WHERE id=$1 AND exploration_id=$2 AND deleted_at IS NULL',[taskID,expID])).rows[0];
   if(!task)throw new Error('Planner 收敛上下文的任务归属无效');
   const goals=(await db.query(`SELECT g.id,LEFT(g.payload->>'text',1000) text,goal_display_state(g.id) state,

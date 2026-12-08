@@ -1,3 +1,4 @@
+import {assetScopeSummary} from '../db/asset-scope.js';
 import {FINDING_WRITE_GUIDANCE} from '../agent/finding-write-policy.js';
 import {contextBindingReceipt,assetFilterProperties,resolveAssetFilter,type AssetFilter} from '../db/asset-context.js';
 import {assertOriginalEvidence} from '../evidence/history-placeholder.js';
@@ -213,7 +214,7 @@ export function listFindingsTool(ctx: ToolRunContext) {
           }catch{/* Unauthorized evidence is omitted from the role's projection. */}
         }
         return {
-          search_scope:{asset_ids:assetIDs,scope:assetIDs?'current_assets':'task'},
+          search_scope:{...assetScopeSummary(assetIDs),scope:assetIDs?'current_assets':'task'},
           has_more:res.rows.length>limit,
           next_offset:res.rows.length>limit?(args.offset??0)+limit:null,
           ...(res.rows.length>limit?{next:{...args,offset:(args.offset??0)+limit}}:{}),
