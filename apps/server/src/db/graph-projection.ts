@@ -1,10 +1,10 @@
 import type {Database} from './index.js';
 
 const MAX_BYTES=8*1024*1024,MAX_ENTRY_BYTES=256*1024,MAX_ENTRIES=256;
-interface Cache {bytes:number;entries:Map<string,{stamp:string;json:string;bytes:number}>;hits:number;misses:number;}
+interface Cache {bytes:number;entries:Map<string,{stamp:string;json:string;bytes:number}>;hits:number;misses:number;section_hits:number;section_misses:number;coalesced:number;pending:Map<string,Promise<string>>;}
 const caches=new WeakMap<object,Cache>();
-function cacheFor(db:Database){let c=caches.get(db.pool);if(!c){c={bytes:0,entries:new Map(),hits:0,misses:0};caches.set(db.pool,c);}return c;}
-export function graphProjectionMetrics(db:Database){const c=cacheFor(db);return {entries:c.entries.size,bytes:c.bytes,hits:c.hits,misses:c.misses,max_bytes:MAX_BYTES};}
+function cacheFor(db:Database){let c=caches.get(db.pool);if(!c){c={bytes:0,entries:new Map(),hits:0,misses:0,section_hits:0,section_misses:0,coalesced:0,pending:new Map()};caches.set(db.pool,c);}return c;}
+export function graphProjectionMetrics(db:Database){const c=cacheFor(db);return {entries:c.entries.size,bytes:c.bytes,hits:c.hits,misses:c.misses,section_hits:c.section_hits,section_misses:c.section_misses,coalesced:c.coalesced,max_bytes:MAX_BYTES};}
 export function clearGraphProjectionCache(db:Database){caches.delete(db.pool);}
 
 export async function graphProjectionRevision(db:Database,taskID:number,expID:number){
@@ -24,19 +24,41 @@ export async function graphProjection<T>(db:Database,taskID:number,expID:number,
  const cache=cacheFor(db),id=`${taskID}:${expID}:${key}`,stamp=await graphProjectionRevision(db,taskID,expID),entry=cache.entries.get(id);
  if(entry?.stamp===stamp){cache.hits++;cache.entries.delete(id);cache.entries.set(id,entry);return JSON.parse(entry.json) as T;}
  cache.misses++;
- const result=await db.transaction(async tx=>{
-  await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-  return {stamp:await graphProjectionRevision(tx,taskID,expID),value:await build(tx)};
- });
- const json=JSON.stringify(result.value),bytes=Buffer.byteLength(json)+Buffer.byteLength(result.stamp)+Buffer.byteLength(id);
+ const pendingKey=JSON.stringify([id,stamp]),pending=cache.pending.get(pendingKey);
+ if(pending){cache.coalesced++;return JSON.parse(await pending) as T;}
+ const buildOnce=(async()=>{
+  const result=await db.transaction(async tx=>{
+   await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+   readSnapshots.add(tx);
+   try{return {stamp:await graphProjectionRevision(tx,taskID,expID),value:await build(tx)};}
+   finally{readSnapshots.delete(tx);}
+  });
+  const json=JSON.stringify(result.value);put(cache,id,result.stamp,json);return json;
+ })();
+ cache.pending.set(pendingKey,buildOnce);
+ try{return JSON.parse(await buildOnce) as T;}finally{cache.pending.delete(pendingKey);}
+}
+
+const readSnapshots=new WeakSet<Database>();
+function put(cache:Cache,id:string,stamp:string,json:string){
+ const bytes=Buffer.byteLength(json)+Buffer.byteLength(stamp)+Buffer.byteLength(id);
  const previous=cache.entries.get(id);if(previous){cache.entries.delete(id);cache.bytes-=previous.bytes;}
  if(bytes<=MAX_ENTRY_BYTES){
-  // No awaiting between eviction and insertion: concurrent misses cannot make
-  // accounting drift, and cached values never expose mutable caller objects.
   while(cache.bytes+bytes>MAX_BYTES||cache.entries.size>=MAX_ENTRIES){const first=cache.entries.keys().next().value!;cache.bytes-=cache.entries.get(first)!.bytes;cache.entries.delete(first);}
-  cache.entries.set(id,{stamp:result.stamp,json,bytes});cache.bytes+=bytes;
+  cache.entries.set(id,{stamp,json,bytes});cache.bytes+=bytes;
  }
- return result.value;
+}
+
+/** Reuse payload projection by selected row identity/version, inside the same
+ * read-only snapshot as live authorization, links and bindings. Ordinary write
+ * transactions always bypass this cache, including transactions rolled back later.
+ */
+export async function graphProjectionSection<T>(db:Database,key:string,stamp:string,build:()=>Promise<T>):Promise<T>{
+ if(!readSnapshots.has(db))return build();
+ const cache=cacheFor(db),id='section:'+key,entry=cache.entries.get(id);
+ if(entry?.stamp===stamp){cache.section_hits++;cache.entries.delete(id);cache.entries.set(id,entry);return JSON.parse(entry.json) as T;}
+ cache.section_misses++;
+ const result=await build();put(cache,id,stamp,JSON.stringify(result));return result;
 }
 
 export async function nodeProjectionCounts(db:Database,taskID:number,expID:number){

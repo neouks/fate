@@ -1,3 +1,4 @@
+import {graphProjectionMetrics,clearGraphProjectionCache} from './graph-projection.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {randomUUID} from 'node:crypto';
@@ -353,6 +354,36 @@ test('asset-focused retrieval, legacy associations and scope isolation',{skip:pr
   const count=(await db.query('SELECT count(*) n FROM context_search_documents')).rows[0].n;
   await db.query(readFileSync(new URL('./sql/context-search.sql',import.meta.url),'utf8'));
   assert.equal((await db.query('SELECT count(*) n FROM context_search_documents')).rows[0].n,count);
+ });
+ await t.test('asset evidence cache survives unrelated changes, invalidates relevant rows, and never leaks rolled-back writes',async()=>{
+  await db.query(`ALTER TABLE explorations ADD COLUMN view_revision bigint DEFAULT 1;
+   ALTER TABLE tasks ADD COLUMN coverage_enabled boolean DEFAULT true;`);
+  clearGraphProjectionCache(db);
+  const opts={forWorker:true,localOnly:true};
+  await buildGraphOverview(hostPlanner,opts);
+  const before=graphProjectionMetrics(db);
+  await db.query("UPDATE exploration_nodes SET payload=payload||'{\"summary\":\"unrelated update\"}',content_version=content_version+1 WHERE id=3002; UPDATE explorations SET view_revision=view_revision+1 WHERE id=10");
+  await buildGraphOverview(hostPlanner,opts);
+  assert.equal(graphProjectionMetrics(db).section_hits,before.section_hits+1);
+  const missBefore=graphProjectionMetrics(db).section_misses;
+  await db.query("UPDATE exploration_nodes SET payload=payload||'{\"summary\":\"revised relevant evidence\"}',content_version=content_version+1 WHERE id=3001; UPDATE explorations SET view_revision=view_revision+1 WHERE id=10");
+  const updated=await buildGraphOverview(hostPlanner,opts);
+  assert.equal((updated.recent_facts as any[]).find(n=>n.id===3001).summary,'revised relevant evidence');
+  assert.equal(graphProjectionMetrics(db).section_misses,missBefore+1);
+  await assert.rejects(db.transaction(async tx=>{
+   await tx.query("UPDATE exploration_nodes SET payload=payload||'{\"summary\":\"uncommitted\"}' WHERE id=3001");
+   const inside=await buildGraphOverview({...hostPlanner,db:tx},opts);
+   assert.equal((inside.recent_facts as any[]).find(n=>n.id===3001).summary,'uncommitted');
+   throw new Error('rollback fixture');
+  }),/rollback fixture/);
+  assert.equal(((await buildGraphOverview(hostPlanner,opts)).recent_facts as any[]).find(n=>n.id===3001).summary,'revised relevant evidence');
+  clearGraphProjectionCache(db);
+  const concurrent=await Promise.all([buildGraphOverview(hostPlanner,opts),buildGraphOverview(hostPlanner,opts),buildGraphOverview(hostPlanner,opts)]);
+  assert.ok(graphProjectionMetrics(db).coalesced>=1);
+  (concurrent[0]!.recent_facts as any[])[0].summary='caller mutation';
+  assert.notEqual((concurrent[1]!.recent_facts as any[])[0].summary,'caller mutation');
+  await db.query('DELETE FROM exploration_anchors WHERE node_id=3001; UPDATE explorations SET view_revision=view_revision+1 WHERE id=10');
+  assert.ok(!((await buildGraphOverview(hostPlanner,opts)).recent_facts as any[]).some(n=>n.id===3001));
  });
  await t.test('search index survives independent concurrent writes, rollback and multiple findings per node',async()=>{
   await db.query("INSERT INTO findings(id,task_id,node_id,evidence) VALUES(4000,1,313,'first finding text'),(4001,1,313,'second finding text')");

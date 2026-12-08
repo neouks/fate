@@ -4,7 +4,7 @@ import {ASSET_CONTEXT_GUIDANCE,currentAssetFocus,contextAssetBindings,contextAss
 import {executionSnapshot} from '../engine/coordinator.js';
 import { graphSources } from "../db/graph_view.js";
 import {progressSummary,resultSummary,stopSummary,progressProjectionSQL,resultProjectionSQL,stopProjectionSQL} from '../agent/context-projection.js';
-import {graphProjection,nodeProjectionCounts} from '../db/graph-projection.js';
+import {graphProjection,graphProjectionSection,nodeProjectionCounts} from '../db/graph-projection.js';
 // graph_overview：planner/worker/mainagent 的态势输入。
 // 有界 JSON 投影（替代 Go 的 lightformat 渲染协议）：
 // goals / frontier / running / open_intents / recent_facts / recent_done / coverage / hints / digests。
@@ -123,9 +123,25 @@ async function buildGraphProjection(c:ToolRunContext,opts:OverviewOptions):Promi
      WHERE exploration_id=$1 AND kind='intent' AND state='running' ORDER BY id LIMIT 10`,
     [c.expID],
   );
+  // Select cheap metadata first. Unrelated graph writes invalidate the global
+  // overview, but must not repeatedly detoast unchanged asset evidence bodies.
+  const selected=opts.currentOnly?[]:(await c.db.query(`WITH selected AS ((
+    SELECT id FROM exploration_nodes WHERE exploration_id=$1 AND kind IN ('fact','finding') AND state='confirmed'
+     AND ($2::bigint[] IS NULL OR EXISTS(SELECT 1 FROM exploration_context_assets a WHERE a.node_id=exploration_nodes.id AND a.asset_id=ANY($2)))
+     AND ($2::bigint[] IS NOT NULL OR NOT EXISTS(SELECT 1 FROM exploration_edges e JOIN exploration_nodes d ON d.id=e.src_id WHERE e.dst_id=exploration_nodes.id AND e.rel='covers' AND d.kind='digest' AND d.state='active'))
+    ORDER BY id DESC LIMIT 20
+   ) UNION ALL (
+    SELECT id FROM exploration_nodes WHERE exploration_id=$1 AND kind='intent' AND state IN ('done','exhausted','blocked','stopped')
+     AND ($2::bigint[] IS NULL OR EXISTS(SELECT 1 FROM exploration_context_assets a WHERE a.node_id=exploration_nodes.id AND a.asset_id=ANY($2)))
+     AND ($2::bigint[] IS NOT NULL OR NOT EXISTS(SELECT 1 FROM exploration_edges e JOIN exploration_nodes d ON d.id=e.src_id WHERE e.dst_id=exploration_nodes.id AND e.rel='covers' AND d.kind='digest' AND d.state='active'))
+    ORDER BY id DESC LIMIT 12
+   )) SELECT n.id,n.kind,n.state,n.content_version,n.xmin::text row_revision
+   FROM selected s JOIN exploration_nodes n ON n.id=s.id ORDER BY n.id`,[c.expID,opts.focusAssetIDs??null])).rows;
+  const {recentFacts,recentDone}=opts.currentOnly?{recentFacts:{rows:[]},recentDone:{rows:[]}}:
+   await graphProjectionSection(c.db,JSON.stringify(['evidence',c.taskID,c.expID,opts.focusAssetIDs]),JSON.stringify(selected),async()=>{
   // Select the page before extracting fields; jsonb_to_record detoasts a large
   // original once rather than once per summary/confidence/writeback expression.
-  const recentFacts = opts.currentOnly?{rows:[]}:await c.db.query(
+  const recentFacts = await c.db.query(
     `SELECT n.id,n.kind,n.content_version, left(p.summary,180) AS summary, left(p.confidence,40) AS confidence,
             left(p.scope->>'not_tested',180) not_tested,
             p.from_intent AS from_intent,left(p.observation_type,40) observation_type,
@@ -144,7 +160,7 @@ async function buildGraphProjection(c:ToolRunContext,opts:OverviewOptions):Promi
      ORDER BY n.id DESC`,
     [c.expID,opts.focusAssetIDs??null],
   );
-  const recentDone = opts.currentOnly?{rows:[]}:await c.db.query(
+  const recentDone = await c.db.query(
     `SELECT id,content_version, left(payload->>'summary',180) AS summary, ${resultProjectionSQL('payload')} AS result,${stopProjectionSQL('payload')} AS execution_stop,state FROM exploration_nodes
      WHERE exploration_id=$1 AND kind='intent' AND state IN ('done','exhausted','blocked','stopped')
        AND ($2::bigint[] IS NULL OR EXISTS(SELECT 1 FROM exploration_context_assets a WHERE a.node_id=exploration_nodes.id AND a.asset_id=ANY($2)))
@@ -153,6 +169,8 @@ async function buildGraphProjection(c:ToolRunContext,opts:OverviewOptions):Promi
      ORDER BY id DESC LIMIT 12`,
     [c.expID,opts.focusAssetIDs??null],
   );
+    return {recentFacts:{rows:recentFacts.rows},recentDone:{rows:recentDone.rows}};
+   });
   for (const result of [running,recentFacts,recentDone]) {
     if(!result.rows.length)continue;
     // Only authorization IDs are needed here. Loading complete evidence again
