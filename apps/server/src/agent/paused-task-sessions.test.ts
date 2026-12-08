@@ -33,7 +33,8 @@ test('scheduler Worker remains blocked when task is paused, queued or completed'
 });
 
 test('completed task keeps main-agent execution tools available',async()=>{
-  assert.equal(await guardFor('mainagent',{status:'done',paused:false,queued:false})(call('bash')),undefined);
+  for(const name of ['bash','context_get','add_intent','dispatch_intents'])
+    assert.equal(await guardFor('mainagent',{status:'done',paused:false,queued:false})(call(name)),undefined,name);
 });
 
 test('paused and completed tasks keep network access for leased conversations only',async()=>{

@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { TaskSettings } from "./task-settings";
+import { TaskStatusControl } from "./task-status-control";
 
 import dynamic from "next/dynamic";
 import Link from "next/link";
@@ -25,7 +26,6 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
-import { StatusBadge } from "@/components/status-badge";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -408,10 +408,9 @@ function TaskDetailInner() {
         </Tabs>
         <div className="task-header-actions flex shrink-0 items-center justify-end gap-1">
           <TaskHeaderModel taskId={id} segment={mainSegment} profiles={profiles} />
-          <span className="inline-flex">
-            <StatusBadge domain="task" value={task.status} dot />
-          </span>
-          <Button
+          <TaskStatusControl key={id} task={task} disabled={controlling} onUpdated={load} />
+          {!terminal && <Button
+            data-task-pause-control
             size="sm"
             variant={controlVariant}
             aria-label={controlling ? "等待确认" : controlLabel}
@@ -420,7 +419,7 @@ function TaskDetailInner() {
           >
             {controlling ? <Spinner /> : controlIcon}
             <span className="hidden sm:inline">{controlling ? "等待确认" : controlLabel}</span>
-          </Button>
+          </Button>}
           <Button asChild variant="ghost" size="icon-sm">
             <Link href={`/function/llm-records?task=${encodeURIComponent(id)}`} aria-label="任务 LLM 录制">
               <RadioIcon />

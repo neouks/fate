@@ -48,6 +48,16 @@ export class Coordinator {
     await tx.query('SELECT pg_advisory_xact_lock($1)',[ADMISSION_LOCK]);
     const task=(await tx.query('SELECT * FROM tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL FOR UPDATE',[taskID])).rows[0];
     if(!task)throw Object.assign(new Error('task not found'),{statusCode:404});
+    const reopening=['done','failed','timeout'].includes(String(task.status));
+    // Reopening is an explicit user action. Old accepted goals must not cancel
+    // the new work (especially OR), nor restart autonomous exploration.
+    if(reopening){
+      if((await tx.query('SELECT 1 FROM engine_task_leases WHERE task_id=$1 AND expires_at>now()',[taskID])).rowCount)
+        throw Object.assign(new Error('上一轮执行尚未退出，请等待停止确认后重新下发'),{statusCode:409});
+      await tx.tasks().setExecutionMode(Number(task.exploration_id),'manual');
+      await tx.query("UPDATE exploration_nodes SET payload=payload-'dispatch_requested'-'resume_requested' WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running')",[task.exploration_id]);
+      await tx.query("UPDATE runtime_worker_resumes SET status='superseded',settled_at=now(),detail='task reopened for new manual work' WHERE task_id=$1 AND status='pending'",[taskID]);
+    }
     const settings=await tx.query(`SELECT key,value FROM settings WHERE key IN ('task_concurrency_enabled','task_concurrency_limit')`);
     const values=Object.fromEntries(settings.rows.map(r=>[r.key,r.value]));
     const limit=values.task_concurrency_enabled==='true'?Math.max(1,Number(values.task_concurrency_limit)||5):Infinity;
@@ -56,15 +66,43 @@ export class Coordinator {
     const alreadyActive=task.status==='running'&&!task.paused&&!task.queued;
     const queued=!alreadyActive&&(Number(active.rows[0]?.n)>=limit||(limit!==Infinity&&older.rows.length>0));
     await tx.query(`UPDATE tasks SET status='running',paused=false,queued=$2,queued_at=CASE WHEN $2 THEN COALESCE(queued_at,now()) ELSE NULL END,
-      queue_mode=CASE WHEN $3 THEN 'bootstrap' ELSE queue_mode END,completed_at=NULL,
-      first_run_at=CASE WHEN status='timeout' THEN NULL ELSE first_run_at END,
-      deadline_at=CASE WHEN status='timeout' THEN NULL WHEN NOT $2 AND paused_at IS NOT NULL THEN deadline_at+(now()-paused_at) ELSE deadline_at END,paused_at=CASE WHEN $2 THEN COALESCE(paused_at,now()) ELSE NULL END WHERE id=$1`,[taskID,queued,bootstrap]);
+      queue_mode=CASE WHEN $3 THEN 'bootstrap' WHEN status IN ('done','failed','timeout') THEN '' ELSE queue_mode END,completed_at=NULL,status_reason='',
+      first_run_at=CASE WHEN status IN ('done','failed','timeout') THEN NULL ELSE first_run_at END,
+      deadline_at=CASE WHEN status IN ('done','failed','timeout') THEN NULL WHEN NOT $2 AND paused_at IS NOT NULL THEN deadline_at+(now()-paused_at) ELSE deadline_at END,paused_at=CASE WHEN $2 THEN COALESCE(paused_at,now()) ELSE NULL END WHERE id=$1`,[taskID,queued,bootstrap]);
     // An explicit resume supersedes a pause that has not yet been acknowledged by
     // its executor. Leaving it pending lets a later scheduler pass stop a session
     // after the task has already resumed.
     if(task.paused===true)await tx.query(`UPDATE runtime_task_commands SET status='acknowledged',acknowledged_at=now(),detail='superseded by explicit task resume'
       WHERE task_id=$1 AND command='pause' AND status='pending'`,[taskID]);
     return !queued;
+  }
+
+  /** Human lifecycle edits require confirmed executor exit, never just a label change. */
+  async setManualStatus(taskID:number,status:'paused'|'needs_attention'|'done'|'failed'|'timeout'){
+    return this.db.transaction(async tx=>{
+      await tx.query('SELECT pg_advisory_xact_lock($1)',[ADMISSION_LOCK]);
+      const task=(await tx.query('SELECT * FROM tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL FOR UPDATE',[taskID])).rows[0];
+      if(!task)throw Object.assign(new Error('任务不存在'),{statusCode:404});
+      if(status==='done'&&!(await tx.query('SELECT task_goals_satisfied($1) satisfied',[task.exploration_id])).rows[0]?.satisfied)
+        throw Object.assign(new Error('不能标记完成：请先通过主 Agent 整理目标达成 finding（执行过程、证据、结果与范围），并完成目标验收'),{statusCode:409});
+      if((task.status==='running'&&!task.paused)||(await tx.query(`SELECT 1 FROM engine_task_leases WHERE task_id=$1 AND expires_at>now()
+        UNION ALL SELECT 1 FROM runtime_session_leases WHERE key LIKE $2 AND expires_at>now() LIMIT 1`,[taskID,`main:${taskID}:%`])).rowCount)
+        throw Object.assign(new Error('执行器尚未退出或任务已被恢复，请等待停止确认后重试'),{statusCode:409});
+      const terminal=['done','failed','timeout'].includes(status);
+      const reopening=!terminal&&['done','failed','timeout'].includes(String(task.status));
+      if(reopening){
+        await tx.tasks().setExecutionMode(Number(task.exploration_id),'manual');
+        await tx.query("UPDATE exploration_nodes SET payload=payload-'dispatch_requested'-'resume_requested' WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running')",[task.exploration_id]);
+      }
+      await tx.query(`UPDATE tasks SET status=$2,paused=$3,paused_at=CASE WHEN NOT $4 THEN COALESCE(paused_at,now()) ELSE NULL END,
+        queued=false,queued_at=NULL,completed_at=CASE WHEN $4 THEN now() ELSE NULL END,manual_completed=$5,status_reason=$6,
+        first_run_at=CASE WHEN $7 THEN NULL ELSE first_run_at END,deadline_at=CASE WHEN $7 THEN NULL ELSE deadline_at END WHERE id=$1`,
+        [taskID,status==='paused'?'running':status,status==='paused',terminal,status==='done',`人工修改任务状态为 ${status}`,reopening]);
+      await tx.query("UPDATE runtime_task_commands SET status='acknowledged',acknowledged_at=now(),detail='manual status change after executor exit' WHERE task_id=$1 AND status='pending'",[taskID]);
+      await tx.query("UPDATE runtime_worker_resumes SET status='superseded',settled_at=now(),detail='manual task status change' WHERE task_id=$1 AND status='pending'",[taskID]);
+      await tx.exploration(Number(task.exploration_id)).appendActivity({worker:'system',kind:'status',summary:`人工修改任务状态：${task.status}${task.paused?'（暂停）':''} → ${status}`,
+        metadata:{event_type:'lifecycle',source:'user',previous_status:task.status,status,manual_completion:status==='done'}});
+    });
   }
   async promote(){
     return this.db.transaction(async tx=>{

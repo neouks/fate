@@ -348,8 +348,8 @@ html {
 .task-header-model .model-picker-trigger { max-width: 100%; }
 .task-header-tabs { grid-column: 1 / -1; grid-row: 2; justify-self: center; max-width: 100%; scroll-padding-inline: 4px; }
 /* The status badge carries the label; compact controls retain their aria-label. */
-.task-header-actions > button:first-of-type { width: 28px; padding: 0; }
-.task-header-actions > button:first-of-type > span { display: none; }
+.task-header-actions > [data-task-pause-control] { width: 28px; padding: 0; }
+.task-header-actions > [data-task-pause-control] > span { display: none; }
 @container task-workspace (width < 700px) {
   .task-header-title { grid-column: 1 / -1; }
   .task-header-actions { grid-column: 1 / -1; grid-row: 2; justify-self: stretch; }

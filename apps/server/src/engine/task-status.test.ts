@@ -1,0 +1,143 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {randomUUID} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import pg from 'pg';
+import Fastify from 'fastify';
+import {postgresDSN} from '../config/index.js';
+import {Database} from '../db/index.js';
+import {goalIntegritySQL} from '../db/goal-integrity-migration.js';
+import {Coordinator} from './coordinator.js';
+import {Engine} from './engine.js';
+import {registerTaskRoutes} from '../http/routes/tasks.js';
+import {addIntentTool} from '../tools/intents.js';
+import {runContext} from '../tools/context.js';
+import {proposeGoalAcceptance} from '../db/goal-integrity.js';
+import type {GoalCompletionReport} from '../db/goal-completion.js';
+
+test('human task lifecycle and post-completion dispatch (isolated PostgreSQL schema)',{skip:process.env.FATE_TEST_DB!=='1',timeout:60_000},async t=>{
+  const schema='task_status_test_'+randomUUID().replaceAll('-','');
+  const admin=new pg.Client({connectionString:postgresDSN().dsn});await admin.connect();
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  const db=new Database(new pg.Pool({connectionString:postgresDSN().dsn,options:`-c search_path=${schema} -c lock_timeout=5s`}));
+  const app=Fastify();
+  t.after(async()=>{await app.close();await db.close();await admin.query(`DROP SCHEMA ${schema} CASCADE`);await admin.end();});
+  for(const file of ['schema.sql','graph-maintenance.sql','intent-work-index.sql','planner-context-deltas.sql','graph-projection.sql','asset-context.sql'])
+    await db.query(readFileSync(new URL('../db/sql/'+file,import.meta.url),'utf8'));
+  await db.query(goalIntegritySQL);
+  const coordinator=new Coordinator(db,3);
+  // Exercise the production control/dispatch paths without starting model or target work.
+  const engine=Object.create(Engine.prototype) as Engine;
+  Object.assign(engine,{db,coordinator,rt:()=>undefined,notify:()=>{},stopMainChat:async()=>{},run:async()=>{},stop:async()=>{}});
+  app.decorate('db',db);app.decorate('engine',engine);registerTaskRoutes(app);
+  const create=()=>db.tasks().createTaskWithOptions('Synthetic lifecycle test','Synthetic goal',{timeoutSeconds:60,coverageEnabled:false});
+  const report=(id:number):GoalCompletionReport=>({summary:'Synthetic verified conclusion',steps:[{action:'Read the fixture',observation:'Fixture proof observed',evidence_node_ids:[id]}],result:'Synthetic goal met',limitations:'Synthetic fixture only'});
+  const prove=async(task:Awaited<ReturnType<typeof create>>)=>{
+    const goal=await db.exploration(task.exploration_id).addGoal({text:'Synthetic verified conclusion'},'user');
+    const fact=await db.exploration(task.exploration_id).addNode('fact',{summary:'Synthetic evidence',evidence:'Fixture proof'},0,'confirmed','user',[]);
+    const proof=await proposeGoalAcceptance(db,task.id,goal,fact,'fixture',undefined,undefined,report(fact));
+    return {goal,fact,proof};
+  };
+  const verified=async()=>{const task=await create();await prove(task);return task;};
+  const set=(id:number,status:string)=>app.inject({method:'PATCH',url:`/api/tasks/${id}/status`,payload:{status}});
+  const raw=async(id:number)=>(await db.query('SELECT *,task_display_status(id) display_status FROM tasks WHERE id=$1',[id])).rows[0]!;
+
+  await t.test('manual completion requires a saved goal finding and cannot bypass acceptance',async()=>{
+    const task=await create();
+    await assert.rejects(db.query("UPDATE tasks SET status='done',manual_completed=true WHERE id=$1",[task.id]),/目标完成条件/);
+    assert.equal((await set(task.id,'done')).statusCode,409);
+    assert.equal((await raw(task.id)).paused,false);
+    await prove(task);
+    const response=await set(task.id,'done');assert.equal(response.statusCode,200,response.body);
+    assert.equal(response.json().status,'done');assert.match(response.json().status_reason,/人工标记/);
+    assert.equal((await raw(task.id)).manual_completed,true);
+    assert.equal((await db.exploration(task.exploration_id).executionCounts()).goalsSatisfied,true);
+    await db.query(goalIntegritySQL);
+    assert.equal((await raw(task.id)).display_status,'done');
+    assert.equal((await db.query("SELECT count(*) n FROM activity WHERE exploration_id=$1 AND metadata->>'source'='user'",[task.exploration_id])).rows[0]?.n,'1');
+  });
+
+  await t.test('all supported non-running states update timestamps and flags; invalid/archived/deleted tasks reject edits',async()=>{
+    const task=await verified();
+    for(const status of ['failed','timeout','needs_attention','paused','done']){
+      const response=await set(task.id,status);assert.equal(response.statusCode,200,response.body);
+      const row=await raw(task.id);assert.equal(row.display_status,status);assert.equal(row.queued,false);
+      assert.equal(Boolean(row.completed_at),['done','failed','timeout'].includes(status));
+      assert.equal(row.manual_completed,status==='done');assert.equal(row.paused,status==='paused');
+    }
+    assert.equal((await set(task.id,'queued')).statusCode,400);
+    await db.query('UPDATE tasks SET archived_at=now() WHERE id=$1',[task.id]);assert.equal((await set(task.id,'running')).statusCode,404);
+    await db.query('UPDATE tasks SET archived_at=NULL,deleted_at=now() WHERE id=$1',[task.id]);assert.equal((await set(task.id,'done')).statusCode,404);
+    assert.equal((await set(999999,'done')).statusCode,404);
+  });
+
+  await t.test('active remote worker/chat leases prevent false completion; retry succeeds after exit',async()=>{
+    const task=await verified();
+    const token=await coordinator.acquire(task.id);assert.ok(token);
+    assert.equal((await set(task.id,'done')).statusCode,409);
+    assert.notEqual((await raw(task.id)).status,'done');
+    await coordinator.release(task.id,token);
+    await db.query("INSERT INTO runtime_session_leases(key,token,expires_at) VALUES($1,'token',now()+interval '1 minute')",[`main:${task.id}:0`]);
+    assert.equal((await set(task.id,'done')).statusCode,409);
+    await db.query('DELETE FROM runtime_session_leases WHERE key=$1',[`main:${task.id}:0`]);
+    assert.equal((await set(task.id,'done')).statusCode,200);
+  });
+
+  for(const operator of ['AND','OR'])await t.test(`${operator}: completed task accepts Main add_intent and Worker claim despite old satisfied goals`,async()=>{
+    const task=await create(),exp=task.exploration_id;
+    await db.query('UPDATE tasks SET goal_operator=$2 WHERE id=$1',[task.id,operator]);
+    const goal=await db.exploration(exp).addGoal({text:'Synthetic verified conclusion'},'user');
+    const fact=await db.exploration(exp).addNode('fact',{summary:'Synthetic evidence',evidence:'Fixture proof'},0,'confirmed','user',[]);
+    await proposeGoalAcceptance(db,task.id,goal,fact,'fixture',undefined,undefined,report(fact));
+    assert.equal((await db.exploration(exp).executionCounts()).goalsSatisfied,true);
+    await db.query("UPDATE tasks SET status='done',completed_at=now(),first_run_at=now()-interval '2 hours',deadline_at=now()-interval '1 hour' WHERE id=$1",[task.id]);
+    const old=await db.exploration(exp).addNode('intent',{summary:'Old unrequested work',dispatch_requested:true},5,'open','planner',[]);
+    let dispatched:number|undefined;
+    const ctx=runContext(db,task.id,exp,'mainagent',{mainSegment:0,hooks:{dispatchIntent:async(_exp,id)=>{dispatched=id;await engine.dispatchIntent(task.id,id,0);}}});
+    const result=await addIntentTool(ctx).execute('new-work',{summary:'New explicitly requested synthetic review'},undefined,undefined,undefined as never);
+    assert.ok(dispatched,JSON.stringify(result));
+    const after=await raw(task.id);assert.equal(after.status,'running');assert.equal(after.execution_mode,'manual');
+    assert.equal(after.completed_at,null);assert.equal(after.first_run_at,null);assert.equal(after.deadline_at,null);assert.equal(after.manual_completed,false);
+    assert.equal((await db.exploration(exp).getNode(old))?.payload.dispatch_requested,undefined);
+    assert.equal((await db.exploration(exp).claimNextWorker('test-worker'))?.id,dispatched);
+    assert.equal((await db.exploration(exp).executionCounts()).goalsSatisfied,true);
+  });
+
+  await t.test('reopen honors task concurrency and withdraws pending pause; running tasks retain execution mode',async()=>{
+    const task=await verified();await set(task.id,'done');
+    await db.query("INSERT INTO settings(key,value) VALUES('task_concurrency_enabled','true'),('task_concurrency_limit','1') ON CONFLICT(key) DO UPDATE SET value=excluded.value");
+    const response=await set(task.id,'running');assert.equal(response.statusCode,200,response.body);
+    const row=await raw(task.id);assert.equal(row.queued,true);assert.equal(row.execution_mode,'manual');
+    await db.query("UPDATE settings SET value='false' WHERE key='task_concurrency_enabled'");
+    await set(task.id,'paused');await set(task.id,'running');
+    assert.equal((await raw(task.id)).queued,false);
+    assert.equal((await db.query("SELECT count(*) n FROM runtime_task_commands WHERE task_id=$1 AND status='pending'",[task.id])).rows[0]?.n,'0');
+    const active=await create();await set(active.id,'running');
+    assert.equal((await raw(active.id)).execution_mode,'managed');
+  });
+
+  await t.test('reopening through paused or needs-attention also resets expired clocks and uses manual mode',async()=>{
+    for(const status of ['paused','needs_attention']){
+      const task=await verified();await set(task.id,'done');
+      await db.query("UPDATE tasks SET first_run_at=now()-interval '2 hours',deadline_at=now()-interval '1 hour' WHERE id=$1",[task.id]);
+      assert.equal((await set(task.id,status)).statusCode,200);
+      const row=await raw(task.id);assert.equal(row.execution_mode,'manual');assert.equal(row.deadline_at,null);assert.equal(row.first_run_at,null);
+      assert.equal(row.manual_completed,false);assert.ok(row.paused_at);
+      assert.equal((await set(task.id,'running')).statusCode,200);
+    }
+  });
+
+  await t.test('reopen waits for prior completion cleanup and clears old grants even when already manual',async()=>{
+    const task=await verified();await set(task.id,'done');
+    await db.tasks().setExecutionMode(task.exploration_id,'manual');
+    const old=await db.exploration(task.exploration_id).addNode('intent',{summary:'Old grant',dispatch_requested:true,resume_requested:true},5,'open','user',[]);
+    const token=await coordinator.acquire(task.id);assert.ok(token);
+    assert.equal((await set(task.id,'running')).statusCode,409);
+    assert.equal((await raw(task.id)).status,'done');
+    await coordinator.release(task.id,token);
+    assert.equal((await set(task.id,'running')).statusCode,200);
+    const node=await db.exploration(task.exploration_id).getNode(old);
+    assert.equal(node?.payload.dispatch_requested,undefined);assert.equal(node?.payload.resume_requested,undefined);
+    assert.equal(await db.exploration(task.exploration_id).claimNextWorker('test-worker'),null);
+  });
+});

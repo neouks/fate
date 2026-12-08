@@ -286,7 +286,7 @@ export class Engine {
     let persisted = await this.db.tasks().getTask(taskID);
     if(persisted?.status==='created'){await this.db.transaction(tx=>this.coordinator.admit(tx,taskID,!!opts.decompose));persisted=await this.db.tasks().getTask(taskID);}
     if (!persisted || persisted.paused || persisted.queued || persisted.status !== 'running') return;
-    if(!opts.decompose && (persisted.queue_mode==='bootstrap'||['constraints','objectives'].includes((await goalsBootstrap(this.db,taskID))?.phase??'')))opts={decompose:{description:persisted.description}};
+    if(!opts.decompose && persisted.execution_mode!=='manual' && (persisted.queue_mode==='bootstrap'||['constraints','objectives'].includes((await goalsBootstrap(this.db,taskID))?.phase??'')))opts={decompose:{description:persisted.description}};
     if (rt.started && !rt.stopped) { this.notify(taskID); return; }
     if (rt.stopped) await Promise.allSettled(rt.loops);
     rt.lease = await this.coordinator.acquire(taskID);
@@ -1008,6 +1008,26 @@ export class Engine {
   }
 
   async resume(taskID: number): Promise<void> { await this.admitTask(taskID); }
+
+  async changeTaskStatus(taskID:number,status:string):Promise<void>{
+    if(!['running','paused','needs_attention','done','failed','timeout'].includes(status))
+      throw Object.assign(new Error('无效任务状态'),{statusCode:400});
+    const task=await this.db.tasks().getTask(taskID);
+    if(!task)throw Object.assign(new Error('任务不存在'),{statusCode:404});
+    if(status==='done'&&!(await this.db.query('SELECT task_goals_satisfied($1) satisfied',[task.exploration_id])).rows[0]?.satisfied)
+      throw Object.assign(new Error('不能标记完成：目标验收未通过或缺少目标达成 finding，请先让主 Agent 整理执行过程与证据'),{statusCode:409});
+    if(status==='running'){
+      await this.admitTask(taskID);
+      await this.db.exploration(task.exploration_id).appendActivity({worker:'system',kind:'status',summary:'用户恢复任务运行',metadata:{event_type:'lifecycle',source:'user',status:'running'}});
+      return;
+    }
+    // Fence new scheduling before draining local work. Remote owners observe
+    // the durable pause; setManualStatus refuses success until leases expire.
+    if(!task.paused&&!['done','failed','timeout'].includes(task.status))await this.db.control().tasks().applyTaskPause(taskID);
+    await this.stopMainChat(taskID);
+    await Promise.race([this.stop(taskID),new Promise<void>(resolve=>{const timer=setTimeout(resolve,10_000);timer.unref();})]);
+    await this.coordinator.setManualStatus(taskID,status as 'paused'|'needs_attention'|'done'|'failed'|'timeout');
+  }
 
   async stop(taskID: number, cause:AbortCause='stop'): Promise<void> {
     const rt = this.rt(taskID);

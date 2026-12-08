@@ -221,6 +221,14 @@ export function registerTaskRoutes(app: FastifyInstance): void {
   app.post("/api/tasks/:id/resume", async (req) => resumeTask(Number((req.params as { id: string }).id)));
   app.post("/api/tasks/:id/stop", async (req) => stopTask(Number((req.params as { id: string }).id)));
 
+  app.patch('/api/tasks/:id/status',async(req,reply)=>{
+    const id=Number((req.params as {id:string}).id);
+    const status=(req.body as {status?:unknown}|null)?.status;
+    if(!Number.isSafeInteger(id)||id<1||typeof status!=='string')return reply.code(400).send({error:'需要有效任务 ID 和状态'});
+    await app.engine.changeTaskStatus(id,status);
+    return serializeTask((await tasks().getTask(id))!);
+  });
+
   // POST /api/tasks/:id/control — 前端现有契约（action=pause|resume|finish）。
   app.post("/api/tasks/:id/control", async (req, reply) => {
     const id = Number((req.params as { id: string }).id);

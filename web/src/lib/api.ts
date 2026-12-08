@@ -284,6 +284,7 @@ export const api = {
   deleteTask: (id: string, options: DeleteTaskOptions) => del<DeleteTaskResult>(`/tasks/${id}`, options),
   controlTask: (id: string, action: "pause" | "resume" | "finish") =>
     post<{ id: string; paused: boolean; queued: boolean; status: string; pause_pending?:boolean; execution_status?:string }>(`/tasks/${id}/control`, { action }),
+  setTaskStatus: (id: string, status: string) => patch<Task>(`/tasks/${id}/status`, { status }),
   controlTasksBatch: (taskIds: string[], action: "pause" | "resume") =>
     post<{ items: BatchControlItem[] }>("/tasks/control/batch", { task_ids: taskIds, action }),
   taskArchives: (input?: { page?: number; size?: number; q?: string }) => {
