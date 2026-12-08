@@ -459,7 +459,16 @@ export class AgentRunner {
           // Recheck immediately before every request, including after compaction.
           // A racing hint/revocation must take effect even before the next native boundary.
           const draft=boundarySnapshot(messages,current??'');
-          if(draft)messages.push({role:'custom',customType:draft.customType,content:draft.content,details:draft.details,display:false,timestamp:0});
+          if(draft){
+            // A change racing the native boundary must not be an ephemeral
+            // request suffix: dropping it on the next call breaks both recall
+            // and prefix caching. Persist before dispatch, then refresh the
+            // SDK's canonical transcript. No previously sent entry is edited.
+            sessionManager.appendCustomMessageEntry(draft.customType,draft.content,false,draft.details);
+            session.refreshContext();
+            invalidateNativeEntries();
+            messages.push({role:'custom',customType:draft.customType,content:draft.content,details:draft.details,display:false,timestamp:0});
+          }
         }else if(current)append('blackboard_boundary',current);
         // Revalidate the authoritative version at each request. The original PI
         // transcript stays intact, and an actual revision invalidates this prefix once.

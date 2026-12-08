@@ -32,11 +32,13 @@ test('production Runner keeps the HTTP prefix on state updates and shares system
    persistBoundaryContext:true,boundaryContext:async()=>JSON.stringify(state)});
   try{
    await runner.prompt('Check current state.');
-   if(worker===1){state.current.count=1;state.priority_hints='new hint';await runner.prompt('Check updated state.');}
+   if(worker===1){for(let round=1;round<=10;round++){state.current.count=round;state.priority_hints=`new hint ${round}`;await runner.prompt('Check updated state.');}}
   }finally{await runner.dispose();}
  }
- assert.equal(requests.length,3);
- const [first,next,child]=requests;
+ assert.equal(requests.length,12);
+ const [first,next]=requests,child=requests.at(-1);
+ for(let i=1;i<11;i++){assert.deepEqual(requests[i].messages.slice(0,requests[i-1].messages.length),requests[i-1].messages);assert.deepEqual(requests[i].tools,first.tools);}
+ assert.ok(requests.slice(2,11).some(r=>JSON.stringify(r.messages.at(-1)).includes('\\"kind\\":\\"snapshot\\"')));
  assert.deepEqual(first.messages[0],child.messages[0]);
  assert.ok(!JSON.stringify(first.messages[0]).includes(root));
  assert.deepEqual(first.tools,child.tools);assert.deepEqual(first.tools,next.tools);
@@ -46,5 +48,15 @@ test('production Runner keeps the HTTP prefix on state updates and shares system
  const own=first.messages.findIndex((m:any)=>JSON.stringify(m).includes('worker 1'));
  assert.ok(common>=0&&own>common);
  assert.ok(JSON.stringify(first.messages).includes(cwdFragment(root,1)));
+ const raceStart=requests.length;let reads=0;
+ const racing=await AgentRunner.create({...source,cwd:root,agentDir:path.join(root,'race-agent'),inMemory:true,
+  systemPrompt:'Return JSON.',toolAllowlist:[],customTools:[],contextLayout:'stable-prefix-v8',persistBoundaryContext:true,
+  boundaryContext:async()=>JSON.stringify({...state,priority_hints:`concurrent change ${++reads}`})});
+ try{
+  await racing.prompt('Read latest state.');await racing.prompt('Read latest state again.');
+  const [a,b]=requests.slice(raceStart);
+  assert.deepEqual(b.messages.slice(0,a.messages.length),a.messages,'racing request-time changes must remain in the next cached prefix');
+ }finally{await racing.dispose();}
+
 });
 const cwdFragment=(root:string,id:number)=>path.join(root,`worker-${id}`).replaceAll('\\','\\\\');

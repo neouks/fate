@@ -18,7 +18,7 @@ const p=await db.query('SELECT id,model,base_url,api_key,format,proxy,context_wi
 if(!p)throw new Error('Profile not found');
 const source=await buildModelSource({id:profileID,name:'boundary verification',model:p.model,baseURL:p.base_url,apiKey:p.api_key,format:p.format,
  proxy:p.proxy,contextWindowK:p.context_window_k,maxTokens:p.max_tokens,detectedMaxTokens:p.detected_max_tokens,thinkingType:'disabled',streaming:false});
-const system='你是状态读取器。依次应用宿主 snapshot/delta（RFC 6902）。只返回 JSON {"done_ids":[],"hint":""}；列出最新 state=done 的 item id，hint 使用最新 priority_hints。不解释。';
+const system='你是状态读取器。按宿主协议读取 snapshot 和完整对象 delta 更新。只返回 JSON {"done_ids":[],"hint":""}；列出最新 state=done 的 item id，hint 使用最新 priority_hints。不解释。';
 const state={priority_hints:'初始提示',items:Array.from({length:8},(_,id)=>({id,state:'open',summary:`合成库存核对项 ${id}`}))};
 let native:ContextEvent['messages']=[],history:TranscriptContext['messages']=[];
 const records:unknown[]=[];
