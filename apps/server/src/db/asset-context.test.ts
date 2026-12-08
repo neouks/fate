@@ -24,7 +24,7 @@ import {searchTraffic} from '../evidence/search.js';
 import {listFindingsTool} from '../tools/findings.js';
 import {preparePlannerDelivery} from '../agent/planner-memory.js';
 
-test('asset-focused retrieval, legacy associations and scope isolation',{skip:process.env.FATE_TEST_POSTGRES!=='1',timeout:30000},async t=>{
+test('asset-focused retrieval, legacy associations and scope isolation',{skip:process.env.FATE_TEST_POSTGRES!=='1',timeout:60000},async t=>{
  const schema='asset_context_'+randomUUID().replaceAll('-','');
  const admin=new pg.Client({connectionString:postgresDSN().dsn});await admin.connect();
  const pool=new pg.Pool({connectionString:postgresDSN().dsn,options:`-c search_path=${schema}`});const db=new Database(pool);
@@ -61,6 +61,7 @@ test('asset-focused retrieval, legacy associations and scope isolation',{skip:pr
  INSERT INTO exploration_nodes(id,exploration_id,kind,state,payload) SELECT i,10,'fact','confirmed','{"summary":"unrelated newer B"}' FROM generate_series(200,230) i;
  INSERT INTO exploration_anchors SELECT i,2 FROM generate_series(200,230) i;`);
  await db.query(readFileSync(new URL('./sql/asset-context.sql',import.meta.url),'utf8'));
+ await db.query(readFileSync(new URL('./sql/context-search.sql',import.meta.url),'utf8'));
  const worker=runContext(db,1,10,'worker',{intentID:100});
  const planner=runContext(db,1,10,'planner',{contextAssetIDs:[1]});
  await t.test('explicit evidence assets override originating-intent associations without changing coverage',async()=>{
@@ -324,6 +325,69 @@ test('asset-focused retrieval, legacy associations and scope isolation',{skip:pr
   assert.equal(second.items[0]!.node_id,1059);
   await db.query("INSERT INTO assets(id,type,url,method) VALUES(1061,'endpoint','https://example.com/new','GET'); INSERT INTO task_asset_links VALUES(1,1061)");
   await assert.rejects(searchContext(hostPlanner,{asset_id:10,types:['fact'],limit:1,cursor:first.next_cursor!}),/游标不属于当前查询/);
+ });
+ await t.test('indexed discovery handles aliases, scope, Unicode offsets, long evidence and synchronous changes',async()=>{
+  await db.query(`INSERT INTO exploration_nodes(id,exploration_id,kind,state,payload) VALUES
+   (3000,10,'fact','confirmed','{"summary":"Password guessing only tested 20 candidates","observation_type":"negative","scope":{"not_tested":"other accounts and dictionaries"}}'),
+   (3001,10,'fact','confirmed','{"summary":"文件上传接口验证","observation_type":"observed"}'),
+   (3002,10,'fact','confirmed','{"summary":"weak password on another host"}'),
+   (3003,30,'fact','confirmed','{"summary":"weak password outside permission"}');
+   INSERT INTO exploration_anchors VALUES(3000,12),(3001,12),(3002,16),(3003,12);`);
+  assert.deepEqual((await searchContext(hostPlanner,{q:'弱口令',match:'related'})).items.map(i=>i.node_id),[3000]);
+  assert.deepEqual((await searchContext(hostPlanner,{q:'弱口令'})).items,[]);
+  assert.deepEqual((await searchContext(hostPlanner,{topic:'weak_password',observation_type:'negative'})).items.map(i=>i.node_id),[3000]);
+  assert.deepEqual((await searchContext(hostPlanner,{topic:'weak_password',observation_type:'observed'})).items,[]);
+  assert.deepEqual((await searchContext(hostPlanner,{q:'tested candidates',match:'related'})).items.map(i=>i.node_id),[3000]);
+  const body='前'.repeat(3795)+'🙂文件上传边界匹配'+ '后'.repeat(4200)+'final_unique_evidence';
+  await db.query("UPDATE exploration_nodes SET payload=payload||jsonb_build_object('evidence',$1::text),content_version=content_version+1 WHERE id=3001",[body]);
+  const page=await searchContext(hostPlanner,{q:'🙂文件上传边界匹配'});
+  assert.equal(page.items[0]!.node_id,3001);assert.equal(page.items[0]!.match_offset,3795);
+  assert.equal(page.items[0]!.field,'/payload/evidence');
+  assert.equal((await searchContext(hostPlanner,{q:'final_unique_evidence'})).items[0]!.node_id,3001);
+  await db.query("UPDATE findings SET report='index_only_report_marker' WHERE id=2");
+  assert.equal((await searchContext(hostPlanner,{q:'index_only_report_marker'})).items[0]!.node_id,313);
+  await db.query("UPDATE findings SET report='' WHERE id=2");
+  assert.equal((await searchContext(hostPlanner,{q:'index_only_report_marker'})).items.length,0);
+  await db.query('DELETE FROM exploration_nodes WHERE id=3000');
+  assert.equal((await searchContext(hostPlanner,{topic:'weak_password'})).items.length,0);
+  const count=(await db.query('SELECT count(*) n FROM context_search_documents')).rows[0].n;
+  await db.query(readFileSync(new URL('./sql/context-search.sql',import.meta.url),'utf8'));
+  assert.equal((await db.query('SELECT count(*) n FROM context_search_documents')).rows[0].n,count);
+ });
+ await t.test('search index survives independent concurrent writes, rollback and multiple findings per node',async()=>{
+  await db.query("INSERT INTO findings(id,task_id,node_id,evidence) VALUES(4000,1,313,'first finding text'),(4001,1,313,'second finding text')");
+  const c1=await pool.connect(),c2=await pool.connect();
+  try{
+   await c1.query('BEGIN');await c2.query('BEGIN');
+   await c1.query("UPDATE exploration_nodes SET payload=payload||'{\"detail\":\"concurrent_node_text\"}',content_version=content_version+1 WHERE id=313");
+   await c2.query("SET LOCAL lock_timeout='2s'");
+   await c2.query("UPDATE findings SET evidence='concurrent_finding_text' WHERE id=4000");
+   await c1.query('COMMIT');await c2.query('COMMIT');
+  }finally{await c1.query('ROLLBACK');await c2.query('ROLLBACK');c1.release();c2.release();}
+  for(const q of ['concurrent_node_text','concurrent_finding_text','second finding text'])assert.equal((await searchContext(hostPlanner,{q})).items[0]!.node_id,313);
+  await assert.rejects(db.transaction(async tx=>{
+   await tx.query("UPDATE findings SET evidence='rolled_back_search_token' WHERE id=4000");throw new Error('rollback');
+  }),/rollback/);
+  assert.equal((await searchContext(hostPlanner,{q:'rolled_back_search_token'})).items.length,0);
+  assert.equal((await searchContext(hostPlanner,{q:'concurrent_finding_text'})).items[0]!.node_id,313);
+  await db.query('DELETE FROM findings WHERE id=4000');
+  assert.equal((await searchContext(hostPlanner,{q:'concurrent_finding_text'})).items.length,0);
+  assert.equal((await searchContext(hostPlanner,{q:'second finding text'})).items[0]!.node_id,313);
+ });
+ await t.test('selective queries use the GIN index as the graph grows',async()=>{
+  await db.query(`INSERT INTO exploration_nodes(id,exploration_id,kind,state,payload)
+   SELECT i,10,'fact','confirmed',jsonb_build_object('summary','ordinary asset observation '||i,'evidence',repeat('ordinary verification result without a distinct conclusion. ',30)||i)
+   FROM generate_series(10000,11999) i;
+   INSERT INTO exploration_anchors SELECT i,12 FROM generate_series(10000,11999) i;
+   INSERT INTO exploration_nodes(id,exploration_id,kind,state,payload) VALUES(12000,10,'fact','confirmed','{"summary":"selected old evidence","evidence":"独特检索标记QZ89"}');
+   INSERT INTO exploration_anchors VALUES(12000,12);
+   ANALYZE context_search_documents; ANALYZE exploration_nodes; ANALYZE exploration_anchors;`);
+  const plan=(await db.query(`EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) SELECT node_id FROM context_search_documents
+   WHERE grams @> context_search_grams('独特检索标记qz89') AND position('独特检索标记qz89' in lower(body))>0`)).rows[0]['QUERY PLAN'][0];
+  assert.match(JSON.stringify(plan),/idx_context_search_grams/);
+  const start=performance.now(),page=await searchContext(hostPlanner,{q:'独特检索标记QZ89',limit:1});
+  assert.equal(page.items[0]!.node_id,12000);
+  t.diagnostic(JSON.stringify({indexed_query_ms:plan['Execution Time'],tool_query_ms:performance.now()-start,fixture_nodes:2001,index_plan:plan.Plan['Node Type']}));
  });
  }finally{await pool.end();await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);await admin.end();}
 });

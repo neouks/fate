@@ -1,3 +1,4 @@
+import {contextQueryProperties,contextQueryGroups,CONTEXT_SEARCH_MATCHES,type SearchMatch,type SearchTopic} from './context-search-query.js';
 import {assetScopeSummary} from '../db/asset-scope.js';
 import {contextItemLimitError} from './input-contracts.js';
 import {ASSET_CONTEXT_GUIDANCE,currentAssetFocus,contextAssetBindings,contextAssetSummary,resolveAssetFilter,assetFilterProperties,assertNodeAsset} from '../db/asset-context.js';
@@ -17,9 +18,9 @@ import {nodeDetailTool} from './graph.js';
 import {progressSummary,resultSummary,stopSummary,retryAttemptSummary} from '../agent/context-projection.js';
 import {searchPlannerHistory,getPlannerHistory,getPlannerHistoryContent,getPlannerDispatchOutput,PLANNER_HISTORY_ROLES} from './planner-history.js';
 
-interface Search {scope?:'current_assets'|'task';source?:'graph'|'planner_session'|'operations'|'needs';q?:string;types?:string[];roles?:string[];include_content?:boolean;state?:string;asset_id?:number;intent_id?:number;task_id?:number;limit?:number;cursor?:string;}
-const graphOnlySearchFields = ['q', 'types', 'state'] as const;
-const historyExcludedFields = ['types', 'state', 'asset_id', 'intent_id', 'scope'] as const;
+interface Search {match?:SearchMatch;topic?:SearchTopic;observation_type?:string;scope?:'current_assets'|'task';source?:'graph'|'planner_session'|'operations'|'needs';q?:string;types?:string[];roles?:string[];include_content?:boolean;state?:string;asset_id?:number;intent_id?:number;task_id?:number;limit?:number;cursor?:string;}
+const graphOnlySearchFields = ['q', 'types', 'state', 'match', 'topic', 'observation_type'] as const;
+const historyExcludedFields = ['types', 'state', 'asset_id', 'intent_id', 'scope', 'match', 'topic', 'observation_type'] as const;
 
 function validateSearchFilters(args: Search) {
   const excluded = args.source === 'planner_session' ? historyExcludedFields :
@@ -58,11 +59,15 @@ export async function searchContext(c:ToolRunContext,args:Search) {
     (args.scope==='current_assets'||args.scope!=='task'&&args.intent_id===undefined&&args.task_id===undefined&&['planner','worker'].includes(c.role));
   const focus=focused?await currentAssetFocus(c):undefined;
   const assetIDs=args.asset_id!==undefined?await resolveAssetFilter(c,{asset_id:args.asset_id}):focus?.asset_ids;
-  if(args.types?.includes('activity'))return searchActivitiesAndNodes(c,args);
+  if(args.types?.includes('activity')){
+    if(args.match!==undefined||args.topic!==undefined||args.observation_type!==undefined)throw new Error('activity 不支持 match/topic/observation_type；请用 graph 查询事实与发现');
+    return searchActivitiesAndNodes(c,args);
+  }
+  const groups=contextQueryGroups(args);
   let types=[...new Set(args.types??['fact','finding','intent'])].sort();
   if(types.some(t=>!['fact','finding','intent','goal','hint','digest'].includes(t)))throw new Error('未知上下文类型');
   const limit=Math.min(50,Math.max(1,args.limit??10));
-  const sign=(kinds:string[])=>createHash('sha256').update(JSON.stringify([c.taskID,c.role,source.taskID,kinds,args.q??'',args.state??'',args.asset_id??0,args.intent_id??0,limit,...(assetIDs?[assetIDs]:[])])).digest('hex');
+  const sign=(kinds:string[])=>createHash('sha256').update(JSON.stringify([c.taskID,c.role,source.taskID,kinds,args.q??'',args.state??'',args.asset_id??0,args.intent_id??0,limit,...(assetIDs?[assetIDs]:[]),...(groups.length||args.observation_type?[groups,args.observation_type??'']:[])])).digest('hex');
   let signature=sign(types);
   let after=0,order:'asc'|'desc'='desc',upper=Number((await c.db.query('SELECT COALESCE(max(id),0) n FROM exploration_nodes WHERE exploration_id=$1',[source.expID])).rows[0]!.n);
   if(args.cursor){
@@ -75,41 +80,47 @@ export async function searchContext(c:ToolRunContext,args:Search) {
     if(parsed.order!==undefined&&parsed.order!=='desc')throw new Error('无效上下文游标');
     after=parsed.after;upper=parsed.upper;order=parsed.order??'asc';
   }
-  const result=await c.db.query(`SELECT n.id,n.kind,CASE WHEN n.kind='goal' THEN goal_display_state(n.id) ELSE n.state END state,left(COALESCE(n.payload->>'summary',n.payload->>'text',''),300) summary,n.content_version,n.owner,n.payload->>'observation_type' observation_type,n.payload->'writeback' writeback,
-      left(n.payload->'scope'->>'not_tested',180) not_tested,
-      hit.field,hit.snippet,hit.match_offset
-    FROM exploration_nodes n
-    LEFT JOIN LATERAL (
-      SELECT field,substring(body FROM greatest(1,position(lower($5) in lower(body))-60) FOR 180) snippet,
-        position(lower($5) in lower(body))-1 match_offset FROM (
-          SELECT '/payload/'||replace(replace(key,'~','~0'),'/','~1') field,value#>>'{}' body
-            FROM jsonb_each(n.payload) WHERE jsonb_typeof(value)='string'
-          UNION ALL SELECT '/finding_detail/evidence',f.evidence FROM findings f WHERE f.node_id=n.id
-          UNION ALL SELECT '/finding_detail/report',f.report FROM findings f WHERE f.node_id=n.id
-        ) fields WHERE $5<>'' AND position(lower($5) in lower(body))>0
-        ORDER BY CASE field WHEN '/payload/summary' THEN 0 WHEN '/payload/detail' THEN 1 WHEN '/payload/evidence' THEN 2 ELSE 3 END,field LIMIT 1
-    ) hit ON true
+  const result=await c.db.transaction(async db=>{
+    // Index candidates and a bounded page do not benefit from JIT compilation.
+    await db.query('SET LOCAL jit=off');
+    return db.query(`WITH ${CONTEXT_SEARCH_MATCHES}, selected AS MATERIALIZED (
+      SELECT n.id FROM exploration_nodes n
     WHERE n.exploration_id=$1 AND ${order==='desc'?'($2::bigint=0 OR n.id<$2)':'n.id>$2'} AND n.id<=$3 AND n.kind=ANY($4::text[])
-      AND ($5='' OR position(lower($5) in lower(n.payload::text))>0 OR EXISTS(
-        SELECT 1 FROM findings f WHERE f.node_id=n.id AND position(lower($5) in lower(f.evidence||' '||f.report))>0))
+      AND ($5='' OR n.id IN(SELECT node_id FROM search_matches))
+      AND ($11::text IS NULL OR COALESCE(n.payload->>'observation_type','unknown')=$11)
       AND ($6='' OR (CASE WHEN n.kind='goal' THEN goal_display_state(n.id) ELSE n.state END)=$6)
       AND ($7::bigint[] IS NULL OR EXISTS(SELECT 1 FROM exploration_context_assets a WHERE a.node_id=n.id AND a.asset_id=ANY($7)))
       AND ($8::bigint=0 OR n.id=$8 OR EXISTS(SELECT 1 FROM exploration_edges e WHERE e.exploration_id=$1 AND e.src_id=$8 AND e.dst_id=n.id AND e.rel='yields'))
-      AND exploration_node_readable($1,n.id) ORDER BY n.id ${order==='desc'?'DESC':'ASC'} LIMIT $9`,[source.expID,after,upper,types,args.q??'',args.state??'',assetIDs??null,args.intent_id??0,limit+1]);
+      AND exploration_node_readable($1,n.id) ORDER BY n.id ${order==='desc'?'DESC':'ASC'} LIMIT $9
+    ) SELECT n.id,n.kind,CASE WHEN n.kind='goal' THEN goal_display_state(n.id) ELSE n.state END state,left(COALESCE(n.payload->>'summary',n.payload->>'text',''),300) summary,n.content_version,n.owner,n.payload->>'observation_type' observation_type,n.payload->'writeback' writeback,
+      left(n.payload->'scope'->>'not_tested',180) not_tested,
+      hit.field,hit.snippet,hit.match_offset
+    FROM selected chosen JOIN exploration_nodes n ON n.id=chosen.id
+    LEFT JOIN LATERAL (
+      SELECT d.field,substring(d.body FROM greatest(1,position(term.value in lower(d.body))-60) FOR 180) snippet,
+        d.chunk_start+position(term.value in lower(d.body))-1 match_offset
+      FROM context_search_documents d CROSS JOIN jsonb_array_elements($10::jsonb) g
+      CROSS JOIN LATERAL jsonb_array_elements_text(g) term(value)
+      WHERE d.node_id=n.id AND d.field<>'/payload' AND d.grams @> context_search_grams(term.value)
+       AND position(term.value in lower(d.body))>0
+      ORDER BY CASE d.field WHEN '/payload/summary' THEN 0 WHEN '/payload/detail' THEN 1 ELSE 2 END,d.field,d.chunk_start LIMIT 1
+    ) hit ON true
+ ORDER BY n.id ${order==='desc'?'DESC':'ASC'}`,[source.expID,after,upper,types,groups.length?'indexed':'',args.state??'',assetIDs??null,args.intent_id??0,limit+1,JSON.stringify(groups),args.observation_type??null]);
+  });
   const bindings=await contextAssetBindings(c.db,source.expID,result.rows.slice(0,limit).map(n=>Number(n.id)));
   const items=boundedContextPage(result.rows.slice(0,limit).map(n=>({ref:`node:${n.id}`,node_id:Number(n.id),version:Number(n.content_version),kind:n.kind,state:n.state,summary:n.summary,...contextAssetSummary(bindings.get(Number(n.id))),owner:String(n.owner??'').slice(0,100),...(['fact','finding'].includes(String(n.kind))?{observation_type:n.observation_type??'unknown',writeback:n.writeback??{scope_status:'legacy_unspecified'},...(n.not_tested?{not_tested:n.not_tested}:{})}:{}),
     ...(n.field?{field:n.field,snippet:n.snippet,match_offset:Number(n.match_offset),read:{ref:`node:${n.id}`,view:'detail',field:n.field,version:Number(n.content_version),offset:Math.max(0,Number(n.match_offset)-60)}}:{})})));
   const more=result.rows.length>items.length;
   return {source_task_id:source.taskID,inherited:source.taskID!==c.taskID,read_only:true,items,
-    search_scope:{types,activity_included:false,scope:assetIDs?'current_assets':'task',...assetScopeSummary(assetIDs),focus_truncated:focus?.has_more??false,
+    search_scope:{types,activity_included:false,match:args.match??'literal',topic:args.topic,observation_type:args.observation_type,scope:assetIDs?'current_assets':'task',...assetScopeSummary(assetIDs),focus_truncated:focus?.has_more??false,
       guidance:ASSET_CONTEXT_GUIDANCE,...(!items.length?{note:'当前查询未命中图谱节点；可指定 asset_id 或 scope="task" 补查，不能据此断言从未执行。'}:{})},
     has_more:more,order:order==='desc'?'newest_first':'oldest_first',
     next_cursor:more&&items.length?Buffer.from(JSON.stringify({signature,upper,after:items.at(-1)!.node_id,...(order==='desc'?{order}: {})})).toString('base64url'):null,
     detail_tool:'context_get'};
 }
 
-export function contextSearchTool(c:ToolRunContext){return domainTool<Search>({name:'context_search',description:ASSET_CONTEXT_GUIDANCE+' 按全文、类型、资产、意图和状态检索授权探索图，包含冷图原始节点。节点按新到旧返回；默认 fact/finding/intent。返回命中片段、Unicode match_offset 和可直接交给 context_get 的 read。has_more=true 时保留查询参数用 next_cursor 续页；第一页无结果不能证明方向未测试，优先按 asset_id 核对。来源任务只读。',readOnly:true,
-  parameters:{type:'object',properties:{scope:{type:'string',enum:['current_assets','task'],description:'graph 默认按当前测试资产检索；task 显式扩展到所选任务全图（包括未绑定资产的记录）。指定 asset_id/intent_id/task_id 时按显式范围检索。'},source:{type:'string',enum:c.role==='planner'?['graph','planner_session','operations','needs']:['worker','mainagent'].includes(c.role)?['graph','operations','needs']:['graph','needs'],description:'默认 graph。needs/operations 支持 asset_id、scope、intent_id、task_id、limit、cursor；operations 查询本任务工具执行记录，Worker 仅能读取自己的记录；planner_session 召回规划历史'},...(c.role==='planner'?{include_content:{type:'boolean',description:'仅 planner_session：同时读取可完整容纳的短原文，最多3条、每条3000字符且总输出有界。original=true 且有 content/read_receipt 才是已返回原文；其他项按 read 用 context_get 续读。'},roles:{type:'array',minItems:1,maxItems:6,items:{type:'string',enum:PLANNER_HISTORY_ROLES},description:'仅 planner_session：按原始条目角色筛选。查规划结论可选 assistant；未指定保留所有角色。'}}:{}),q:{type:'string',maxLength:200,description:'不区分大小写的字面关键词；多个词按完整短语匹配，不是语义搜索。空值按筛选条件列出。'},types:{type:'array',items:{type:'string',enum:['fact','finding','intent','goal','hint','digest','activity']}},state:{type:'string'},asset_id:assetFilterProperties.asset_id,intent_id:{type:'integer',minimum:1},task_id:{type:'integer',minimum:1},limit:{type:'integer',minimum:1,maximum:50},cursor:{type:'string'}},
+export function contextSearchTool(c:ToolRunContext){return domainTool<Search>({name:'context_search',description:ASSET_CONTEXT_GUIDANCE+' 按索引文本、方向 topic、观察类型 observation_type、资产、意图和状态检索授权探索图；措辞不一致时用 topic 或 match=related 扩展已知别名，包含冷图原始节点。节点按新到旧返回；默认 fact/finding/intent。返回命中片段、Unicode match_offset 和可直接交给 context_get 的 read。has_more=true 时保留查询参数用 next_cursor 续页；第一页无结果不能证明方向未测试，优先按 asset_id 核对。来源任务只读。',readOnly:true,
+  parameters:{type:'object',properties:{scope:{type:'string',enum:['current_assets','task'],description:'graph 默认按当前测试资产检索；task 显式扩展到所选任务全图（包括未绑定资产的记录）。指定 asset_id/intent_id/task_id 时按显式范围检索。'},...contextQueryProperties,source:{type:'string',enum:c.role==='planner'?['graph','planner_session','operations','needs']:['worker','mainagent'].includes(c.role)?['graph','operations','needs']:['graph','needs'],description:'默认 graph。needs/operations 支持 asset_id、scope、intent_id、task_id、limit、cursor；operations 查询本任务工具执行记录，Worker 仅能读取自己的记录；planner_session 召回规划历史'},...(c.role==='planner'?{include_content:{type:'boolean',description:'仅 planner_session：同时读取可完整容纳的短原文，最多3条、每条3000字符且总输出有界。original=true 且有 content/read_receipt 才是已返回原文；其他项按 read 用 context_get 续读。'},roles:{type:'array',minItems:1,maxItems:6,items:{type:'string',enum:PLANNER_HISTORY_ROLES},description:'仅 planner_session：按原始条目角色筛选。查规划结论可选 assistant；未指定保留所有角色。'}}:{}),q:{type:'string',maxLength:200,description:'不区分大小写的字面关键词；literal 按完整短语匹配；不同措辞可用 topic 或 match=related 补查。空值按筛选条件列出。'},types:{type:'array',items:{type:'string',enum:['fact','finding','intent','goal','hint','digest','activity']}},state:{type:'string'},asset_id:assetFilterProperties.asset_id,intent_id:{type:'integer',minimum:1},task_id:{type:'integer',minimum:1},limit:{type:'integer',minimum:1,maximum:50},cursor:{type:'string'}},
     allOf:[
       {not:{required:['source'],properties:{source:{enum:['operations','needs']}},anyOf:graphOnlySearchFields.map(key=>({required:[key]}))}},
       {not:{anyOf:[{required:['roles']},{required:['include_content']}],not:{required:['source'],properties:{source:{const:'planner_session'}}}}},

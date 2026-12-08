@@ -91,7 +91,7 @@ export function describeToolContract(name: string, description: string): string 
   if (name === 'kill_work') return description + ' 支持等待中或运行中意图；核对返回 state，停止失败不得下发替代意图，不能绕过用户暂停或取消。';
   if (name === 'insert_assets') return description + ' 整批失败返回工具错误，部分成功只重试失败项。';
   if (name === 'register_user_target') return description + ' evidence 引用完整原句或独立目标地址行。精确域名用 subdomain；root_domain 仅用于原文明确的通配根域。';
-  if (name === 'context_search') return description + ' source=operations/needs 支持可选 asset_id 和 scope，不支持图谱筛选 q/types/state。默认按当前资产查图；跨资产用 asset_id 或 scope=task，未命中不能证明不存在。';
+  if (name === 'context_search') return description + ' source=operations/needs 支持可选 asset_id 和 scope，不支持图谱筛选 q/types/state/match/topic/observation_type。默认按当前资产查图；跨资产用 asset_id 或 scope=task，未命中不能证明不存在。';
   return description;
 }
 
