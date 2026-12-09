@@ -37,10 +37,10 @@ export const sidebarItems: NavGroup[] = [
   {
     label: "工作区",
     items: [
+      { title: "仪表盘", url: "/dashboard", icon: LayoutDashboard },
       { title: "任务", url: "/function/tasks", icon: Target },
       { title: "发现", url: "/function/findings", icon: Bug },
       { title: "资产", url: "/function/assets", icon: Network },
-      { title: "仪表盘", url: "/dashboard", icon: LayoutDashboard },
     ],
   },
   {
