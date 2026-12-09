@@ -1026,7 +1026,7 @@ html.dark[data-theme-preset="default"] {
 .fate-chat-shell.has-session-list.has-inspector { grid-template-columns: 260px minmax(0,1fr) 320px; }
 .fate-chat-sessions { display: flex; min-width: 0; flex-direction: column; padding: 12px; border-right: 1px solid var(--border); background: var(--sidebar); overflow: hidden; }
 .fate-chat-brand-row { display: flex; justify-content: space-between; align-items: center; min-height: 44px; padding-bottom: 12px; gap: 8px; }
-.fate-chat-overline, .fate-chat-card-label { font-size: 11px; font-weight: 600; letter-spacing: .08em; color: var(--muted-foreground); }
+.fate-chat-overline { font-size: 11px; font-weight: 600; letter-spacing: .08em; color: var(--muted-foreground); }
 .fate-chat-session-group { padding: 6px 8px; font-size: 11px; color: var(--muted-foreground); }
 .fate-chat-session-row { display: flex; align-items: center; gap: 3px; padding: 10px 5px 10px 10px; border-left: 2px solid transparent; }
 .fate-chat-session-row:hover { background: var(--muted); }
@@ -1038,26 +1038,17 @@ html.dark[data-theme-preset="default"] {
 .fate-chat-topbar { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 4px 8px; border-bottom: 1px solid var(--border); background: var(--muted); }
 .fate-chat-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; }
 .fate-chat-toolbar button { color: var(--muted-foreground); }
-.session-usage-button { margin-left: auto; display: flex; align-items: center; gap: 10px; padding-inline: 6px; font-size: 12px; font-variant-numeric: tabular-nums; max-width: 100%; }
-.session-usage-button span { display: inline-flex; align-items: center; gap: 3px; color: var(--muted-foreground); }
-.session-usage-button svg { width: 14px; height: 14px; }
 .fate-chat-session-title { min-width: 0; max-width: 24ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-inline-start: 8px; color: var(--conversation-muted); font-size: 12px; font-weight: 500; }
 .fate-chat-message-content { width: 100%; max-width: 852px; margin-inline: auto; padding: 16px; gap: 0; }
 .fate-chat-chat > .conversation-composer { max-width: 852px; background: var(--conversation-bg); }
 .fate-chat-inspector { display: flex; flex-direction: column; min-height: 0; overflow: hidden; border-left: 1px solid var(--border); background: var(--muted); }
 .fate-chat-inspector-head { display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; min-height: 48px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
 .fate-chat-outline-row { display: grid; grid-template-columns: 26px minmax(0,1fr); width: 100%; gap: 12px; padding: 14px 12px; border-bottom: 1px solid var(--border); text-align: left; }
-.fate-chat-info-card { border: 1px solid var(--border); border-radius: 6px; padding: 14px; background: var(--card); }
-.fate-chat-info-card + .fate-chat-info-card { margin-top: 12px; }
-.fate-chat-stat-list { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding-top: 12px; }
-.fate-chat-stat-list dt { font-size: 12px; color: var(--muted-foreground); }
-.fate-chat-stat-list dd { margin-top: 3px; font-variant-numeric: tabular-nums; }
 @media (max-width:767px) {
   .fate-chat-shell.has-session-list { grid-template-columns: minmax(0,1fr); }
   .fate-chat-message-content { padding: 16px; }
   .fate-chat-toolbar button { padding-inline: 6px; font-size: 12px; }
   .fate-chat-session-title { order: 1; flex-basis: 100%; padding-block: 3px; }
-  .session-usage-button { margin-left: 0; gap: 8px; }
   .workbench-content { padding: 16px; }
 }
 
@@ -1084,11 +1075,6 @@ html.dark[data-theme-preset="default"] {
 .model-picker-row:has([data-selected=true]) { background: var(--muted); }
 .model-picker-favorite { color: var(--muted-foreground); }
 .model-picker-favorite[aria-pressed=true] { color: var(--primary); }
-.context-usage-trigger { margin-left: auto; color: var(--muted-foreground); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.context-usage-popover[data-slot="popover-content"] { width: min(310px,calc(100vw - 24px)); padding: 16px; gap: 12px; background: var(--muted); }
-.context-usage-popover dl { display: flex; flex-direction: column; gap: 8px; }
-.context-usage-popover dl > div { display: flex; justify-content: space-between; gap: 20px; color: var(--muted-foreground); }
-.context-usage-popover dd { font-variant-numeric: tabular-nums; }
 
 .conversation-pane-header { display:flex; min-height:48px; flex-shrink:0; flex-wrap:wrap; align-items:center; gap:4px 8px; padding:8px 16px; border-bottom:1px solid var(--border); color:var(--muted-foreground); font-size:var(--text-sm); }
 .task-agent-conversation [data-slot="message-scroller-content"] { width: 100%; max-width: 852px; margin-inline: auto; padding: 16px; gap: 0; }
@@ -1130,13 +1116,11 @@ html.dark[data-theme-preset="default"] {
 .pi-option-label { white-space: nowrap; }
 .pi-option-label small { margin-left: 5px; font-family: var(--font-mono); font-size: 10px; font-weight: 400; }
 .pi-option-description { white-space: nowrap; color: var(--pi-control-dim); font-size: 11px; }
-.context-usage-trigger { margin-left: 0; font-size: 11px; }
 .pi-mobile-controls[data-slot="popover-content"] { display:flex; flex-direction:row; align-items:center; gap:1px; width:max-content; max-width:calc(100vw - 24px); padding:2px; border-radius:10px; background:var(--background); }
 @media (max-width:767px) {
   .conversation-composer { padding: 8px 10px 10px; }
   .conversation-composer-footer { flex-wrap: wrap; }
   .session-controls { margin-left:auto; width:auto; flex-wrap:nowrap; }
-  .conversation-composer-footer > .context-usage-trigger, .conversation-composer-footer > div:last-child:has(.context-usage-trigger) { margin-left: auto; }
   .pi-composer-control { padding-inline: 8px; }
 }
 

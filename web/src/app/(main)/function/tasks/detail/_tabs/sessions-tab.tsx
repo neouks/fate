@@ -84,7 +84,7 @@ import type {
 import { cn } from "@/lib/utils";
 
 import { RelatedSessions, RelatedSessionDetail } from "./related-sessions";
-import { TaskSessionFooter } from "@/components/session-insights";
+import { TaskSessionFooter } from "@/components/task-session-footer";
 import { ConversationComposer, ConversationPane } from "@/components/conversation-composer";
 import { InputGroupTextarea } from "@/components/ui/input-group";
 import { SessionTranscript, SessionWorkspace, type TranscriptPositions } from "./session-workspace";
@@ -343,6 +343,7 @@ function SessionItem({
           aria-label={`选择 Worker #${s.intent_id}`}
         />
       )}
+      <Tooltip><TooltipTrigger asChild>
       <Button variant="ghost"
         type="button"
         onClick={onClick}
@@ -382,6 +383,7 @@ function SessionItem({
           </span>
         )}
       </Button>
+      </TooltipTrigger><TooltipContent side="right" collisionPadding={12} className="max-h-[70dvh] max-w-[min(48rem,calc(100vw-2rem))] overflow-y-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">{s.intent_id && `#${s.intent_id} · `}{displayTitle}</TooltipContent></Tooltip>
       {onDelete && (
         <Button
           variant="ghost"
@@ -1590,7 +1592,7 @@ export function SessionsTab({
                         {steering||!mainBusy&&sending ? <Loader2Icon className="animate-spin" /> : <ArrowRightIcon />}{mainBusy?"纠偏":"发送"}
                       </InputGroupButton>
       </>}
-      footer={<TaskSessionFooter key={`${taskId}:${mainKey}`} taskId={taskId} session={mainKey} draft={input}
+      footer={<TaskSessionFooter key={`${taskId}:${mainKey}`} taskId={taskId} session={mainKey}
         running={mainSeg===currentSeg && !!mainBusy} readOnly={mainSeg!==currentSeg} showModelPicker={false} />}
     />
   );
@@ -1978,11 +1980,11 @@ export function SessionsTab({
               <WorkerComposer key={`${taskId}:${active.intent_id}`} taskId={taskId} intentId={active.intent_id}
                 disabledReason={!workerExecutionAllowed ? "任务未运行，暂不能发送。" : workerExiting || workerResuming || controllingIntent === active.intent_id ? "Worker 状态变更中，请稍后发送。" : active.status === "paused" ? "Worker 已暂停，请先恢复后发送。" : active.status !== "running" ? "Worker 已结束或尚未开始，当前会话只读。" : undefined}
                 onSent={()=>loadSession(activeKey)}
-                footer={(draft)=><TaskSessionFooter key={`${taskId}:${activeKey}`} taskId={taskId} session={activeKey} draft={draft} running={active.live} />} />
+                footer={()=><TaskSessionFooter key={`${taskId}:${activeKey}`} taskId={taskId} session={activeKey} running={active.live} />} />
             )}
             {isPlanner && !focused && !invalidFocus && <ConversationComposer
               editor={<InputGroupTextarea disabled aria-label="Planner 对话" placeholder="Planner 按任务目标自动规划，调整要求请与主 Agent 对话。" rows={2} />}
-              footer={<TaskSessionFooter key={`${taskId}:${activeKey}`} taskId={taskId} session="plan" draft="" running={active.live} readOnly={active.inherited} />}
+              footer={<TaskSessionFooter key={`${taskId}:${activeKey}`} taskId={taskId} session="plan" running={active.live} readOnly={active.inherited} />}
             />}
 
       </SessionToolCalls>

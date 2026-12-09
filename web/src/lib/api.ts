@@ -942,10 +942,8 @@ export const api = {
   deleteAgent: (key: string) => del<{ deleted: string }>(`/agents/${key}`),
 
   // ---- conversations (chat page) ----
-  taskSessionUsage: (id: string, session: string | number, signal?: AbortSignal) => get<import('./session-usage').SessionUsage>(`/tasks/${id}/session-usage?${new URLSearchParams({session:typeof session==='number'?`main:${session}`:session})}`, {signal}),
   taskSessionModel: (id: string, session: string, signal?: AbortSignal) => get<{profile_id:number|null;resolution:TaskLLMResolutions['mainagent']}>(`/tasks/${id}/session-model?${new URLSearchParams({session})}`, {signal}),
   setTaskSessionModel: (id:string, session:string, profile_id:number|null) => patch<{profile_id:number|null;effective:string}>(`/tasks/${id}/session-model`,{session,profile_id}),
-  conversationUsage: (id: number, signal?: AbortSignal) => get<import('./session-usage').SessionUsage>(`/conversations/${id}/usage`, {signal}),
   conversationToolCalls: (id: number, filters: ToolCallFilter = {}, signal?: AbortSignal) =>
     get<ToolCallPage>(toolCallURL(`/conversations/${id}/tool-calls`, filters), {signal}).then(parseToolCallPage),
   taskToolCalls: (id: string, session: string, filters: ToolCallFilter = {}, signal?: AbortSignal) =>

@@ -178,6 +178,15 @@ export function SessionWorkspace({
   return (
     <div className="h-full min-h-0 min-w-0">
       <ResizablePanelGroup orientation="horizontal">
+        {wide && open && !expanded && (
+          <>
+            <ResizablePanel id="process" defaultSize="280px" minSize="240px" maxSize="65%">
+              {panel}
+            </ResizablePanel>
+            <ResizableHandle withHandle />
+          </>
+        )}
+
         <ResizablePanel id="main" minSize="320px">
           <div className="relative h-full min-h-0 min-w-0">
             {!primaryDetail && <div className="h-full min-h-0">{main}</div>}
@@ -199,20 +208,12 @@ export function SessionWorkspace({
             )}
           </div>
         </ResizablePanel>
-        {wide && open && !expanded && (
-          <>
-            <ResizableHandle withHandle />
-            <ResizablePanel id="process" defaultSize="280px" minSize="240px" maxSize="65%">
-              {panel}
-            </ResizablePanel>
-          </>
-        )}
       </ResizablePanelGroup>
       <Sheet open={open && (!wide || expanded)} onOpenChange={onOpenChange}>
         <SheetContent
-          side="right"
+          side="left"
           className={
-            expanded ? "w-full p-0 data-[side=right]:sm:max-w-5xl" : "p-0 data-[side=right]:w-[min(75vw,280px)]"
+            expanded ? "w-full p-0 data-[side=left]:sm:max-w-5xl" : "p-0 data-[side=left]:w-[min(75vw,280px)]"
           }
           showCloseButton={false}
         >

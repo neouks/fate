@@ -121,12 +121,10 @@ export function SessionControls({
   target,
   running,
   disabled = false,
-  onCompacted,
 }: {
   target: SessionControlTarget;
   running: boolean;
   disabled?: boolean;
-  onCompacted: () => void;
 }) {
   const url = sessionControlURL(target);
   const mobile = useIsMobile();
@@ -187,14 +185,13 @@ export function SessionControls({
     setCompactingURL(url);
     try {
       await api.compactSession(sessionControlURL(target, "/compact"));
-      toast.success("上下文已压缩，下一次回复后校准占用", { position: "top-center" });
+      toast.success("上下文已压缩", { position: "top-center" });
     } catch (e) {
       toast.error(sessionRequestError(e, "会话压缩"), { position: "top-center" });
     } finally {
       setCompactingURL(null);
       if (activeURL.current === url) {
         refresh();
-        onCompacted();
       }
     }
   }

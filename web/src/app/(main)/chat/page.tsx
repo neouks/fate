@@ -34,7 +34,6 @@ import { ConversationToolCalls } from "@/components/conversation-tool-calls";
 import { toolCallRevision } from "@/lib/tool-calls";
 import { ModelPicker } from "@/components/model-picker";
 import { SessionControls } from "@/components/session-controls";
-import { ContextUsage, SessionInsights, SessionUsageButton, useSessionInsights } from "@/components/session-insights";
 import { Transcript } from "@/components/transcript";
 import {
   AlertDialog,
@@ -121,7 +120,7 @@ function ChatWorkspace() {
   const [inspectorOpen, setInspectorOpen] = React.useState(false);
   const [searchOpen, setSearchOpen] = React.useState(false);
   const [sidebarHidden, setSidebarHidden] = React.useState(false);
-  const [panel, setPanel] = React.useState<"usage" | "outline" | "files">("outline");
+  const [panel, setPanel] = React.useState<"outline" | "files">("outline");
   const [focusActivity, setFocusActivity] = React.useState<number>();
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [profileError, setProfileError] = React.useState("");
@@ -357,7 +356,6 @@ function ChatWorkspace() {
   const profile = configuredProfile
     ? profiles.find((p) => String(p.id) === String(configuredProfile))
     : profiles.find((p) => p.is_default);
-  const insights = useSessionInsights(selected, profile, text, running, undefined, profiles);
   const fileRows = [
     ...new Map(messages.flatMap((m) => m.metadata?.attachments ?? []).map((file) => [file.path, file])).values(),
   ];
@@ -621,77 +619,71 @@ function ChatWorkspace() {
         <TabsList className="w-full">
           <TabsTrigger value="outline">对话目录</TabsTrigger>
           <TabsTrigger value="files">附件</TabsTrigger>
-          <TabsTrigger value="usage">用量</TabsTrigger>
         </TabsList>
       </Tabs>
-      {panel === "usage" ? (
-        <SessionInsights value={insights} onClose={() => setInspectorOpen(false)} />
-      ) : (
-        <>
-          <header className="fate-chat-inspector-head">
-            <h2 className="font-medium">{panel === "outline" ? "对话目录" : "附件记录"}</h2>
-            <Button variant="ghost" size="icon-sm" aria-label="关闭侧栏" onClick={() => setInspectorOpen(false)}>
-              <X />
-            </Button>
-          </header>
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            {conversation.hasMore && (
+      <header className="fate-chat-inspector-head">
+        <h2 className="font-medium">{panel === "outline" ? "对话目录" : "附件记录"}</h2>
+        <Button variant="ghost" size="icon-sm" aria-label="关闭侧栏" onClick={() => setInspectorOpen(false)}>
+          <X />
+        </Button>
+      </header>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {conversation.hasMore && (
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={conversation.loading}
+            onClick={() => void conversation.loadEarlier()}
+          >
+            加载更早记录
+          </Button>
+        )}
+        {panel === "outline" &&
+          userMessages.map((m, i) => {
+            const index = messages.indexOf(m),
+              end = messages.findIndex((v, j) => j > index && v.kind === "user");
+            const answer = messages
+              .slice(index + 1, end < 0 ? undefined : end)
+              .filter((v) => v.kind === "assistant" || v.kind === "text")
+              .at(-1);
+            return (
               <Button
                 variant="ghost"
-                size="sm"
-                disabled={conversation.loading}
-                onClick={() => void conversation.loadEarlier()}
+                type="button"
+                className="fate-chat-outline-row h-auto whitespace-normal"
+                key={m.seq}
+                onClick={() => locate(m.seq)}
               >
-                加载更早记录
-              </Button>
-            )}
-            {panel === "outline" &&
-              userMessages.map((m, i) => {
-                const index = messages.indexOf(m),
-                  end = messages.findIndex((v, j) => j > index && v.kind === "user");
-                const answer = messages
-                  .slice(index + 1, end < 0 ? undefined : end)
-                  .filter((v) => v.kind === "assistant" || v.kind === "text")
-                  .at(-1);
-                return (
-                  <Button
-                    variant="ghost"
-                    type="button"
-                    className="fate-chat-outline-row h-auto whitespace-normal"
-                    key={m.seq}
-                    onClick={() => locate(m.seq)}
-                  >
-                    <span className="font-mono text-muted-foreground text-xs">{String(i + 1).padStart(2, "0")}</span>
-                    <span className="min-w-0">
-                      <strong className="line-clamp-2 font-medium">{m.detail || m.summary || "附件消息"}</strong>
-                      {answer && (
-                        <span className="mt-2 block truncate text-muted-foreground">
-                          A · {answer.summary || answer.detail}
-                        </span>
-                      )}
+                <span className="font-mono text-muted-foreground text-xs">{String(i + 1).padStart(2, "0")}</span>
+                <span className="min-w-0">
+                  <strong className="line-clamp-2 font-medium">{m.detail || m.summary || "附件消息"}</strong>
+                  {answer && (
+                    <span className="mt-2 block truncate text-muted-foreground">
+                      A · {answer.summary || answer.detail}
                     </span>
-                  </Button>
-                );
-              })}
-            {panel === "files" &&
-              fileRows.map((f) => (
-                <div key={f.path} className="flex flex-col gap-2 border-b p-4">
-                  <strong className="break-all text-sm">{f.name}</strong>
-                  <code className="break-all text-muted-foreground text-xs">{f.path}</code>
-                  <span className="text-muted-foreground text-xs">{Math.ceil(f.size / 1024)} KB</span>
-                </div>
-              ))}
-            {((panel === "outline" && !userMessages.length) || (panel === "files" && !fileRows.length)) && (
-              <Empty>
-                <EmptyHeader>
-                  <EmptyTitle>暂无{panel === "outline" ? "对话" : "附件"}</EmptyTitle>
-                  <EmptyDescription>发送消息后会显示记录。</EmptyDescription>
-                </EmptyHeader>
-              </Empty>
-            )}
-          </div>
-        </>
-      )}
+                  )}
+                </span>
+              </Button>
+            );
+          })}
+        {panel === "files" &&
+          fileRows.map((f) => (
+            <div key={f.path} className="flex flex-col gap-2 border-b p-4">
+              <strong className="break-all text-sm">{f.name}</strong>
+              <code className="break-all text-muted-foreground text-xs">{f.path}</code>
+              <span className="text-muted-foreground text-xs">{Math.ceil(f.size / 1024)} KB</span>
+            </div>
+          ))}
+        {((panel === "outline" && !userMessages.length) || (panel === "files" && !fileRows.length)) && (
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>暂无{panel === "outline" ? "对话" : "附件"}</EmptyTitle>
+              <EmptyDescription>发送消息后会显示记录。</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        )}
+      </div>
+
     </>
   );
   return (
@@ -755,7 +747,6 @@ function ChatWorkspace() {
           <h1 className="fate-chat-session-title" title={current?.title}>
             {current?.title || "独立会话"}
           </h1>
-          <SessionUsageButton value={insights} onClick={() => showPanel("usage")} />
           <Button
             variant="ghost"
             size="icon-sm"
@@ -958,9 +949,7 @@ function ChatWorkspace() {
                     target={{ conversationId: selected }}
                     running={running}
                     disabled={readOnly}
-                    onCompacted={insights.refresh}
                   />
-                  <ContextUsage value={insights} />
                 </>
               }
             />

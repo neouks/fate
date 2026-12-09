@@ -23,6 +23,8 @@ export function conversationTurns(items:Activity[]):ConversationTurn[] {
   const legacy=new Map<string,ConversationTurn>();
   for(const a of items){
     if(a.kind==='usage')continue;
+    // Keep constraint fingerprints in the audit trail, not in the conversation UI.
+    if(a.kind==='status' && /^本次模型上下文采用操作约束版本 [0-9a-f]{64}$/.test((a.summary || a.detail || '').trim()))continue;
     const lane=`${a.worker==='main'?'mainagent':a.worker}:${a.intent_id??''}:${a.main_seg??0}:${a.source_task_id??''}`;
     if(isSteering(a)&&!turnID(a)){
       turns.push({key:`steering:${a.source_task_id??''}:${a.seq}`,user:false,steps:[a]});continue;
