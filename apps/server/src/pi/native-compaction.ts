@@ -9,6 +9,7 @@ import {flashPeakCost} from './deepseek-pricing.js';
 import {compactBoundarySnapshots} from './boundary-snapshot.js';
 import {evidenceCheckpoint,attachEvidenceCheckpoint,type EvidenceCheckpoint} from './evidence-checkpoint.js';
 import {EVIDENCE_SUMMARY_RULE} from '../evidence/fact-integrity.js';
+import {summaryContext,summaryTooLarge} from './compaction-summary.js';
 
 export interface CompactionHealth {error?:Error; requests:number; completed:number; failed:number; cancelled?:number;deferred?:number;cacheDeferred?:number;timedOut?:number;lastOutputLimit?:number;}
 const DEFERRED_COMPACTION='fate_compaction_deferred_v1';
@@ -23,6 +24,9 @@ class CompactionLengthError extends Error {
 }
 class CompactionTimeoutError extends Error {
   constructor(message:string){super(message);}
+}
+class CompactionSizeError extends CompactionLengthError {
+  constructor(limit:number){super(limit);this.message=`摘要正文超过 ${limit} token 检查点预算，原始会话已保留`;}
 }
 
 export function reuseWarmContext(opts:AgentRunnerOptions, entries:readonly SessionEntry[], tokens:number, window:number, remaining:number):boolean {
@@ -104,15 +108,8 @@ export function nativeCompactionExtension(opts:AgentRunnerOptions,health:Compact
           if(recovery&&Date.now()<recovery.retryAt&&
               tokens<recovery.tokens+Math.max(8192,Math.ceil(recovery.tokens/4)))return {cancel:true};
         }
-        const request=async(context:Parameters<typeof opts.modelRuntime.completeSimple>[1])=>{
-          if(opts.summaryTargetTokens){
-            const guide=resilient
-              ?`摘要正文目标 ${Math.min(1600,Math.floor(target*0.55))} token，保留完整状态优先于目标长度。只保留继续执行所需的约束、决定、未完成事项、原始引用、版本与续读位置。已保存的结果只保留足以定位的真实引用和一句结论；没有可读引用的关键事实必须保留。合并重复内容，省略复述的日志、证据长文和回执。`
-              :`摘要尽量控制在约 ${target} token 内；优先保留必要依据、未完成事项和可召回引用，不复制长篇原文。`;
-            context={...context,messages:[{role:'system',content:guide,timestamp:Date.now()},...context.messages]};
-          }
-          // PI passes customInstructions to both the history and split-turn
-          // prompts. Keep one copy there, inside the SDK summary request.
+        const request=async(context:Parameters<typeof opts.modelRuntime.completeSimple>[1],textBudget:number)=>{
+          let shorten=false;
           for(let attempt=0;attempt<3;attempt++){
             signal.throwIfAborted();
             if(remaining()<=0)throw new Error('模型请求预算已用尽，保留原始会话等待恢复');
@@ -126,7 +123,8 @@ export function nativeCompactionExtension(opts:AgentRunnerOptions,health:Compact
             };
             let response;
             try{
-              response=await opts.modelRuntime.completeSimple(model,context,{signal:requestSignal,maxTokens:outputLimit,cacheRetention:'none',
+              const retryContext=shorten?{...context,messages:[...context.messages,{role:'user' as const,content:`上次摘要过长。本次必须重新归并为不超过 ${textBudget} token 的完整检查点，只保留当前执行所必需的状态；不要重述历史。`,timestamp:0}]}:context;
+              response=await opts.modelRuntime.completeSimple(model,retryContext,{signal:requestSignal,maxTokens:outputLimit,cacheRetention:'none',
                 onPayload:async payload=>{await opts.onRequestSize?.(requestSize(payload),'compaction');}});
             }catch(error){
               await opts.modelPolicy?.onResponse({stopReason:requestSignal.aborted?'aborted':'error',errorMessage:error instanceof Error?error.message:'摘要模型请求失败'});
@@ -149,12 +147,15 @@ export function nativeCompactionExtension(opts:AgentRunnerOptions,health:Compact
             }
             if(response.content.some(b=>b.type==='toolCall'))
               throw new Error('摘要返回了工具调用，原始会话已保留');
-            if(response.stopReason==='length'){
-              if(attempt<2&&outputLimit<extendedLimit&&remaining()>0){
-                outputLimit=extendedLimit;
+            if(response.stopReason==='length'||summaryTooLarge(response,textBudget)){
+              if(attempt<2&&remaining()>0){
+                // Redo from original sources, never accept or feed back a
+                // truncated checkpoint. More output alone compounds growth.
+                shorten=true;
+                if(response.content.some(b=>b.type==='thinking'))outputLimit=extendedLimit;
                 continue;
               }
-              throw new CompactionLengthError(outputLimit);
+              throw response.stopReason==='length'?new CompactionLengthError(outputLimit):new CompactionSizeError(textBudget);
             }
             if(response.stopReason!=='stop')throw new Error(`摘要未完整生成（${response.stopReason}），原始会话已保留`);
             const summary=response.content.filter(b=>b.type==='text').map(b=>b.text).join('\n').trim();
@@ -179,7 +180,7 @@ export function nativeCompactionExtension(opts:AgentRunnerOptions,health:Compact
         const checkpointMessages=isSplitTurn?[...messagesToSummarize,...turnPrefixMessages]:messagesToSummarize;
         const combined=supportsCombinedSummary&&event.reason!=='overflow'&&isSplitTurn&&turnPrefixMessages.length>0&&
           (previousSummary?.length??0)+checkpointMessages.reduce((total,message)=>total+estimateTokens(message),0)<model.contextWindow/2;
-        // Reuse the SDK's exact summary format/file tracking while auditing each physical request.
+        // Keep the SDK's cut point and file tracking; every physical request is audited.
         const previous=[...event.branchEntries].reverse().find(e=>e.type==='compaction');
         const details=previous?.type==='compaction'?previous.details as {policy?:string;readFiles?:string[];modifiedFiles?:string[];evidenceCheckpoint?:EvidenceCheckpoint}|undefined:undefined;
         const conditions=evidenceCheckpoint(checkpointMessages,details?.evidenceCheckpoint);
@@ -198,8 +199,18 @@ export function nativeCompactionExtension(opts:AgentRunnerOptions,health:Compact
           const instructions=[event.customInstructions,opts.compactionInstructions,EVIDENCE_SUMMARY_RULE,
             unified?'生成一份可继续执行的检查点。准确保留被截去的当前请求、约束、已执行的动作与回执引用、未读位置，以及接下来要做的事。合并重复事项，每条只写一次，保留原始引用和版本。':undefined,
           ].filter(Boolean).join('\n\n')||undefined;
+          const split=preparation.isSplitTurn&&preparation.turnPrefixMessages.length>0;
+          const parts=split&&preparation.messagesToSummarize.length?2:1;
+          const textBudget=Math.max(1,Math.floor(target/parts));
+          const contexts=split?[
+            ...(preparation.messagesToSummarize.length?[summaryContext(preparation.messagesToSummarize,previousSummary,instructions,textBudget)]:[]),
+            summaryContext(preparation.turnPrefixMessages,preparation.messagesToSummarize.length?undefined:previousSummary,instructions,textBudget),
+          ]:[summaryContext(preparation.messagesToSummarize,previousSummary,instructions,textBudget)];
+          // With only a split prefix, fold the old summary into that request;
+          // otherwise PI would prepend an unbounded, unmodified old checkpoint.
+          if(split&&!preparation.messagesToSummarize.length)preparation.previousSummary=undefined;
           return compact(preparation,model,undefined,undefined,instructions,signal,undefined,
-            async(_model,context)=>{const response=await request(context);const stream=createAssistantMessageEventStream();stream.end(response);return stream;},
+            async()=>{const context=contexts.shift();if(!context)throw new Error('摘要分段不匹配');const response=await request(context,textBudget);const stream=createAssistantMessageEventStream();stream.end(response);return stream;},
             undefined,{enabled:false,maxRetries:0,baseDelayMs:0});
         };
         let result;
