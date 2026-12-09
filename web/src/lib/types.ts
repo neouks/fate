@@ -1148,6 +1148,7 @@ export interface Settings {
   };
   python_interpreter?: string; // 自定义脚本工具的 python 解释器路径(空=运行时检测)
   workers?: number; // 并发工作 agent 数(默认3)；对之后启动的任务生效
+  global_worker_limit?: number; // 全部任务共享的 Worker 槽位（默认20）；下一次领取生效
   planner_context_budget_tokens?: number; // 压缩阈值，0 使用平台自动策略（基础阈值 96000）
   worker_total_token_limit?: number; // 每个 Worker 意图的累计输入与输出，0 表示不限
   worker_context_budget_tokens?: number; // 压缩阈值，0 使用平台自动策略（基础阈值 64000）

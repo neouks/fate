@@ -41,6 +41,8 @@ export default function SystemSettingsPage() {
   const [pyInterp, setPyInterp] = React.useState("");
   const [workers, setWorkers] = React.useState("3");
   const [savingWorkers, setSavingWorkers] = React.useState(false);
+  const [globalWorkerLimit, setGlobalWorkerLimit] = React.useState("20");
+  const [savingGlobalWorkerLimit, setSavingGlobalWorkerLimit] = React.useState(false);
   // 操作约束注入范围(默认都开)。
   const [injectPlanner, setInjectPlanner] = React.useState(true);
   const [injectWorker, setInjectWorker] = React.useState(true);
@@ -55,6 +57,7 @@ export default function SystemSettingsPage() {
     setShellDetected(s.shell_detected);
     setPyInterp(s.python_interpreter ?? "");
     setWorkers(String(s.workers ?? 3));
+    setGlobalWorkerLimit(String(s.global_worker_limit ?? 20));
     setInjectPlanner(s.constraints_inject_planner !== false);
     setInjectWorker(s.constraints_inject_worker !== false);
   }, []);
@@ -74,6 +77,23 @@ export default function SystemSettingsPage() {
       })
       .catch((e) => toast.error("保存失败：" + (e as Error).message))
       .finally(() => setSavingWorkers(false));
+  };
+
+  const saveGlobalWorkerLimit = () => {
+    const n = Number(globalWorkerLimit);
+    if (!Number.isSafeInteger(n) || n < 1 || n > 128) {
+      toast.error("全局 Worker 并发上限必须为 1–128 的整数");
+      return;
+    }
+    setSavingGlobalWorkerLimit(true);
+    api
+      .setSettings({ global_worker_limit: n })
+      .then((s) => {
+        apply(s);
+        toast.success("已保存全局 Worker 并发上限（下一次领取时生效）");
+      })
+      .catch((e) => toast.error("保存失败：" + (e as Error).message))
+      .finally(() => setSavingGlobalWorkerLimit(false));
   };
 
   const savePython = () => {
@@ -481,6 +501,36 @@ export default function SystemSettingsPage() {
                 onChange={(e) => setWorkers(e.target.value)}
               />
               <Button onClick={saveWorkers} disabled={!loaded || savingWorkers}>
+                保存
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card className="mb-4 break-inside-avoid md:mb-6">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <CpuIcon className="size-4" />
+              全局 Worker 并发上限
+            </CardTitle>
+            <CardDescription>
+              所有任务共享的 Worker 槽位（默认 20）。修改后下一次领取生效；调低时不会中断正在执行的 Worker，超限期间停止领取。
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3">
+            <div className="flex items-center gap-2">
+              <Input
+                type="number"
+                min={1}
+                max={128}
+                step={1}
+                className="w-32 font-mono text-sm"
+                value={globalWorkerLimit}
+                disabled={!loaded || savingGlobalWorkerLimit}
+                onChange={(e) => setGlobalWorkerLimit(e.target.value)}
+                aria-label="全局 Worker 并发上限"
+              />
+              <Button onClick={saveGlobalWorkerLimit} disabled={!loaded || savingGlobalWorkerLimit}>
                 保存
               </Button>
             </div>

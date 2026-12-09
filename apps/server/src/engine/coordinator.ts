@@ -1,19 +1,16 @@
 import {randomUUID} from 'node:crypto';
 import type {Database} from '../db/index.js';
+import {globalWorkerLimit,parseGlobalWorkerLimit} from './worker-capacity.js';
 const ADMISSION_LOCK=4_200_000_001, WORKER_LOCK=4_200_000_002;
-function globalWorkerLimit(db:Database){
-  const poolMax=Number((db.pool as {options?:{max?:number}}).options?.max??20);
-  return Math.max(1,poolMax-Math.max(4,Math.ceil(poolMax*0.4)));
-}
 export async function executionSnapshots(db:Database){
-  const limit=Math.min(128,Math.max(1,Number(await db.platform().getSetting('workers'))||3));
-  const rows=(await db.query(`SELECT s.task_id,s.phase,s.manual,n.payload ? 'execution_result' committed FROM engine_worker_slots s
+  const [workerSetting,global_limit,rows]=await Promise.all([
+    db.platform().getSetting('workers'),globalWorkerLimit(db),db.query(`SELECT s.task_id,s.phase,s.manual,n.payload ? 'execution_result' committed FROM engine_worker_slots s
     JOIN engine_task_leases l ON l.task_id=s.task_id AND l.token=s.token AND l.expires_at>clock_timestamp()
-    LEFT JOIN exploration_nodes n ON n.id=s.intent_id`)).rows;
+    LEFT JOIN exploration_nodes n ON n.id=s.intent_id`).then(r=>r.rows)]);
+  const limit=Math.min(128,Math.max(1,Number(workerSetting)||3));
   const grouped=new Map<number,typeof rows>();
   for(const row of rows){const id=Number(row.task_id),list=grouped.get(id)??[];list.push(row);grouped.set(id,list);}
   const global_active=rows.filter(r=>r.phase==='running').length;
-  const global_limit=globalWorkerLimit(db);
   return (taskID:number)=>{const own=grouped.get(taskID)??[];
     const task_active=own.filter(r=>r.phase==='running').length;
     return {policy:'blackboard-v1',limit_scope:'task' as const,limit,global_limit,global_active,task_active,
@@ -25,6 +22,7 @@ export async function executionSnapshot(db:Database,taskID:number){
   // A model boundary needs one task, not every worker slot materialized in JS.
   // The paginated task list still uses executionSnapshots once for its batch.
   const r=(await db.query(`SELECT (SELECT value FROM settings WHERE key='workers') worker_limit,
+    (SELECT value FROM settings WHERE key='global_worker_limit') global_worker_limit,
     count(*) FILTER(WHERE s.phase='running') global_active,
     count(*) FILTER(WHERE s.task_id=$1 AND s.phase='running') task_active,
     count(*) FILTER(WHERE s.task_id=$1 AND s.phase='running' AND n.payload ? 'execution_result') exiting,
@@ -33,7 +31,7 @@ export async function executionSnapshot(db:Database,taskID:number){
     FROM engine_worker_slots s JOIN engine_task_leases l ON l.task_id=s.task_id AND l.token=s.token AND l.expires_at>clock_timestamp()
     LEFT JOIN exploration_nodes n ON n.id=s.intent_id`,[taskID])).rows[0]!;
   const limit=Math.min(128,Math.max(1,Number(r.worker_limit)||3)),task_active=Number(r.task_active);
-  const global_limit=globalWorkerLimit(db),global_active=Number(r.global_active);
+  const global_limit=parseGlobalWorkerLimit(r.global_worker_limit===null?null:String(r.global_worker_limit)),global_active=Number(r.global_active);
   return {policy:'blackboard-v1',limit_scope:'task' as const,limit,global_limit,global_active,task_active,
     exiting:Number(r.exiting),ready:Number(r.ready),planning:Number(r.planning),available:Math.max(0,Math.min(limit-task_active,global_limit-global_active))};
 }
@@ -147,7 +145,7 @@ export class Coordinator {
     if(!task||task.status!=='running'||task.paused||task.queued)return undefined;
     await tx.query(`DELETE FROM engine_worker_slots s WHERE NOT EXISTS(SELECT 1 FROM engine_task_leases l WHERE l.task_id=s.task_id AND l.token=s.token AND l.expires_at>now())`);
     const globalActive=Number((await tx.query("SELECT count(*) n FROM engine_worker_slots WHERE phase='running'")).rows[0]?.n);
-    if(globalActive>=globalWorkerLimit(this.db))return undefined;
+    if(globalActive>=await globalWorkerLimit(tx))return undefined;
     const active=Number((await tx.query("SELECT count(*) n FROM engine_worker_slots WHERE task_id=$1 AND phase='running'",[taskID])).rows[0]?.n);
     if(active>=await this.workers(tx))return undefined;
     const id=randomUUID();
@@ -161,7 +159,7 @@ export class Coordinator {
       if(!(await tx.query('SELECT pg_try_advisory_xact_lock(4200000030) locked')).rows[0]?.locked)return false;
       await this.assert(taskID,token,tx);
       await tx.query('DELETE FROM engine_planner_slots p WHERE NOT EXISTS(SELECT 1 FROM engine_task_leases l WHERE l.task_id=p.task_id AND l.token=p.token AND l.expires_at>clock_timestamp())');
-      const plannerLimit=Math.min(await this.workers(tx),Math.max(1,Math.floor(globalWorkerLimit(this.db)/4)));
+      const plannerLimit=Math.min(await this.workers(tx),3);
       if(Number((await tx.query('SELECT count(*) n FROM engine_planner_slots')).rows[0]?.n)>=plannerLimit)return false;
       return !!(await tx.query('INSERT INTO engine_planner_slots(task_id,token) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING task_id',[taskID,token])).rowCount;
     });

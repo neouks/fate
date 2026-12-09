@@ -6,7 +6,7 @@ export const INITIAL_SETTINGS:Record<string,string> = {
   traffic_capture:'true', agent_traffic_binding:'true',
   constraints_inject_planner:'true', constraints_inject_worker:'true',
   global_proxy:'', python_interpreter:'', shell_mode:'auto', llm_record:'true',
-  workers:'3', worker_total_token_limit:'10000000',
+  workers:'3', global_worker_limit:'20', worker_total_token_limit:'10000000',
   planner_context_budget_tokens:'0', worker_context_budget_tokens:'0', pi_context_policy:'native',
   task_concurrency_enabled:'false', task_concurrency_limit:'5',
   llm_pool_enabled:'false', llm_pool_bind_fallback:'false',
