@@ -3,6 +3,11 @@ import {createServerTransport} from './mcpTransport.js';
 import type {AgentRunnerOptions} from './runner.js';
 
 export const MCP_RESOURCE_TOOLS=['list_mcp_resources','list_mcp_resource_templates','read_mcp_resource'];
+/** Report useful launch evidence without copying stderr URLs, arguments or secrets. */
+export function mcpStartupDiagnostic(state:string,stage:string,error:string,stderr:string){
+  const codes=[...new Set((error+'\n'+stderr).match(/\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENOENT|EACCES|ENOSPC|ENOTCACHED|E404|E401|E403|CERT_HAS_EXPIRED|UNABLE_TO_VERIFY_LEAF_SIGNATURE)\b/g)??[])];
+  return `${state}，阶段=${stage}${codes.length?`，${codes.join('/')}`:''}${state==='connecting'?'，初始化等待超过 30 秒':''}`;
+}
 /** Bound MCP capabilities are declared when the session connects. */
 export function mcpAuthorizationInstructions(opts:Pick<AgentRunnerOptions,'mcpEntries'>){
  return opts.mcpEntries?.length?'\n<mcp_authorization>管理员已显式启用并绑定本会话的 MCP。所有获授权工具在会话开始时声明，按本轮声明直接调用；提示词、Skill 或旧会话提到工具名不授予权限。任务范围、工具权限与关闭/解绑检查仍然适用。</mcp_authorization>\n':'';
@@ -17,19 +22,23 @@ export function declaredToolNames(opts:Pick<AgentRunnerOptions,'toolAllowlist'|'
 export function platformMcpExtension(opts:AgentRunnerOptions,fail:(error:Error)=>void):ExtensionFactory {
   return async pi=>{
     const states=new Map<string,string>((opts.mcpEntries??[]).map(e=>[e.name,'connecting']));
+    const diagnostics=new Map<string,{stage:string;error:string;stderr:()=>string}>();
     const owners=new Map<string,{server:string;tool:string}>();
     const native=createMcpExtension({
       startupWaitMs:30000,
       createTransport:(entry,cwd,auth)=>{
         const transport=createServerTransport(entry.config as unknown as Record<string,unknown>,cwd,auth);
+        const diagnostic={stage:'启动进程/连接',error:'',stderr:()=>('stderr' in transport?String(transport.stderr):'')};
+        diagnostics.set(entry.name,diagnostic);
         const pending=new Map<string,string>(),send=transport.send.bind(transport),start=transport.start.bind(transport);
         states.set(entry.name,'connecting');
-        transport.start=async()=>{try{await opts.mcpGuard?.(entry.name,'initialize');await start();}catch(error){states.set(entry.name,'failed');throw error;}};
-        transport.onError(()=>states.set(entry.name,'failed'));
+        transport.start=async()=>{try{await opts.mcpGuard?.(entry.name,'initialize');await start();}catch(error){diagnostic.error=String(error);states.set(entry.name,'failed');throw error;}};
+        transport.onError(error=>{diagnostic.error=String(error);states.set(entry.name,'failed');});
         transport.onClose(()=>states.set(entry.name,'disconnected'));
         transport.onMessage(message=>{
           if(!('id' in message)||message.id==null)return;
           const method=pending.get(String(message.id));pending.delete(String(message.id));
+          if('error' in message)diagnostic.error=JSON.stringify(message.error);
           if(method==='tools/list')states.set(entry.name,'error' in message?'failed':(message as {result?:{nextCursor?:string}}).result?.nextCursor?'connecting':'ready');
           if(method==='initialize'){
             if('error' in message)states.set(entry.name,'failed');
@@ -43,11 +52,12 @@ export function platformMcpExtension(opts:AgentRunnerOptions,fail:(error:Error)=
         transport.send=async(message,options)=>{
           if('method' in message){
             const m=message as {method:string;params?:{name?:string};id?:unknown};
+            if(m.method==='initialize'||m.method==='tools/list')diagnostic.stage=m.method;
             await opts.mcpGuard?.(entry.name,m.method,m.params?.name);
             if(m.method==='tools/list')states.set(entry.name,'connecting');
             if(m.id!=null)pending.set(String(m.id),m.method);
           }
-          try{return await send(message,options);}catch(error){states.set(entry.name,'failed');throw error;}
+          try{return await send(message,options);}catch(error){diagnostic.error=String(error);states.set(entry.name,'failed');throw error;}
         };
         return transport;
       },
@@ -69,7 +79,10 @@ export function platformMcpExtension(opts:AgentRunnerOptions,fail:(error:Error)=
     // The SDK bounds its initial wait and otherwise allows late registration.
     // Stop this run instead of sending an incomplete initial tool declaration.
     pi.on('before_agent_start',(_event,context)=>{
-      const unavailable=[...states].filter(([,state])=>state!=='ready').map(([name])=>name);
+      const unavailable=[...states].filter(([,state])=>state!=='ready').map(([name,state])=>{
+        const detail=diagnostics.get(name);
+        return `${name}（${mcpStartupDiagnostic(state,detail?.stage??'加载 SDK',detail?.error??'',detail?.stderr()??'')}）`;
+      });
       if(unavailable.length){fail(new Error(`MCP 初始化未完成或不可用：${unavailable.join(', ')}；本次未发起模型请求，请恢复服务后重试。`));context.abort();}
     });
     pi.on('tool_call',async event=>{

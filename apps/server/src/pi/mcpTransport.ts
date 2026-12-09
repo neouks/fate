@@ -4,6 +4,19 @@ import path from 'node:path';
 import { homedir } from 'node:os';
 
 type Fetcher = typeof globalThis.fetch;
+/** Warm npx launches must not depend on a registry metadata revalidation.
+ * Missing packages may still be fetched; explicit operator settings take priority. */
+export function mcpStdioEnvironment(command:string,configured:Record<string,string>={},inherited:NodeJS.ProcessEnv=process.env) {
+  const env={...configured};
+  if(/^npx(?:\.cmd|\.exe)?$/i.test(path.basename(command))){
+    const defaults={npm_config_prefer_offline:'true',npm_config_fetch_retries:'0',npm_config_fetch_timeout:'10000'};
+    for(const [key,value] of Object.entries(defaults)){
+      const existing=Object.keys({...inherited,...configured}).some(name=>name.toLowerCase()===key&&(configured[name]??inherited[name])!==undefined);
+      if(!existing)env[key]=value;
+    }
+  }
+  return env;
+}
 /** Legacy SSE is a transport adapter only; pi still owns RPC, tools, cancellation and lifecycle. */
 export class LegacySseTransport implements McpTransport {
   private controller = new AbortController();
@@ -84,7 +97,7 @@ export function validateServerTransport(config:Record<string,unknown>) {
 export function createServerTransport(config:Record<string,unknown>,cwd:string,authProvider?:AuthProvider):McpTransport {
   const transport=validateServerTransport(config);
   if(transport==='stdio'){
-    let env=config.env as Record<string,string>|undefined;
+    let env=mcpStdioEnvironment(String(config.command),config.env as Record<string,string>|undefined);
     if(env?.FATE_MCP_FETCH_PROXY==='1'){
       const preload=new URL('./mcp-fetch-proxy.mjs',import.meta.url).href;
       env={...env,NODE_USE_ENV_PROXY:'0',NODE_OPTIONS:[env.NODE_OPTIONS??process.env.NODE_OPTIONS,`--import=${preload}`].filter(Boolean).join(' ')};
