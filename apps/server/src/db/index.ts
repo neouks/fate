@@ -1,9 +1,5 @@
 import {migrateCustomBashTools} from './custom-bash-migration.js';
-import {migrateExactSeriesPrompts} from '../agent/series-exact-migration.js';
-import {migrateMergedToolPrompt} from '../agent/tool-merge-migration.js';
-import {migratePlannerReflectionPrompt} from '../agent/planner-reflection-migration.js';
 import {goalIntegritySQL} from './goal-integrity-migration.js';
-import {migrateReproduction,migrateReporterConcisePrompt,migrateReporterNaturalPrompt,restoreFateReporterPrompt} from '../agent/reproduction-migration.js';
 // PostgreSQL 数据源：连接、幂等 schema 迁移（advisory lock 钉专用连接）、简单查询协议多语句执行。
 // 平移自 Go 版 db/db.go 的 Open/withSchemaMigrationLock/applySchemaWithRetry；
 // seedBuiltins/backfillToolUsage 在 store 层（M1）引入。
@@ -257,15 +253,8 @@ export async function openDatabase(): Promise<Database> {
       await db.query(`DELETE FROM settings WHERE key IN ('pi_builtin_loading','pi_mcp_loading') OR key ~ '^(agent_tool_loading_v1:|llm_tool_transport_v1:)';
         DELETE FROM tools WHERE system AND kind='builtin' AND key='tool_search';
         ALTER TABLE tools DROP COLUMN IF EXISTS deferred;`);
-      await migrateReproduction(db);
-      await migrateReporterConcisePrompt(db);
-      await migrateReporterNaturalPrompt(db);
       await retireRetester(db);
       await migrateCustomBashTools(db);
-      await migrateExactSeriesPrompts(db);
-      await migrateMergedToolPrompt(db);
-      await migratePlannerReflectionPrompt(db);
-      await restoreFateReporterPrompt(db);
       await backfillUsageLedger(db);
       await backfillIntentWorkIndex(db);
     } finally {

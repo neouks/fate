@@ -1,15 +1,3 @@
-// Exact shipped defaults only; unknown text is always treated as user configuration.
-export const LEGACY_PROMPT_HASHES: Record<string, string> = {
-  "planner": "a1b96ce839b473194b8d25b3df2a40d26f6586275424e2b392dbfa2b9365eb2b",
-  "worker": "e8139cf374d5eab1b59a49c240c276bb2e928f612d529bd500a1bee314a81ba7",
-  "mainagent": "9516bde3f21a23ca17bd438086aa079cf4a245ef91d32193941364cc5121498f",
-  "goals": "94e729bb49d09eea1f7914a8af2841b98406d7dd9c540daf51179c7dad83253b",
-  "auto": "a7b71db6f00e1167c2bb72ad0d0bb5c53b7842b4057a04eb5d50c2fa63ef2818",
-  "reporter": "080c8b53f7a26edf33c4304e501d07f613490ca0ffc459b06f0da7b41ccf950f",
-  "pentest": "d4a68cdabd85c30de012f177185a86e984daa1a1c6f59e63aa53f8ee57b80b0f",
-  "retester": "8e45bab3539b3088d217ca1a2dbacb0508b9d84a4e0be2944e2849bb92abb21b"
-};
-
 export const LEGACY_TOOL_DESCRIPTIONS: Record<string, string> = {
   "bash": "执行 shell 命令（经出口网关做任务级授权）",
   "read": "读取文件",

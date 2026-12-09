@@ -14,7 +14,7 @@ import {WORKER_TOKEN_LIMIT,workerTokenLimit} from '../../db/worker-token-budget.
 import {roleContextPolicy} from '../../agent/context-policy.js';
 import {toolIdentity} from '../../agent/tool-registry.js';
 import {assertActiveRole} from '../../agent/retired-roles.js';
-import {resolveRolePrompt,PROMPT_VERSION,hostProtocol} from '../../agent/prompts.js';
+import {resolveRolePrompt,hostProtocol} from '../../agent/prompts.js';
 import {runtimeConfiguration} from '../../engine/runtime-config.js';
 // 系统配置路由：settings KV / agents（列表+提示词）/ LLM profiles / MCP / skills 文件树。
 // web-search、judge、http-auth、pool 等子配置属已删除模块（routes/removed.ts 统一 404）。

@@ -3,7 +3,6 @@ import upstream from './fixtures/series-exact/upstream.json' with {type:'json'};
 import adaptations from './fixtures/series-exact/tool-adaptations.json' with {type:'json'};
 
 export const SERIES_PROMPT_COMMIT=upstream.commit;
-export const SERIES_PROMPT_VERSION=`series-exact-${SERIES_PROMPT_COMMIT.slice(0,12)}-v1`;
 export const SERIES_PROMPT_KEYS=['goals','planner','mainagent','worker','auto','pentest','reporter'] as const;
 export type SeriesRole=typeof SERIES_PROMPT_KEYS[number];
 export type SeriesPromptKey=keyof typeof upstream.entries;

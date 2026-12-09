@@ -1,27 +1,23 @@
-import {migrateSeriesRolePrompts} from '../agent/series-role-migration.js';
 import {HINT_DESCRIPTION} from '../agent/priority-hints.js';
-import {migrateSeriesIncremental} from '../agent/series-incremental-migration.js';
+import {migrateFactToolDescription} from '../agent/series-incremental-migration.js';
 import {migrateWebAccess} from './web-access-migration.js';
-import {migrateDirectionReasoning} from '../agent/direction-reasoning-migration.js';
-import {migrateIntentGranularity} from '../agent/intent-granularity-migration.js';
-import {migratePlannerStrategy} from '../agent/planner-strategy-migration.js';
-import {migrateWorkerStrategy} from '../agent/worker-strategy-migration.js';
 import { cleanupToolCatalog } from '../agent/tool-catalog-cleanup.js';
 import {migrateMergedTools} from '../agent/tool-merge-migration.js';
 import { toolIdentity } from '../agent/tool-registry.js';
 import {NATIVE_TOOL_CATALOG} from '../agent/native-tools.js';
-import {migrateSeriesGoals} from '../agent/goals-series-migration.js';
-import {migrateDirectionWriteback} from '../agent/direction-migration.js';
+import {migrateGoalConstraintToolDescription} from '../agent/goals-series-migration.js';
+import {migrateDirectionToolDescriptions} from '../agent/direction-migration.js';
 import {migrateRetiredExplorationPolicy} from '../agent/retired-exploration-policy.js';
-import {migratePlannerConvergence} from '../agent/planner-convergence-migration.js';
-import {migratePlannerContinuation} from '../agent/planner-continuation-migration.js';
+import {migrateConvergenceToolDescriptions} from '../agent/planner-convergence-migration.js';
 import {TOOL_POLICY_VERSION,ACTIVE_ROLES} from '../agent/tool-registry.js';
 import {migrateConstraintProvenance} from './constraint-provenance.js';
-import {migrateIsolatedGoalsPrompt} from '../agent/goals-migration.js';
-import {migrateConstraintPrompts} from '../agent/constraint-migration.js';
+import {migrateGoalToolDescription} from '../agent/goals-migration.js';
+import {migrateConstraintToolDescriptions} from '../agent/constraint-migration.js';
 import {migrateAssetTools,migrateAssetCoverageBinding} from './asset-migration.js';
 import {migrateArtex} from './artex-migration.js';
-import {migrateBuiltinPrompts,migrateApprovalPrompts,migrateSeriesPlannerPrompt} from '../agent/prompts.js';
+import {seedBuiltinPrompts} from '../agent/prompts.js';
+import {migrateDirectWorkerToolDescriptions,migrateRetiredApprovalToolDescriptions} from '../agent/tool-descriptions.js';
+import {rebaseToolOutputAccess} from '../evidence/tool-outputs.js';
 // 平台配置 store：settings KV / agent 提示词 / 工具目录 / MCP / LLM profile / 内置种子。
 // 平移自 Go 版 db/settings.go + db/config.go(settings·prompts·mcp·profiles 部分) + db/tools.go +
 // task_llm_profiles 链已按决策删除：profile 只有 CRUD + 激活/故障转移链读取。
@@ -1024,27 +1020,28 @@ export async function seedBuiltins(db: Database): Promise<void> {
      WHERE name='browser' AND NOT EXISTS (SELECT 1 FROM mcp_servers WHERE name='playwright')`,
   );
 
-  await migrateBuiltinPrompts(db);
+  await seedBuiltinPrompts(db);
+  if(await store.getSetting('pi_worker_direct_write_v1')!=='done'){
+    await migrateDirectWorkerToolDescriptions(db);
+    await store.setSetting('pi_worker_direct_write_v1','done');
+  }
+  if(await store.getSetting('pi_no_approvals_v1')!=='done'){
+    await migrateRetiredApprovalToolDescriptions(db);
+    await rebaseToolOutputAccess(db);
+    await store.setSetting('pi_no_approvals_v1','done');
+  }
   await migrateConstraintProvenance(db);
-  await migrateConstraintPrompts(db);
-  await migrateIsolatedGoalsPrompt(db);
+  await migrateConstraintToolDescriptions(db);
+  await migrateGoalToolDescription(db);
   await migrateArtex(db);
-  await migrateApprovalPrompts(db);
   await migrateAssetTools(db);
   await migrateAssetCoverageBinding(db);
-  await migrateSeriesPlannerPrompt(db);
-  await migrateDirectionWriteback(db);
-  await migratePlannerConvergence(db);
-  await migrateSeriesGoals(db);
+  await migrateDirectionToolDescriptions(db);
+  await migrateConvergenceToolDescriptions(db);
+  await migrateGoalConstraintToolDescription(db);
   await migrateRetiredExplorationPolicy(db);
-  await migratePlannerContinuation(db);
   await cleanupToolCatalog(db);
-  await migrateIntentGranularity(db);
-  await migratePlannerStrategy(db);
-  await migrateWorkerStrategy(db);
-  await migrateDirectionReasoning(db);
-  await migrateSeriesIncremental(db);
-  await migrateSeriesRolePrompts(db);
+  await migrateFactToolDescription(db);
 
   // 5. 内置 MCP 只是配置预设：disabled 且不授予任何 agent。ON CONFLICT 保证重启不覆盖用户改动。
   await db.query(

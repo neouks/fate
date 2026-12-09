@@ -1,7 +1,5 @@
 import type {Database} from '../db/index.js';
 import {toolIdentity} from './tool-registry.js';
-import previousPrompts from './fixtures/pre-user-tool-policy.json' with {type:'json'};
-import {builtinPrompt} from './prompts.js';
 
 export const TOOL_CLEANUP_ARCHIVE='tool_catalog_cleanup_v2';
 /** Remove only built-in entries without a current entrypoint. Retain every
@@ -23,20 +21,6 @@ export async function cleanupToolCatalog(db:Database){
    if(Object.keys(next).length===Object.keys(saved).length)continue;
    await tx.query('INSERT INTO settings(key,value) VALUES($1,$2) ON CONFLICT(key) DO NOTHING',[`${TOOL_CLEANUP_ARCHIVE}:${row.key}`,row.value]);
    await tx.query('UPDATE settings SET value=$2 WHERE key=$1',[row.key,JSON.stringify(next)]);
-  }
-  // Selected built-in prompts are upgraded exactly once; custom text and all
-  // prior versions survive. A deliberate later rollback stays selected.
-  const marker='user_tool_policy_prompts_v1';
-  if(!await tx.platform().getSetting(marker)){
-   for(const [role,previous] of Object.entries(previousPrompts)){
-    const next=builtinPrompt(role);if(!next||next===previous)continue;
-    const row=(await tx.query(`SELECT a.id,p.template_text FROM agents a LEFT JOIN agent_prompts p ON p.id=a.current_prompt_id WHERE a.key=$1 FOR UPDATE OF a`,[role])).rows[0];
-    if(!row||row.template_text!==previous)continue;
-    const saved=(await tx.query(`INSERT INTO agent_prompts(agent_id,version,template_text,note,updated_by)
-      SELECT $1,COALESCE(max(version),0)+1,$2,'工具能力由用户配置；保留历史版本','migration' FROM agent_prompts WHERE agent_id=$1 RETURNING id`,[row.id,next])).rows[0]!;
-    await tx.query('UPDATE agents SET current_prompt_id=$2 WHERE id=$1',[row.id,saved.id]);
-   }
-   await tx.platform().setSetting(marker,'done');
   }
   return {removed:names};
  });
