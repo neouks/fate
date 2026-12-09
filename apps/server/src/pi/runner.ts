@@ -152,8 +152,6 @@ export interface AgentRunnerOptions {
   /** Host execution receipts; never wraps model requests or changes pi's tool loop. */
   wrapExecutionTool?: (tool:ToolDefinition)=>ToolDefinition;
   writeWorkspaceFile?: (absolutePath: string, content: string) => Promise<void>;
-  /** Unknown external effects end at the native batch boundary, without a retry loop. */
-  stopOnRecoveryBlock?:()=>boolean;
   contextLayout?: 'stable-prefix-v1' | 'stable-prefix-v2' | 'stable-prefix-v3' | 'stable-prefix-v4' | 'stable-prefix-v5' | 'stable-prefix-v6' | 'stable-prefix-v7' | 'stable-prefix-v8';
   /** Host mandate rebuilt on restore, never compacted away; v7 keeps it before history. */
   taskContext?: string;
@@ -624,7 +622,6 @@ export class AgentRunner {
 			pi.on('turn_end', async (_event, context) => {
 				turns++;
         if(finalResponse.done){clearWorkerQueue();context.abort();return;}
-        if(opts.stopOnRecoveryBlock?.()){context.abort();return;}
         if(await opts.stopWhen?.()){domainCompletion.done=true;context.abort();return;}
         if(tokenClosingPrompt){
           if(turns+compactionHealth.requests>=requestLimit()){

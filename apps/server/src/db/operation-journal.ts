@@ -59,7 +59,7 @@ function serializeResult(value:unknown):string {
 }
 const deserializeResult=(value:unknown):unknown=>encodedResult(value)?JSON.parse(value.json):value;
 export class OperationUncertainError extends Error {
-  constructor(public operationID:number,detail?:string){super(detail??`operation:${operationID} 的实际执行结果未知；本次调用未执行，不自动重放。先读取操作记录、保存已有事实并结束本意图，待核对后恢复。`);}
+  constructor(public operationID:number,detail?:string){super(detail??`operation:${operationID} 的实际执行结果未知；本次调用未执行，不自动重放。先读取操作记录并保存已确认的观察；无法核对时以阻塞结果结束本意图。`);}
 }
 
 async function operationInterruption(db:Database,row:Row):Promise<OperationInterruption>{

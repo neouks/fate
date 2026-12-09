@@ -299,7 +299,6 @@ async function runWorkerSession(input:WorkerRunInput,active:NativeRunSession):Pr
     resourceLease:input.resourceLease,nativeActivity:input.nativeActivity,
     turnID:input.turnID,
     wrapExecutionTool:journalTools(journal,ctx,new Set(['bash','write','edit','http_request','shell_open','shell_send',...execution.tools.map(t=>t.name)])),
-    stopOnRecoveryBlock:()=>journal.recoveryBlocked,
     contextLayout: CONTEXT_LAYOUT_VERSION,
     contextPolicy,
     compactionSettings:contextPolicy.compactionSettings,

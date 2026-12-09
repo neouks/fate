@@ -49,6 +49,6 @@ export function interruptionText(id:number,value:OperationInterruption,blocked:b
     date(finished)||value.recorded_at?`中断记录时间：${date(finished)??value.recorded_at}`:null,
     value.message?`原始错误／宿主记录：${value.message}`:null,
     value.activity_ref?`原因来源：${value.activity_ref}（历史日志，只读关联）`:null,
-    '先用 context_get 读取该操作记录、保存已有事实并结束本意图，待核对后恢复；不要把取消当作回滚或未执行。',
+    '先用 context_get 读取该操作记录，保存已确认的观察；无法核对时以阻塞结果结束本意图。不得重放结果未知的调用，也不要把取消当作回滚或未执行。',
   ].filter(Boolean).join('\n');
 }

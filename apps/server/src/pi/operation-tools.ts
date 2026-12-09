@@ -4,6 +4,18 @@ import type {ToolRunContext} from '../tools/context.js';
 import {saveToolOutput} from '../evidence/tool-outputs.js';
 import {interruption,interruptionText,isBashTimeout} from '../db/operation-interruption.js';
 
+/** PI's edit matcher throws these errors before its first writeFile call. */
+function isEditPreconditionFailure(error:unknown):error is Error {
+  if(!(error instanceof Error))return false;
+  return [
+    /^Could not find (?:the exact text|edits\[\d+\]) in .+\. The (?:old text|oldText) must match exactly including all whitespace and newlines\.$/s,
+    /^Found \d+ occurrences of (?:the text|edits\[\d+\]) in .+\. (?:The text must be unique|Each oldText must be unique)\. Please provide more context to make it unique\.$/s,
+    /^(?:oldText|edits\[\d+\]\.oldText) must not be empty in .+\.$/s,
+    /^edits\[\d+\] and edits\[\d+\] overlap in .+\. Merge them into one edit or target disjoint regions\.$/s,
+    /^No changes made to .+\. The replacements? produced identical content\.(?: This might indicate an issue with special characters or the text not existing as expected\.)?$/s,
+  ].some(pattern=>pattern.test(error.message));
+}
+
 /** Wrap execution only; native pi validation, guards, batches, messages and cancellation stay intact. */
 export function journalTools(journal:WorkerOperationJournal,ctx:ToolRunContext,effectful:ReadonlySet<string>){
   return (tool:ToolDefinition):ToolDefinition=>{
@@ -28,9 +40,13 @@ export function journalTools(journal:WorkerOperationJournal,ctx:ToolRunContext,e
           // PI throws after the local shell timeout has settled. This is a failed
           // tool receipt, not a lost executor. Preserve output and let the model
           // inspect it; do not retry the command or claim its effects rolled back.
-          if(tool.name!=='bash'||ctx.signal?.aborted||args[2]?.aborted||!isBashTimeout(error))throw error;
-          result={isError:true,content:[{type:'text',text:error.message+'\n\n命令超时；以上为已捕获的部分输出。此前步骤可能已经执行，重试前先核对已有结果。'}],
-            details:{outcome:'timeout',partial:true,side_effects:'unknown'}};
+          if(ctx.signal?.aborted||args[2]?.aborted)throw error;
+          if(tool.name==='bash'&&isBashTimeout(error)){
+            result={isError:true,content:[{type:'text',text:error.message+'\n\n命令超时；以上为已捕获的部分输出。此前步骤可能已经执行，重试前先核对已有结果。'}],
+              details:{outcome:'timeout',partial:true,side_effects:'unknown'}};
+          }else if(tool.name==='edit'&&isEditPreconditionFailure(error)){
+            result={isError:true,content:[{type:'text',text:error.message}],details:{outcome:'edit_precondition_failed',side_effects:'none'}};
+          }else throw error;
         }
         phase='receipt_persistence';
         const raw=JSON.stringify(result);
