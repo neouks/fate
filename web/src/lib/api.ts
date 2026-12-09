@@ -309,7 +309,7 @@ export const api = {
   deleteWorker: (taskId: string, intentId: string) =>
     del<{ id: string; deleted: boolean }>(`/tasks/${taskId}/intents/${intentId}`),
   setExecutionMode: (id: string, execution_mode: "managed" | "manual") =>
-    patch<Task>(`/tasks/${id}/execution-mode`, { execution_mode }),
+    patch<{id:string;execution_mode:"managed"|"manual";changed:boolean}>(`/tasks/${id}/execution-mode`, { execution_mode }),
   dispatchIntents: (id: string, intent_ids: string[]) =>
     post<{ results: { id: number | string; status: string; error?: string }[] }>(`/tasks/${id}/intents/dispatch`, {
       intent_ids,

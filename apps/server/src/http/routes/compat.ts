@@ -758,9 +758,11 @@ export function registerCompatRoutes(app: FastifyInstance): void {
   app.patch("/api/tasks/:id/execution-mode", async (req) => {
     const p = req.params as Record<string, string>;
     const b = (req.body ?? {}) as Record<string, unknown>;
-    const mode = String(b["execution_mode"] ?? "managed");
+    const mode = b["execution_mode"];
+    if(mode!=="manual"&&mode!=="managed")throw Object.assign(new Error('execution_mode 必须是 manual 或 managed'),{statusCode:400});
     const expID = await expOf(Number(p["id"]));
-    const res = await db().tasks().setExecutionMode(expID, mode === "manual" ? "manual" : "managed");
+    const res = await db().tasks().setExecutionMode(expID, mode);
+    app.engine.notify(Number(p["id"]), '执行模式已更新');
     return { id: p["id"], execution_mode: mode, changed: res };
   });
 

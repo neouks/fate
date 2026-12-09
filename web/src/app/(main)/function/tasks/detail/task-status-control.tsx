@@ -36,10 +36,11 @@ export function TaskStatusControl({ task, disabled, onUpdated }: { task: Task; d
     }
   }
   const reopening = ["done", "failed", "timeout"].includes(task.status);
+  const waitingForDispatch = task.status === "running" && task.execution_mode === "manual" && task.engine_mode === "idle" && task.in_flight === 0;
   return <>
     <Select value={task.status} onValueChange={setPending} disabled={disabled || busy || task.pause_pending}>
-      <SelectTrigger ref={trigger} size="sm" aria-label="修改任务状态" title={task.status_reason || "修改任务状态"}>
-        <SelectValue><StatusBadge domain="task" value={task.status} dot /></SelectValue>
+      <SelectTrigger className="task-status-control" ref={trigger} size="sm" aria-label="修改任务状态" title={waitingForDispatch ? "手工模式下暂无执行工作，可下发意图或切换托管" : task.status_reason || "修改任务状态"}>
+        <SelectValue><StatusBadge className="task-status-label" domain="task" value={task.status} label={waitingForDispatch ? "等待下发" : undefined} dot /></SelectValue>
       </SelectTrigger>
       <SelectContent position="popper" align="end" onCloseAutoFocus={event => { if (pending) event.preventDefault(); }}><SelectGroup>
         {states.map(([value, label]) => <SelectItem key={value} value={value} disabled={value === task.status}>{label}</SelectItem>)}

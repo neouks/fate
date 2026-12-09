@@ -54,7 +54,7 @@ export class Coordinator {
     if(reopening){
       if((await tx.query('SELECT 1 FROM engine_task_leases WHERE task_id=$1 AND expires_at>now()',[taskID])).rowCount)
         throw Object.assign(new Error('上一轮执行尚未退出，请等待停止确认后重新下发'),{statusCode:409});
-      await tx.tasks().setExecutionMode(Number(task.exploration_id),'manual');
+      await tx.tasks().setExecutionMode(Number(task.exploration_id),'manual','reopen');
       await tx.query("UPDATE exploration_nodes SET payload=payload-'dispatch_requested'-'resume_requested' WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running')",[task.exploration_id]);
       await tx.query("UPDATE runtime_worker_resumes SET status='superseded',settled_at=now(),detail='task reopened for new manual work' WHERE task_id=$1 AND status='pending'",[taskID]);
     }
@@ -91,7 +91,7 @@ export class Coordinator {
       const terminal=['done','failed','timeout'].includes(status);
       const reopening=!terminal&&['done','failed','timeout'].includes(String(task.status));
       if(reopening){
-        await tx.tasks().setExecutionMode(Number(task.exploration_id),'manual');
+        await tx.tasks().setExecutionMode(Number(task.exploration_id),'manual','reopen');
         await tx.query("UPDATE exploration_nodes SET payload=payload-'dispatch_requested'-'resume_requested' WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running')",[task.exploration_id]);
       }
       await tx.query(`UPDATE tasks SET status=$2,paused=$3,paused_at=CASE WHEN NOT $4 THEN COALESCE(paused_at,now()) ELSE NULL END,

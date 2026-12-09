@@ -634,7 +634,7 @@ export class TaskStore {
    * dispatch_requested、open 意图摘除 dispatch_requested；随后 bump worker_queue_version
    * 使并发重排快照失效。
    */
-  async setExecutionMode(expID: number, mode: string): Promise<boolean> {
+  async setExecutionMode(expID: number, mode: string, source = 'user'): Promise<boolean> {
     if (mode !== EXECUTION_MANAGED && mode !== EXECUTION_MANUAL) {
       throw new Error("execution_mode must be managed|manual");
     }
@@ -663,6 +663,12 @@ export class TaskStore {
       }
       await tx.query(`UPDATE tasks SET execution_mode=$2 WHERE exploration_id=$1 AND deleted_at IS NULL`, [expID, mode]);
       await tx.query(`UPDATE explorations SET worker_queue_version=worker_queue_version+1 WHERE id=$1`, [expID]);
+      await tx.query(`INSERT INTO activity(exploration_id,worker,kind,summary,metadata)
+        VALUES($1,'system','status',$2,$3::jsonb)`,[expID,
+        `执行模式：${before.rows[0]!.execution_mode==='manual'?'手工':'托管'} → ${mode==='manual'?'手工（Planner 不再自动规划）':'托管（恢复自动规划）'}${source==='reopen'?'；已结束任务重新打开':''}`,
+        JSON.stringify({event_type:'execution_mode',source,previous_mode:before.rows[0]!.execution_mode,execution_mode:mode})]);
+      await tx.query(`INSERT INTO blackboard_wakeups(exploration_id,event_key,kind)
+        VALUES($1,'execution-mode:'||gen_random_uuid()::text,'execution_mode_changed')`,[expID]);
       await tx.commit();
       return true;
     } catch (err) {

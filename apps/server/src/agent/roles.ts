@@ -233,6 +233,7 @@ export function roleExecutionGuard(ctx:ToolRunContext,extra?:ToolGuard):ToolGuar
   return async g=>{
     await ctx.hooks.assertOwnership?.(ctx.db);
     const decision=await extra?.(g);if(decision?.block)return decision;
+    if(ctx.role==='planner'&&await ctx.db.tasks().executionMode(ctx.expID)==='manual')return {block:true,reason:'任务已切换手工模式，Planner 停止操作；等待用户切回托管'};
     if(g.toolName==='ask_user'||GUARD_SKIP_TOOLS.has(g.toolName)||['read','read_tool_output','read_attachment','traffic_body','shell_read','shell_list','shell_close'].includes(g.toolName))return;
     const task=await ctx.db.tasks().getTask(ctx.taskID);
     if(task && INTERACTIVE_ROLES.has(ctx.role) && (ctx.role==='mainagent'||ctx.conversationID!==undefined))return;
@@ -648,10 +649,12 @@ async function runMainSession(input:MainChatInput,active:NativeRunSession):Promi
     boundaryContext:async()=>{
       // A restored Main transcript can contain an old overview. Supply current
       // lifecycle state through PI's existing context hook, without another turn.
-      const task=(await db.query('SELECT goal,goal_operator,task_goals_satisfied(exploration_id) completion_satisfied,task_display_status(id) AS status,task_display_reason(id) AS reason FROM tasks WHERE id=$1 AND deleted_at IS NULL',[taskID])).rows[0];
+      const task=(await db.query('SELECT goal,goal_operator,execution_mode,task_goals_satisfied(exploration_id) completion_satisfied,task_display_status(id) AS status,task_display_reason(id) AS reason FROM tasks WHERE id=$1 AND deleted_at IS NULL',[taskID])).rows[0];
       const goals=await db.query("SELECT id,goal_display_state(id) state FROM exploration_nodes WHERE exploration_id=$1 AND kind='goal' ORDER BY id LIMIT 10",[expID]);
       return constraintBlock(await loadConstraints(db,expID))+
-        '\n【当前任务实时状态】\n'+JSON.stringify({task_goal:task?.goal??goal,goal_completion:{operator:task?.goal_operator??"AND",satisfied:task?.completion_satisfied===true},task_status:task?.status,status_reason:task?.reason,paused:task?.status==='paused',goals:goals.rows});
+        '\n【当前任务实时状态】\n'+JSON.stringify({task_goal:task?.goal??goal,execution_mode:task?.execution_mode,
+          planner_scheduling:task?.execution_mode==='manual'?'停止自动规划；add_hint 仅保存待办，需用户在顶部切回托管后才会处理。主 Agent 可按用户要求直接下发意图。':'托管模式；任务运行时自动规划。',
+          goal_completion:{operator:task?.goal_operator??"AND",satisfied:task?.completion_satisfied===true},task_status:task?.status,status_reason:task?.reason,paused:task?.status==='paused',goals:goals.rows});
     },
     settlementTools:[...GUARD_SKIP_TOOLS,"read","read_tool_output","read_attachment","traffic_body","shell_read","shell_list","shell_close"],
     cwd: workDir,

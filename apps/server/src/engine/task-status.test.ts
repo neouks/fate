@@ -9,6 +9,9 @@ import {Database} from '../db/index.js';
 import {goalIntegritySQL} from '../db/goal-integrity-migration.js';
 import {Coordinator} from './coordinator.js';
 import {Engine} from './engine.js';
+import {registerCompatRoutes} from '../http/routes/compat.js';
+import {hintTool} from '../tools/hints.js';
+import {roleExecutionGuard} from '../agent/roles.js';
 import {registerTaskRoutes} from '../http/routes/tasks.js';
 import {addIntentTool} from '../tools/intents.js';
 import {runContext} from '../tools/context.js';
@@ -29,7 +32,7 @@ test('human task lifecycle and post-completion dispatch (isolated PostgreSQL sch
   // Exercise the production control/dispatch paths without starting model or target work.
   const engine=Object.create(Engine.prototype) as Engine;
   Object.assign(engine,{db,coordinator,rt:()=>undefined,notify:()=>{},stopMainChat:async()=>{},run:async()=>{},stop:async()=>{}});
-  app.decorate('db',db);app.decorate('engine',engine);registerTaskRoutes(app);
+  app.decorate('db',db);app.decorate('engine',engine);registerTaskRoutes(app);registerCompatRoutes(app);
   const create=()=>db.tasks().createTaskWithOptions('Synthetic lifecycle test','Synthetic goal',{timeoutSeconds:60,coverageEnabled:false});
   const report=(id:number):GoalCompletionReport=>({summary:'Synthetic verified conclusion',steps:[{action:'Read the fixture',observation:'Fixture proof observed',evidence_node_ids:[id]}],result:'Synthetic goal met',limitations:'Synthetic fixture only'});
   const prove=async(task:Awaited<ReturnType<typeof create>>)=>{
@@ -140,4 +143,53 @@ test('human task lifecycle and post-completion dispatch (isolated PostgreSQL sch
     assert.equal(node?.payload.dispatch_requested,undefined);assert.equal(node?.payload.resume_requested,undefined);
     assert.equal(await db.exploration(task.exploration_id).claimNextWorker('test-worker'),null);
   });
+  await t.test('execution mode API validates input, preserves lifecycle and audits real changes',async()=>{
+    const task=await create();
+    const mode=(value:unknown)=>app.inject({method:'PATCH',url:`/api/tasks/${task.id}/execution-mode`,payload:{execution_mode:value}});
+    for(const value of ['invalid','',null,{},1])assert.equal((await mode(value)).statusCode,400);
+    assert.equal((await raw(task.id)).execution_mode,'managed');
+    await set(task.id,'paused');
+    const first=await mode('manual');assert.equal(first.statusCode,200,first.body);assert.equal(first.json().changed,true);
+    assert.equal((await raw(task.id)).paused,true,'mode switching does not resume a task');
+    assert.equal((await mode('manual')).json().changed,false);
+    assert.equal((await db.query("SELECT count(*) n FROM activity WHERE exploration_id=$1 AND metadata->>'event_type'='execution_mode'",[task.exploration_id])).rows[0]?.n,'1');
+    assert.equal((await db.query("SELECT count(*) n FROM blackboard_wakeups WHERE exploration_id=$1 AND kind='execution_mode_changed'",[task.exploration_id])).rows[0]?.n,'1');
+    assert.equal((await mode('managed')).json().execution_mode,'managed');
+    assert.equal((await raw(task.id)).paused,true);
+    await db.query('UPDATE tasks SET archived_at=now() WHERE id=$1',[task.id]);
+    assert.equal((await mode('manual')).statusCode,404);
+  });
+
+  await t.test('manual mode stops Planner admission and guards, keeps running work and permits explicit Main dispatch',async()=>{
+    const task=await create(),exp=task.exploration_id,s=db.exploration(exp);
+    await set(task.id,'running');
+    const old=await s.addNode('intent',{summary:'pending automatic work',dispatch_requested:true},5,'open','planner',[]);
+    const running=await s.addNode('intent',{summary:'active worker'},5,'running','planner',[]);
+    await db.tasks().setExecutionMode(exp,'manual');
+    assert.equal((await s.getNode(old))?.payload.dispatch_requested,undefined);
+    assert.equal((await s.getNode(running))?.payload.dispatch_requested,true);
+    await assert.rejects(s.addPlannerIntentDeduplicated({summary:'late planner output'},5,[],'planner'),/manual|手工/);
+    const guard=roleExecutionGuard(runContext(db,task.id,exp,'planner'));
+    assert.equal((await guard({toolName:'prove_goal'} as never))?.block,true);
+    assert.equal(await s.claimNextWorker('mode-test-worker'),null);
+    await engine.dispatchIntent(task.id,old);
+    assert.equal((await s.claimNextWorker('mode-test-worker'))?.id,old);
+    const ctx=runContext(db,task.id,exp,'mainagent');
+    const receipt=await hintTool(ctx).execute('mode-hint',{message:'Synthetic pending review'},undefined,undefined,undefined as never);
+    assert.match(JSON.stringify(receipt),/waiting_for_managed/);
+    await db.tasks().setExecutionMode(exp,'managed');
+    const next=await s.addNode('intent',{summary:'managed pending work'},5,'open','user',[]);
+    assert.equal((await s.claimNextWorker('mode-test-worker-2'))?.id,next);
+  });
+
+  await t.test('late Planner completion cannot finish a task after switching to manual',async()=>{
+    const task=await verified();await set(task.id,'running');
+    const token=await coordinator.acquire(task.id);assert.ok(token);
+    try{
+      await db.tasks().setExecutionMode(task.exploration_id,'manual');
+      const completed=await (engine as any).finishTask({taskID:task.id,expID:task.exploration_id,lease:token,stopped:false},'done','stale planner');
+      assert.equal(completed,false);assert.equal((await raw(task.id)).status,'running');
+    }finally{await coordinator.release(task.id,token);}
+  });
+
 });

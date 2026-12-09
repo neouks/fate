@@ -416,7 +416,7 @@ export class Engine {
     if(rt.stopped||!rt.lease||this.maintaining.has(rt.taskID))return;
     this.maintaining.add(rt.taskID);
     try{
-      const task=(await this.db.control().query(`SELECT status,paused,queued,
+      const task=(await this.db.control().query(`SELECT status,paused,queued,execution_mode,
         CASE WHEN status='running' AND NOT paused AND NOT queued AND execution_mode='managed' AND goal_operator='OR'
              THEN task_goals_satisfied(exploration_id) ELSE false END AS stop_on_goal
         FROM tasks WHERE id=$1 AND deleted_at IS NULL`,[rt.taskID])).rows[0];
@@ -424,6 +424,9 @@ export class Engine {
         rt.stopped=true;rt.plannerAbort?.abort('stop');await this.cancelAllWorks(rt,task?.status==='done'?'task-completed':task?.status==='timeout'?'task-timeout':'task-ended');
         await this.coordinator.release(rt.taskID,rt.lease);return;
       }
+      // Also applies when another server instance changes the mode. Worker
+      // leases remain valid; only automatic planning is cancelled.
+      if(task.execution_mode==='manual')rt.plannerAbort?.abort('manual-mode');
       if(task.paused||task.queued){
         const enteringPause=!rt.paused;
         rt.paused=true;rt.plannerAbort?.abort('pause');
@@ -654,7 +657,7 @@ export class Engine {
       if (rt.stopped || rt.paused || rt.settling) continue;
       // 收官检查：按任务 AND/OR 规则验收，已有工作完成写回后结束。
       const after = await s.executionCounts();
-      if (after.goalsSatisfied) {
+      if (after.goalsSatisfied && await this.db.tasks().executionMode(rt.expID)!=='manual') {
         if (await this.finishTask(rt, 'done', GOALS_SATISFIED)) break;
       }
     }
@@ -1338,8 +1341,9 @@ export class Engine {
     // owner cannot be overwritten by a stale Planner finishing its last turn.
     const committed = await this.db.transaction(async db => {
       await this.coordinator.assert(rt.taskID, rt.lease!, db);
-      const task = (await db.query('SELECT status,paused,queued,deleted_at FROM tasks WHERE id=$1 FOR UPDATE', [rt.taskID])).rows[0];
+      const task = (await db.query('SELECT status,paused,queued,deleted_at,execution_mode FROM tasks WHERE id=$1 FOR UPDATE', [rt.taskID])).rows[0];
       if (!task || task.deleted_at || task.paused || task.queued) return null;
+      if(status==='done'&&task.execution_mode==='manual')return null;
       if (['done','failed','timeout'].includes(String(task.status))) return {won:false};
       if(status==='done'){
         await db.query('SELECT pg_advisory_xact_lock($1)', [-rt.expID]);

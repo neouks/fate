@@ -10,11 +10,13 @@ import {
 export function StatusBadge({
   domain,
   value,
+  label,
   dot = false,
   className,
 }: {
   domain: StatusDomain;
   value: string;
+  label?: string;
   dot?: boolean;
   className?: string;
 }) {
@@ -30,7 +32,7 @@ export function StatusBadge({
       {dot && (
         <span className={cn("size-1.5 rounded-full", toneDot[meta.tone])} />
       )}
-      {meta.label}
+      {label ?? meta.label}
     </span>
   );
 }

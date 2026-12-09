@@ -21,7 +21,7 @@ export function hintTool(ctx:ToolRunContext){
    const targets=[...new Set(args.intent_ids??[])].sort((a,b)=>a-b);
    const saved=await c.db.transaction(async db=>{
     await c.hooks.assertOwnership?.(db);
-    const task=(await db.query('SELECT exploration_id FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR SHARE',[taskID])).rows[0];
+    const task=(await db.query('SELECT exploration_id,execution_mode,status,paused,queued FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR SHARE',[taskID])).rows[0];
     if(!task)throw new Error('任务不存在');
     const expID=Number(task.exploration_id);
     // Serialize idempotent retries and node/event creation on the same graph lock.
@@ -31,7 +31,7 @@ export function hintTool(ctx:ToolRunContext){
     if(prior){
      const payload=prior.payload as Record<string,unknown>;
      if(payload.text!==args.message||JSON.stringify(payload.intent_ids)!==JSON.stringify(targets))throw new Error('同一工具调用不能改写已保存提示');
-     return {nodeID:Number(prior.id),replayed:true};
+     return {nodeID:Number(prior.id),replayed:true,task};
     }
     if(targets.length){
      const rows=(await db.query("SELECT id FROM exploration_nodes WHERE exploration_id=$1 AND kind='intent' AND id=ANY($2::bigint[])",[expID,targets])).rows;
@@ -43,12 +43,14 @@ export function hintTool(ctx:ToolRunContext){
      VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING id)
      UPDATE explorations SET published_revision=published_revision+1 WHERE id=$1 AND EXISTS(SELECT 1 FROM saved)`,[expID,`hint:${nodeID}`,PRIORITY_HINT_KIND,nodeID]);
     await db.query('SELECT pg_notify($1,$2)',[PRIORITY_HINT_CHANNEL,String(taskID)]);
-    return {nodeID,replayed:false};
+    return {nodeID,replayed:false,task};
    });
    // Local acceleration only: committed inbox is authoritative across executors.
    c.hooks.platform?.notify(taskID,undefined,{priority:true});
+   const manual=saved.task.execution_mode==='manual';
+   const inactive=saved.task.status!=='running'||saved.task.paused||saved.task.queued;
    return {saved:true,node_id:saved.nodeID,replayed:saved.replayed,priority:'high',
-    planner:'notified',workers:targets.length?targets:'task',delivery:'next_model_boundary',
-    note:'已保存待交付；不表示已处理或已下发 Worker，暂停任务不会自动恢复。'};
+    execution_mode:saved.task.execution_mode,planner:manual?'waiting_for_managed':inactive?'waiting_for_task_resume':'notified',workers:targets.length?targets:'task',delivery:'next_model_boundary',
+    note:manual?'已保存提示，但当前为手工模式，Planner 不会自动处理；请用户在任务顶部切回托管，或由主 Agent 按用户要求直接下发意图。':inactive?'已保存待交付；任务暂停、排队或已结束，Planner 当前不会处理，切换模式或保存提示不会自动恢复任务。':'已保存待交付；不表示已处理或已下发 Worker。'};
   }},ctx);
 }

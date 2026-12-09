@@ -1139,3 +1139,8 @@ html.dark[data-theme-preset="default"] {
   .conversation-composer-footer > .context-usage-trigger, .conversation-composer-footer > div:last-child:has(.context-usage-trigger) { margin-left: auto; }
   .pi-composer-control { padding-inline: 8px; }
 }
+
+/* Task controls share the compact segmented language of goal AND/OR. */
+.task-status-control[data-slot="select-trigger"] { height: 28px; min-width: 0; gap: 5px; padding: 0 7px; border: 1px solid transparent; background: transparent; box-shadow: none; }
+.task-status-control[data-slot="select-trigger"]:hover, .task-status-control[data-state="open"] { background: var(--muted); border-color: var(--border); }
+.task-status-control .task-status-label { padding: 0; border: 0; background: transparent; }

@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { ExecutionModeControl } from "./execution-control";
 import { TaskSettings } from "./task-settings";
 import { TaskStatusControl } from "./task-status-control";
 
@@ -407,6 +408,7 @@ function TaskDetailInner() {
           </TabsList>
         </Tabs>
         <div className="task-header-actions flex shrink-0 items-center justify-end gap-1">
+          <ExecutionModeControl task={task} onUpdated={load} />
           <TaskHeaderModel taskId={id} segment={mainSegment} profiles={profiles} />
           <TaskStatusControl key={id} task={task} disabled={controlling} onUpdated={load} />
           {!terminal && <Button

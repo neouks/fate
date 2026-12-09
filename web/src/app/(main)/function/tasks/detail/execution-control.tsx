@@ -3,7 +3,7 @@
 import * as React from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Switch as SwitchPrimitive } from "radix-ui";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   AlertDialog,
   AlertDialogContent,
@@ -16,12 +16,12 @@ import {
 import { api } from "@/lib/api";
 import type { Task } from "@/lib/types";
 
-export function ExecutionControl({ task, onUpdated }: { task: Task; onUpdated: () => void }) {
+export function ExecutionModeControl({ task, onUpdated }: { task: Task; onUpdated: () => void }) {
   const [busy, setBusy] = React.useState(false);
-  const [confirm, setConfirm] = React.useState(false);
   const submitting = React.useRef(false);
   const modeId = React.useId();
   const managed = (task.execution_mode ?? "managed") === "managed";
+  const inactive = task.status !== "running" || task.paused || task.queued;
   async function change(mode: string) {
     if (submitting.current || (mode !== "managed" && mode !== "manual") || mode === (task.execution_mode ?? "managed"))
       return;
@@ -33,7 +33,7 @@ export function ExecutionControl({ task, onUpdated }: { task: Task; onUpdated: (
       toast.success(
         mode === "manual"
           ? "已切换手工：Planner 自动规划已停止，意图等待选择下发"
-          : "已切换托管：Planner 恢复自动规划与意图调度",
+          : inactive ? "已切换托管；恢复任务后开始自动规划" : "已切换托管：Planner 恢复自动规划与意图调度",
       );
     } catch (e) {
       toast.error((e as Error).message);
@@ -42,6 +42,24 @@ export function ExecutionControl({ task, onUpdated }: { task: Task; onUpdated: (
       setBusy(false);
     }
   }
+  return <>
+    <ToggleGroup className="goal-completion-control task-execution-mode" type="single" size="sm" spacing={0}
+      value={managed ? "managed" : "manual"} onValueChange={(value) => void change(value)}
+      disabled={busy || task.pause_pending} aria-busy={busy} aria-label="任务执行模式"
+      aria-describedby={`${modeId}-description`}>
+      <ToggleGroupItem value="manual" aria-label="手工模式" title="手工：由你或主 Agent 下发意图，Planner 不自动规划">手工</ToggleGroupItem>
+      <ToggleGroupItem value="managed" aria-label="托管模式" title="托管：任务运行时由 Planner 自动规划与调度">托管</ToggleGroupItem>
+    </ToggleGroup>
+    <span id={`${modeId}-description`} className="sr-only">
+      当前为{managed ? "托管模式" : "手工模式"}。切换不停止运行中的 Worker，也不恢复暂停或已结束的任务。
+    </span>
+  </>;
+}
+
+export function ExecutionControl({ task, onUpdated }: { task: Task; onUpdated: () => void }) {
+  const [busy, setBusy] = React.useState(false);
+  const [confirm, setConfirm] = React.useState(false);
+  const submitting = React.useRef(false);
   async function finish() {
     if (submitting.current) return;
     submitting.current = true;
@@ -60,31 +78,7 @@ export function ExecutionControl({ task, onUpdated }: { task: Task; onUpdated: (
   }
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <div className="shrink-0">
-        <SwitchPrimitive.Root
-          id={modeId}
-          checked={managed}
-          onCheckedChange={(checked) => void change(checked ? "managed" : "manual")}
-          disabled={busy}
-          aria-busy={busy}
-          aria-label="自动托管"
-          aria-describedby={`${modeId}-description`}
-          title={managed ? "托管：按规划自动调度意图" : "手工：停止 Planner 自动规划，由用户或主 Agent 下发"}
-          className="relative grid h-8 w-28 grid-cols-2 items-center rounded-[5px] border bg-muted text-xs text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <span aria-hidden="true">手工</span>
-          <span aria-hidden="true">托管</span>
-          <SwitchPrimitive.Thumb
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-y-0 left-0 flex w-1/2 items-center justify-center rounded-[5px] bg-primary font-medium text-primary-foreground transition-transform duration-200 ease-out data-[state=checked]:translate-x-full motion-reduce:transition-none"
-          >
-            {managed ? "托管" : "手工"}
-          </SwitchPrimitive.Thumb>
-        </SwitchPrimitive.Root>
-        <span id={`${modeId}-description`} className="sr-only">
-          开启为托管，关闭为手工。手工模式停止 Planner 自动规划，由用户或主 Agent 下发意图；运行中的 Worker 继续执行。
-        </span>
-      </div>
+      <ExecutionModeControl task={task} onUpdated={onUpdated} />
       {!["done", "failed", "timeout"].includes(task.status) && (
         <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm(true)}>
           结束任务
