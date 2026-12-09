@@ -298,9 +298,9 @@ export default function ToolsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-col gap-1">
           <h1>工具</h1>
-          <p className="text-sm text-muted-foreground">管理工具定义与全局启停。Agent 的可用工具在「工具授权」中设置。</p>
+          <p className="text-sm text-muted-foreground">管理工具定义与全局启停。Agent 的可用工具在「资源授权」中设置。</p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => openSystemSettings("tool-access")}>管理工具授权</Button>
+        <Button variant="outline" size="sm" onClick={() => openSystemSettings("tool-access")}>管理资源授权</Button>
       </div>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="relative w-64">
@@ -673,7 +673,7 @@ function CustomToolDialog({
         <SheetHeader className="px-4">
           <SheetTitle>{isNew ? "新建自定义工具" : `编辑 ${tool?.key}`}</SheetTitle>
           <SheetDescription>
-            填写工具信息，保存后在工具授权中选择可使用的 Agent。
+            填写工具信息，保存后在资源授权中选择可使用的 Agent。
           </SheetDescription>
         </SheetHeader>
 

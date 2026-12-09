@@ -1421,10 +1421,12 @@ export interface AgentToolAccess {
   capabilities: { interactive_shell: boolean };
   tools: Array<{ key: string; kind: string; source: string; registration_id: string; description: string;
     bound: boolean; enabled: boolean; available: boolean; reason?: string }>;
-  mcp: Array<{ id: number; name: string; enabled: boolean; supported: boolean; mode: "none" | "all" | "selected";
+  skills: Array<{name:string;description:string;bound:boolean;loadable:boolean;model_visible:boolean;available:boolean;reason?:string}>;
+  mcp: Array<{ scope:"none"|"all"|"partial"; id: number; name: string; enabled: boolean; supported: boolean; mode: "none" | "all" | "selected";
     tools: Array<{ name: string; description: string; bound: boolean; available: boolean; cached: boolean }> }>;
 }
 export type AgentToolAccessPatch =
+  | { kind: "skill"; name: string; enabled: boolean }
   | { kind: "capability"; key: "interactive_shell"; enabled: boolean }
   | { kind: "tool"; key: string; registration_id: string; enabled: boolean }
   | { kind: "mcp"; server_id: number; mode: "none" | "all" | "selected" }

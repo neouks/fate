@@ -30,7 +30,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Badge } from "@/components/ui/badge";
@@ -40,10 +39,10 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
+import { openSystemSettings } from "@/lib/system-settings";
 import { api } from "@/lib/api";
-import type { Agent, SkillItem, SkillCall, MissingSkill } from "@/lib/types";
+import type { SkillItem, SkillCall, MissingSkill } from "@/lib/types";
 
 function fmtTime(ts?: string) {
   if (!ts) return "未记录";
@@ -296,9 +295,7 @@ function SkillsOverview({
 // ── Page ──────────────────────────────────────────────────────────────────
 export default function SkillsPage() {
   const [skills, setSkills] = React.useState<SkillItem[]>([]);
-  const [agents, setAgents] = React.useState<Agent[]>([]);
   const [selected, setSelected] = React.useState<Selected | null>(null);
-  const [visibility, setVisibility] = React.useState<Record<string, string[]>>({});
   const [expanded, setExpanded] = React.useState<Set<string>>(new Set());
 
   // file editor
@@ -321,7 +318,6 @@ export default function SkillsPage() {
   const [newLicense, setNewLicense] = React.useState("");
   const [newCompat, setNewCompat] = React.useState("");
   const [newInst, setNewInst] = React.useState("");
-  const [newVisibility, setNewVisibility] = React.useState<string[]>([]);
   const [creatingSkill, setCreatingSkill] = React.useState(false);
   const [uploading, setUploading] = React.useState(false);
   const uploadRef = React.useRef<HTMLInputElement>(null);
@@ -339,16 +335,8 @@ export default function SkillsPage() {
 
   // ── Data ──────────────────────────────────────────────────────────────────
   const load = React.useCallback(() => {
-    api.agents().then(setAgents).catch(() => {});
     api.missingSkills().then(setMissing).catch(() => {});
-    api.skills().then((ss) => {
-      setSkills(ss);
-      ss.forEach((s) =>
-        api.skillVisibility(s.name)
-          .then((ids) => setVisibility((v) => ({ ...v, [s.name]: ids })))
-          .catch(() => {}),
-      );
-    }).catch(() => {});
+    api.skills().then(setSkills).catch(() => {});
   }, []);
 
   React.useEffect(() => { load(); }, [load]);
@@ -526,18 +514,6 @@ export default function SkillsPage() {
     } finally { setSaving(false); }
   }
 
-  async function toggleVisibility(skillName: string, agentId: string, agentName: string) {
-    const on = (visibility[skillName] ?? []).includes(agentId);
-    try {
-      await api.toggleSkillVisibility(agentId, skillName, !on);
-      toast.success(`${on ? "取消" : "授予"}「${agentName}」可见`);
-      const ids = await api.skillVisibility(skillName);
-      setVisibility((v) => ({ ...v, [skillName]: ids }));
-    } catch (e) {
-      toast.error("操作失败：" + (e as Error).message);
-    }
-  }
-
   async function createNewSkill() {
     if (!newName.trim()) { toast.error("请填写 name"); return; }
     if (!newDesc.trim()) { toast.error("description 为必填项"); return; }
@@ -550,14 +526,9 @@ export default function SkillsPage() {
         compatibility: newCompat.trim() || undefined,
         instructions: newInst.trim() || undefined,
       });
-      // The file is already saved; binding failures must not invite a duplicate create.
-      const bindings = await Promise.allSettled(newVisibility.map(key => api.toggleSkillVisibility(key, name, true)));
-      const failed = newVisibility.filter((_, index) => bindings[index].status === "rejected");
-      if (failed.length) toast.error(`Skill 已创建，但角色绑定失败：${failed.join("、")}。请在可见性配置中重试。`);
-      else toast.success("已创建 Skill");
+      toast.success("已创建 Skill", {action:{label:"管理授权",onClick:()=>openSystemSettings("tool-access",undefined,"skills")}});
       setNewOpen(false);
       setNewName(""); setNewDesc(""); setNewLicense(""); setNewCompat(""); setNewInst("");
-      setNewVisibility([]);
       load();
     } catch (e) {
       toast.error("创建失败：" + (e as Error).message);
@@ -679,6 +650,7 @@ export default function SkillsPage() {
     <div className="flex min-w-0 flex-col gap-4 md:h-[calc(100svh-6rem)] md:min-h-[30rem]">
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-3">
         <h1>Skill</h1>
+        <Button variant="outline" size="sm" className="ml-auto" onClick={() => openSystemSettings("tool-access",undefined,"skills")}>管理资源授权</Button>
         {/* 缺口清单：agent 点名调用、但库里没有的 skill —— 直接是该补什么的依据。 */}
         {missing.length > 0 && (
           <Popover>
@@ -892,24 +864,11 @@ export default function SkillsPage() {
                   )}
                 </div>
 
-                {/* ── 左侧：可见性 ── */}
-                <div className="space-y-2 lg:min-w-0 lg:flex-1">
-                  <Label className="text-xs text-muted-foreground">可见性（按 Agent 授权）</Label>
-                  <p className="text-xs text-muted-foreground">新增授权在新会话生效；撤销会阻止后续读取。</p>
-                  <div className="space-y-2">
-                    {agents.map((a) => (
-                      <label key={a.key} className="flex cursor-pointer items-center gap-2 text-sm">
-                        <Checkbox
-                          checked={(visibility[selectedSkill.name] ?? []).includes(a.key)}
-                          onCheckedChange={() => toggleVisibility(selectedSkill.name, a.key, a.name)}
-                        />
-                        {a.name}
-                      </label>
-                    ))}
-                    {agents.length === 0 && (
-                      <span className="text-xs text-muted-foreground">（暂无 Agent）</span>
-                    )}
-                  </div>
+                {/* ── 左侧：统一授权入口 ── */}
+                <div className="flex flex-col gap-3 lg:min-w-0 lg:flex-1">
+                  <Label>Agent 授权</Label>
+                  <p className="text-sm text-muted-foreground">Skill 文件与授权分开管理，修改文件不会改变 Agent 授权。</p>
+                  <Button className="self-start" variant="outline" onClick={()=>openSystemSettings("tool-access",undefined,"skills")}>管理 Skill 授权</Button>
                 </div>
               </div>
             </div>
@@ -974,21 +933,7 @@ export default function SkillsPage() {
           <SheetHeader className="px-4 pt-4">
             <SheetTitle>新建 Skill</SheetTitle>
           </SheetHeader>
-          <Tabs defaultValue="basic" className="flex min-h-0 flex-1 flex-col">
-            <TabsList className="mx-4 mt-3 shrink-0 justify-start">
-              <TabsTrigger value="basic">基本信息</TabsTrigger>
-              <TabsTrigger value="visibility">
-                可见性
-                {newVisibility.length > 0 && (
-                  <span className="ml-1.5 rounded-md bg-primary px-1.5 py-0.5 text-[10px] leading-none text-primary-foreground">
-                    {newVisibility.length}
-                  </span>
-                )}
-              </TabsTrigger>
-            </TabsList>
-
-            {/* 基本信息 */}
-            <TabsContent value="basic" className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-4 pt-4 data-[state=inactive]:hidden">
+          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-4 pt-4">
               <div className="grid gap-1.5">
                 <Label htmlFor="sk-name">名称 <span className="text-destructive">*</span></Label>
                 <Input id="sk-name" placeholder="sqli-deepdive" value={newName} onChange={(e) => setNewName(e.target.value)} />
@@ -1017,30 +962,7 @@ export default function SkillsPage() {
                   placeholder={"## 执行方法\n\n1. 先探测错误\n2. 区分盲注类型\n\n脚本放 scripts/ 目录。"}
                   value={newInst} onChange={(e) => setNewInst(e.target.value)} />
               </div>
-            </TabsContent>
-
-            {/* 可见性 */}
-            <TabsContent value="visibility" className="overflow-y-auto px-4 pb-4 pt-4 data-[state=inactive]:hidden">
-              <p className="mb-3 text-xs text-muted-foreground">选中的 Agent 创建后即可见此 Skill。</p>
-              {agents.length === 0 ? (
-                <p className="text-xs text-muted-foreground">（暂无 Agent）</p>
-              ) : (
-                <div className="flex flex-col gap-2">
-                  {agents.map((a) => (
-                    <label key={a.key} className="flex cursor-pointer items-center gap-2 text-sm">
-                      <Checkbox
-                        checked={newVisibility.includes(a.key)}
-                        onCheckedChange={(on) =>
-                          setNewVisibility((cur) => on ? [...cur, a.key] : cur.filter((id) => id !== a.key))
-                        }
-                      />
-                      {a.name}
-                    </label>
-                  ))}
-                </div>
-              )}
-            </TabsContent>
-          </Tabs>
+          </div>
 
           <SheetFooter className="flex-row justify-end gap-2 border-t px-4 py-3">
             <Button variant="outline" onClick={() => setNewOpen(false)}>取消</Button>

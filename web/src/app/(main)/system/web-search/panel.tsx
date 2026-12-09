@@ -389,9 +389,9 @@ export default function WebSearchPanel() {
           </Field>
           <Field>
             <FieldLabel>Agent 使用权限</FieldLabel>
-            <FieldDescription>权限统一在「工具授权」中管理，保存此页不会修改 Agent 授权。</FieldDescription>
+            <FieldDescription>权限统一在「资源授权」中管理，保存此页不会修改 Agent 授权。</FieldDescription>
             <Button variant="outline" className="self-start" onClick={() => openSystemSettings("tool-access")}>
-              管理工具授权
+              管理资源授权
             </Button>
             {settings && (
               <FieldDescription role="status">
@@ -402,7 +402,7 @@ export default function WebSearchPanel() {
                         .filter(([role]) => settings.effective_agent_roles.includes(role))
                         .map(([, name]) => name)
                         .join("、")}`
-                    : "尚无可调用的 Agent，请前往工具授权开启搜索工具"}
+                    : "尚无可调用的 Agent，请前往资源授权开启搜索工具"}
               </FieldDescription>
             )}
           </Field>

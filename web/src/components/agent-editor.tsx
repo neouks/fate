@@ -26,23 +26,22 @@ import {
 } from "@/components/ui/dialog";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Markdown } from "@/components/markdown";
+import { openSystemSettings } from "@/lib/system-settings";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import type { Agent, AgentDetail, AgentTrigger, PromptVar, PromptVersion, SkillItem, Tool } from "@/lib/types";
+import type { Agent, AgentDetail, AgentTrigger, PromptVar, PromptVersion, Tool } from "@/lib/types";
 
 // AgentEditor is the tabbed editor for one agent in the agents-page drawer.
 export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?: () => void }) {
   const [detail, setDetail] = React.useState<AgentDetail | null>(null);
   const [versions, setVersions] = React.useState<PromptVersion[]>([]);
   const [variables, setVariables] = React.useState<PromptVar[]>([]);
-  const [skills, setSkills] = React.useState<SkillItem[]>([]);
   const [loaded, setLoaded] = React.useState(false);
   const [loadError, setLoadError] = React.useState("");
   const [viewVer, setViewVer] = React.useState<PromptVersion | null>(null);
   const [diffVer, setDiffVer] = React.useState<PromptVersion | null>(null);
 
   const [prompt, setPrompt] = React.useState("");
-  const [skillVisible, setSkillVisible] = React.useState<string[]>([]);
   const [maxTurns, setMaxTurns] = React.useState("0");
   const [runSecs, setRunSecs] = React.useState(agentKey === "worker" ? "2400" : "600");
   // "" = 跟随(未绑定)；否则为 profile id 字符串
@@ -59,9 +58,6 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   const [ttTurns, setTtTurns] = React.useState("0");
   const [ttTurnsDefault, setTtTurnsDefault] = React.useState(5);
 
-  React.useEffect(() => {
-    api.skills().then(setSkills).catch(() => {});
-  }, []);
   const reload = React.useCallback(() => {
     setLoaded(false);
     setLoadError("");
@@ -72,7 +68,6 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
         setPrompt(d.prompt ?? "");
         setVariables(d.variables ?? []);
         setVersions(d.versions ?? []);
-        setSkillVisible(d.visibility?.skill ?? []);
         setMaxTurns(String(d.agent?.max_turns ?? 0));
         setRunSecs(String(d.agent?.run_seconds ?? (agentKey === "worker" ? 2400 : 600)));
         setLlmProfileId(d.agent?.llm_profile_id != null ? String(d.agent.llm_profile_id) : "");
@@ -168,18 +163,6 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
       toast.error("保存失败：" + (e as Error).message);
     }
   }
-  async function toggleSkill(name: string) {
-    const previous = skillVisible;
-    const next = previous.includes(name) ? previous.filter(item => item !== name) : [...previous, name];
-    setSkillVisible(next);
-    try {
-      await api.setAgentSkills(agentKey, next);
-      onSaved?.();
-    } catch (e) {
-      setSkillVisible(previous);
-      toast.error("保存 Skill 绑定失败：" + (e as Error).message);
-    }
-  }
 
   if (!loaded) return <p role="status" className="p-6 text-center text-sm text-muted-foreground">正在加载 Agent 配置…</p>;
   if (!detail) {
@@ -198,7 +181,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
       <TabsList className="mx-4 mt-2 w-fit">
         <TabsTrigger value="prompt">配置与提示词</TabsTrigger>
         <TabsTrigger value="wrapup">收尾提示词</TabsTrigger>
-        <TabsTrigger value="skill">Skill</TabsTrigger>
+        <TabsTrigger value="resources">资源授权</TabsTrigger>
         {isCustom && <TabsTrigger value="triggers">触发</TabsTrigger>}
       </TabsList>
 
@@ -470,18 +453,14 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
         </div>
       </TabsContent>
 
-      {/* Skill 可见性 */}
-      <TabsContent value="skill" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-        <p className="text-muted-foreground mb-3 text-xs">勾选此 Agent 可见的 Skill。新增授权在新会话生效；撤销会阻止后续读取。</p>
-        <div className="grid gap-2">
-          {skills.map((s) => (
-            <label key={s.name} className="flex items-center gap-2 rounded-md border p-2 text-sm">
-              <Checkbox checked={skillVisible.includes(s.name)} onCheckedChange={() => toggleSkill(s.name)} />
-              <span className="font-mono text-xs">{s.name}</span>
-              {s.description && <span className="text-muted-foreground ml-auto truncate text-xs">{s.description}</span>}
-            </label>
-          ))}
-          {skills.length === 0 && <span className="text-muted-foreground text-xs">（暂无 Skill）</span>}
+      <TabsContent value="resources" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
+        <div className="flex flex-col gap-4">
+          <p className="text-muted-foreground text-sm">此 Agent 的工具、MCP 服务和 Skill 在资源授权中统一管理，适用于全部任务与会话。</p>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" onClick={()=>openSystemSettings("tool-access",agentKey,"tools")}>工具授权</Button>
+            <Button variant="outline" onClick={()=>openSystemSettings("tool-access",agentKey,"mcp")}>MCP 服务授权</Button>
+            <Button variant="outline" onClick={()=>openSystemSettings("tool-access",agentKey,"skills")}>Skill 授权</Button>
+          </div>
         </div>
       </TabsContent>
 

@@ -436,9 +436,9 @@ export default function MCPPage() {
               <FieldLabel htmlFor="mcp-enabled">启用服务器（即时保存）</FieldLabel>
             </Field>
             <Field>
-              <FieldLabel>Agent 工具授权</FieldLabel>
-              <FieldDescription>服务器和单个工具的使用权限统一在「工具授权」管理。</FieldDescription>
-              <Button variant="outline" onClick={() => openSystemSettings("tool-access")}>管理工具授权</Button>
+              <FieldLabel>Agent 资源授权</FieldLabel>
+              <FieldDescription>MCP 按服务授权，在「资源授权」中选择允许使用此服务的 Agent。</FieldDescription>
+              <Button variant="outline" onClick={() => { setOpen(false); openSystemSettings("tool-access",undefined,"mcp"); }}>管理资源授权</Button>
             </Field>
           </>
         )}
@@ -538,6 +538,8 @@ export default function MCPPage() {
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1>MCP</h1>
+        <div className="flex flex-wrap gap-2">
+        <Button variant="outline" onClick={() => openSystemSettings("tool-access",undefined,"mcp")}>管理资源授权</Button>
         <Button
           variant="outline"
           onClick={() => {
@@ -548,6 +550,7 @@ export default function MCPPage() {
           <FileJsonIcon data-icon="inline-start" />
           导入 JSON
         </Button>
+        </div>
       </div>
       {loadError && (
         <Alert variant="destructive">

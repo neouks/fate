@@ -65,7 +65,7 @@ export const sidebarItems: NavGroup[] = [
 export const systemSettingsItems: { key: SystemSettingKey; label: string; icon: LucideIcon }[] = [
   { key: "llm", label: "模型配置", icon: Brain },
   { key: "agents", label: "Agent", icon: Bot },
-  { key: "tool-access", label: "工具授权", icon: ShieldCheck },
+  { key: "tool-access", label: "资源授权", icon: ShieldCheck },
   { key: "web-search", label: "网络搜索", icon: Globe },
   { key: "logs", label: "系统日志", icon: ScrollText },
   { key: "settings", label: "系统配置", icon: Settings2 },
