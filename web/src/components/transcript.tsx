@@ -393,8 +393,7 @@ function ThinkingBlock({
           title={preview || "思考过程"}
         >
           <Lightbulb aria-hidden="true" />
-          <span className="conversation-thinking-label">思考过程</span>
-          {!open && <span className="conversation-thinking-preview">{preview || "…"}</span>}
+          {!open && <span className="conversation-thinking-preview truncate">{preview || "…"}</span>}
           <span className="conversation-thinking-action">{open ? "收起" : "展开"}</span>
           <ChevronDown className="conversation-thinking-chevron" aria-hidden="true" />
         </CollapsibleTrigger>

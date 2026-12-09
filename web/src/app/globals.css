@@ -685,7 +685,7 @@ body { --font-mono: var(--font-jetbrains-mono), ui-monospace, monospace; }
   border-radius: 7px;
 }
 .conversation-thinking {
-  padding: 6px 10px;
+  padding: 4px 8px;
   background: var(--conversation-bg);
   color: var(--conversation-muted);
   font: 11px/1.5 var(--font-mono), monospace;
@@ -699,14 +699,15 @@ body { --font-mono: var(--font-jetbrains-mono), ui-monospace, monospace; }
   text-align: start;
   cursor: pointer;
 }
-.conversation-thinking-trigger { flex: 1; width: 100%; min-height: 28px; }
-.conversation-thinking-label, .conversation-thinking-action { flex: none; }
-.conversation-thinking-preview { flex: 1; }
+.conversation-thinking-trigger { flex: 1; width: 100%; min-height: 20px; }
+.conversation-thinking-action { flex: none; }
+.conversation-thinking-preview { flex: 1; min-width: 0; }
 .conversation-thinking-action { margin-left: auto; }
 .conversation-thinking-trigger svg { width: 14px; height: 14px; flex: none; }
+.conversation-thinking-trigger .lucide-lightbulb { color: #b18406; fill: rgb(250 204 21 / 18%); }
 .conversation-thinking-chevron { transition: transform .15s; }
 .conversation-thinking-trigger[data-state="open"] .conversation-thinking-chevron { transform: rotate(180deg); }
-.conversation-thinking-content { min-width: 0; padding-top: 8px; overflow-wrap: anywhere; }
+.conversation-thinking-content { min-width: 0; padding-top: 6px; overflow-wrap: anywhere; }
 .conversation-clock { flex: none; margin-left: auto; color: var(--conversation-dim); font-variant-numeric: tabular-nums; }
 .conversation-tool {
   border-color: rgb(34 197 94 / 25%);
