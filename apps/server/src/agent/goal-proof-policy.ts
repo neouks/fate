@@ -21,4 +21,4 @@ export function normalizeGoalProofInstructions(text: string): string {
   for (const [before, after] of replacements) text = text.replaceAll(before, after);
   return text;
 }
-export const GOAL_PROOF_PROTOCOL = '【目标证明与发现上报协议】每个达成目标必须单独整理目标达成 finding。调用 prove_goal 必填 completion_report：summary、steps（action、observation、evidence_node_ids）、result、limitations。先读取已有原始证据，按实际过程说明如何达成、得到什么结果以及结论边界；不得只给一句成功结论，也不得编造步骤。宿主在同一事务中先保存独立 finding 和完整原始证据，再标记 met，回执包含 completion_finding_id。保存失败或缺少报告时目标和任务均不能完成，人工状态修改也不能绕过。AND 全部目标、OR 任一目标满足此要求后才能收官。仅整理已有材料无需重新探测；历史“不必整理 finding/直接证明即可”的说明已失效。';
+export const GOAL_PROOF_PROTOCOL = '【当前目标证明接口】prove_goal 只需 goal_id、evidence_node_id，可用 note 说明已有事实或发现为何满足目标。校验成功后直接关联证据并标记 met，不再要求 completion_report，也不创建额外目标达成 finding；历史会话中的旧报告要求已停用。AND 全部目标、OR 任一目标通过后可自动完成，以 completion_satisfied 为准。用户手工标记任务完成直接生效，不受目标验收、报告或执行租约限制；不要据此把未验证目标记为 met。';

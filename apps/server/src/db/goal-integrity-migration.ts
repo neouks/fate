@@ -90,23 +90,6 @@ CREATE OR REPLACE FUNCTION goal_acceptance_valid(p_id BIGINT) RETURNS BOOLEAN LA
   AND (p.method='coverage' OR COALESCE(e.payload->>'observation_type','observed')<>'negative')
   AND COALESCE(e.payload->>'acceptance_status','')<>'unverified'
   AND exploration_node_readable(e.exploration_id,e.id)
-  AND EXISTS(SELECT 1 FROM findings f JOIN exploration_nodes report_node ON report_node.id=f.node_id
-   WHERE f.id=p.completion_finding_id AND f.task_id=p.task_id AND f.goal_id=p.goal_id
-   AND report_node.exploration_id=t.exploration_id AND report_node.kind='finding' AND report_node.state='confirmed'
-   AND f.status NOT IN ('false_positive','ignored','duplicate')
-   AND length(trim(f.report))>0 AND length(trim(f.evidence))>0 AND f.report_evidence_version=f.evidence_version
-   AND f.goal_completion->>'report_hash'=md5(f.report) AND f.goal_completion->>'evidence_hash'=md5(f.evidence)
-   AND f.goal_completion->>'goal_hash'=p.goal_hash
-   AND f.goal_completion->>'evidence_node_id'=p.evidence_id::text
-   AND length(trim(f.goal_completion->>'summary'))>0 AND length(trim(f.goal_completion->>'result'))>0
-   AND length(trim(f.goal_completion->>'limitations'))>0
-   AND jsonb_array_length(f.goal_completion->'steps')>0 AND jsonb_array_length(f.goal_completion->'references')>0
-   AND EXISTS(SELECT 1 FROM jsonb_array_elements(f.goal_completion->'references') ref WHERE ref->>'node_id'=p.evidence_id::text AND ref->>'hash'=p.evidence_hash)
-   AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(f.goal_completion->'references') ref
-    WHERE goal_evidence_hash((ref->>'node_id')::bigint) IS DISTINCT FROM ref->>'hash'
-     OR NOT EXISTS(SELECT 1 FROM exploration_nodes source JOIN tasks owner ON owner.exploration_id=source.exploration_id
-      WHERE source.id=(ref->>'node_id')::bigint AND owner.deleted_at IS NULL AND exploration_node_readable(source.exploration_id,source.id)
-       AND (owner.id=t.id OR EXISTS(SELECT 1 FROM task_relations r WHERE r.task_id=t.id AND r.source_task_id=owner.id)))))
   AND (e.exploration_id=t.exploration_id OR EXISTS(SELECT 1 FROM task_relations r JOIN tasks s ON s.id=r.source_task_id
     WHERE r.task_id=t.id AND s.exploration_id=e.exploration_id AND s.deleted_at IS NULL))
   AND (p.method='evidence' OR (p.coverage=goal_coverage_snapshot(p.task_id)
@@ -142,7 +125,7 @@ $$;
 CREATE OR REPLACE FUNCTION change_task_goal_operator() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF NEW.goal_operator IS NOT DISTINCT FROM OLD.goal_operator THEN RETURN NEW; END IF;
- IF NEW.status='done' AND NOT EXISTS(SELECT 1 FROM task_goal_progress(NEW.exploration_id)
+ IF NEW.status='done' AND NOT NEW.manual_completed AND NOT EXISTS(SELECT 1 FROM task_goal_progress(NEW.exploration_id)
    WHERE goal_rule_satisfied(total,met,ready,NEW.goal_operator)) THEN
   NEW.status:='needs_attention'; NEW.completed_at:=NULL; NEW.queued:=false;
   NEW.status_reason:='目标完成条件已变更，等待重新核验';
@@ -161,9 +144,9 @@ CREATE TRIGGER task_goal_operator_change BEFORE UPDATE OF goal_operator ON tasks
 CREATE OR REPLACE FUNCTION guard_task_success() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF NEW.status<>'done' THEN NEW.manual_completed:=false; END IF;
- IF NEW.status='done' AND NOT EXISTS(
+ IF NEW.status='done' AND NOT NEW.manual_completed AND NOT EXISTS(
   SELECT 1 FROM task_goal_progress(NEW.exploration_id) WHERE goal_rule_satisfied(total,met,ready,NEW.goal_operator))
- THEN RAISE EXCEPTION '目标完成条件尚未满足或缺少有效的目标达成 finding，请先整理过程与证据并调用 prove_goal' USING ERRCODE='23514'; END IF;
+ THEN RAISE EXCEPTION '目标完成条件尚未满足，请按实际证据调用 prove_goal' USING ERRCODE='23514'; END IF;
  RETURN NEW;
 END $$;
 DROP TRIGGER IF EXISTS task_success_guard ON tasks;
@@ -176,7 +159,7 @@ BEGIN
  IF (CASE WHEN TG_OP='DELETE' THEN OLD.kind ELSE NEW.kind END)<>'goal' THEN RETURN NULL; END IF;
  WITH previous AS (SELECT id,status FROM tasks WHERE exploration_id=eid AND status IN ('done','failed','timeout')), changed AS (
   UPDATE tasks SET status='needs_attention',status_reason='目标已变更，旧完成结论失效；等待重新核验',paused=false,queued=false,completed_at=NULL
-  WHERE exploration_id=eid AND status IN ('done','failed','timeout') AND deleted_at IS NULL RETURNING id
+  WHERE exploration_id=eid AND status IN ('done','failed','timeout') AND NOT manual_completed AND deleted_at IS NULL RETURNING id
  ) INSERT INTO task_state_corrections(task_id,old_status,new_status,reason)
  SELECT changed.id,previous.status,'needs_attention','目标变更，不自动恢复执行' FROM changed JOIN previous USING(id);
  RETURN NULL;
@@ -186,6 +169,7 @@ CREATE TRIGGER goal_change_invalidates_success AFTER INSERT OR UPDATE OF payload
  FOR EACH ROW EXECUTE FUNCTION invalidate_completed_task_goals();
 CREATE OR REPLACE FUNCTION task_display_status(p_task BIGINT) RETURNS TEXT LANGUAGE sql STABLE AS $$
  SELECT CASE
+ WHEN t.status='done' AND t.manual_completed THEN 'done'
  WHEN EXISTS(SELECT 1 FROM runtime_task_commands c WHERE c.task_id=t.id AND c.command='pause' AND c.status='pending') THEN 'pausing'
  WHEN t.paused THEN 'paused'
  WHEN t.status='done' AND NOT task_goals_satisfied(t.exploration_id) THEN 'needs_attention'
@@ -195,8 +179,8 @@ CREATE OR REPLACE FUNCTION task_display_status(p_task BIGINT) RETURNS TEXT LANGU
  ELSE t.status END FROM tasks t WHERE t.id=p_task;
 $$;
 CREATE OR REPLACE FUNCTION task_display_reason(p_task BIGINT) RETURNS TEXT LANGUAGE sql STABLE AS $$
- SELECT CASE WHEN t.status='done' AND NOT task_goals_satisfied(t.exploration_id) THEN '缺少有效的目标达成发现或证明已失效，请整理执行过程与证据后重新验收'
- WHEN t.status='done' AND t.manual_completed THEN '人工标记完成；目标达成发现与证据已保存' WHEN task_display_status(t.id)='needs_attention' THEN COALESCE(NULLIF(t.status_reason,''),
+ SELECT CASE WHEN t.status='done' AND t.manual_completed THEN '用户手工标记完成'
+ WHEN t.status='done' AND NOT task_goals_satisfied(t.exploration_id) THEN '目标证明已失效，请按实际证据重新验收' WHEN task_display_status(t.id)='needs_attention' THEN COALESCE(NULLIF(t.status_reason,''),
   '当前没有有效执行租约，等待处理') ELSE '' END
  FROM tasks t WHERE t.id=p_task;
 $$;

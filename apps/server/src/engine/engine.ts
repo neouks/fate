@@ -1017,8 +1017,14 @@ export class Engine {
       throw Object.assign(new Error('无效任务状态'),{statusCode:400});
     const task=await this.db.tasks().getTask(taskID);
     if(!task)throw Object.assign(new Error('任务不存在'),{statusCode:404});
-    if(status==='done'&&!(await this.db.query('SELECT task_goals_satisfied($1) satisfied',[task.exploration_id])).rows[0]?.satisfied)
-      throw Object.assign(new Error('不能标记完成：目标验收未通过或缺少目标达成 finding，请先让主 Agent 整理执行过程与证据'),{statusCode:409});
+    if(status==='done'){
+      // Persist the user's decision first. Slow or remote executors cannot
+      // reject completion; durable terminal state fences their next operation.
+      await this.coordinator.setManualStatus(taskID,'done');
+      void (this.rt(taskID)?this.stop(taskID):this.stopMainChat(taskID)).catch(error=>this.emitActivity(taskID,{worker:'system',kind:'status',isError:true,
+        summary:`任务已手工完成；执行器停止清理待重试：${String(error)}`}));
+      return;
+    }
     if(status==='running'){
       await this.admitTask(taskID);
       await this.db.exploration(task.exploration_id).appendActivity({worker:'system',kind:'status',summary:'用户恢复任务运行',metadata:{event_type:'lifecycle',source:'user',status:'running'}});

@@ -3,7 +3,7 @@ import type {Database} from '../db/index.js';
 
 export const PLANNER_CONVERGENCE_POLICY='planner-evidence-convergence-v1';
 export const CONVERGENCE_ADD_INTENT_HINT='派前核对已保存结论与 scope；已充分回答目标时不再派同方向复核。只有影响用户目标判定的具体证据缺口、矛盾、条件变化或用户明确复测要求才补派，在 objective/acceptance 说明受影响对象、缺口与停止条件并用 basis 引用依据。未受影响对象沿用已有结论，契约明确无需复测；不附带“如需顺便复核其他对象”的可选验收项。扩大复核须有影响共同前提的新观测依据。整理成一条事实/正式 finding、假设隐藏入口或重复独立取样均不单独构成派单理由。';
-export const CONVERGENCE_PROVE_GOAL_HINT='用仍获授权的 confirmed 事实或漏洞证明目标；证据校验且 completion_report 保存为独立目标达成 finding 后才标记 met。必填 summary、steps（action、observation、evidence_node_ids）、result、limitations。量化覆盖或数量仅在用户目标明确要求时核对。多个事实可共同支持判断，note 说明引用关系，不为合并报告重新探测。以返回的 met/all_goals_met 判断是否达成，证据失效后重新核对。';
+export const CONVERGENCE_PROVE_GOAL_HINT='用仍获授权的 confirmed 事实或漏洞证明目标；证据校验成功后关联目标并标记 met，无需额外生成目标达成报告。量化覆盖或数量仅在用户目标明确要求时核对。多个事实可共同支持判断，note 说明引用关系，不为合并报告重新探测。以返回的 met/all_goals_met 判断是否达成，证据失效后重新核对。';
 
 /** Bounded, authorized evidence index, refreshed on every PI request and after restore.
  * These are observations, not an automatic semantic acceptance or execution gate. */
@@ -28,7 +28,7 @@ export async function plannerConvergenceState(db:Database,taskID:number,expID:nu
     AND (n.payload->>'from_intent'=ANY($2::text[]) OR n.payload->>'from_intent' IS NULL)
     AND exploration_node_readable($1,n.id) ORDER BY n.id DESC LIMIT $3`,[expID,work.map(w=>String(w.id)),options.forPrompt?6:24,options.assetIDs??null])).rows;
   return {policy:PLANNER_CONVERGENCE_POLICY,goals,recent_work:work,observations,
-    guidance:'这是有界的证据与范围索引，不自动判定充分性。结合用户目标及完整证据；scope 的未知边界不自动生成新目标。prove_goal 保存目标达成 finding 并校验成功才达成，证据变化后重新核对。缺失关键数据或新矛盾仍须补全。',
+    guidance:'这是有界的证据与范围索引，不自动判定充分性。结合用户目标及完整证据；scope 的未知边界不自动生成新目标。prove_goal 关联原始事实或发现并校验成功才达成，证据变化后重新核对。缺失关键数据或新矛盾仍须补全。',
     read_more:'context_search/context_get 读取未展示的事实、漏洞与原文；不要为整理已有证据派新 Worker'};
 }
 

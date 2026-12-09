@@ -85,7 +85,7 @@ export function mandatoryToolContract(name: string, description: string): string
 export function describeToolContract(name: string, description: string): string {
   description = mandatoryToolContract(name, description);
   if (name === 'asset_search') return description + ' DSL 可用 tested==true 或 tested==false 筛选任务覆盖状态，与 untested 共享角色权限及覆盖度开关。';
-  if (name === 'prove_goal') return description + ' 每次只证明一项目标，必填 completion_report（summary、steps[{action,observation,evidence_node_ids}]、result、limitations）。宿主先保存独立目标达成 finding，再标记 met；失败不允许完成。以 completion_finding_id、met/completion_satisfied 回执为准；AND 全部目标、OR 任一目标完成即可。';
+  if (name === 'prove_goal') return description + ' 每次只证明一项目标，引用已有事实或发现，由 note 说明依据；不生成额外报告。以 met/completion_satisfied 回执为准；AND 全部目标、OR 任一目标完成即可。';
   if (name === 'dispatch_intents') return description + ' 提交非空 intent_ids；仅用户明确要求批量下发时传 all_open: true。';
   if (name === 'record_fact') return description.replaceAll('缺项仍保存但不计覆盖','缺少资产关联不计覆盖').replaceAll('缺少资产或 scope 时仍保存但不计覆盖','缺少资产关联不计覆盖')
     + ' 每条必填 evidence、observation_type、scope.tested/not_tested/limitations；未知条件如实标未知，summary 不得超出已测条件。confirmed 仅表示报告保存，不代表宿主核实语义。不得提交历史压缩占位符或猜测编号。批量逐项核对回执。';
