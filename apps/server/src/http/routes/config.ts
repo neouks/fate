@@ -83,7 +83,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
     if('schema' in b && catalogRow.kind==='builtin')return reply.code(400).send({error:'内置工具参数由代码定义，只读'});
     if('description' in b && typeof b.description!=='string')return reply.code(400).send({error:'description 必须为字符串'});
     if('enabled' in b && typeof b.enabled!=='boolean')return reply.code(400).send({error:'enabled 必须为布尔值'});
-    if('agents' in b)return reply.code(400).send({error:'请在工具授权中管理 Agent 绑定'});
+    if('agents' in b)return reply.code(400).send({error:'请在资源授权中管理 Agent 绑定'});
     const sets: string[] = [];
     const params: unknown[] = [];
     if (typeof b["description"] === "string") { params.push(b["description"]); sets.push(`description=$${params.length}`); }

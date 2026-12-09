@@ -9,7 +9,7 @@ export function registerWebSearchRoutes(app: FastifyInstance) {
   app.get('/api/settings/web-search', () => webSearchSettings(app.db));
   app.put('/api/settings/web-search', async (req, reply) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
-    if ('agent_roles' in body) return reply.code(400).send({ error: '请在工具授权中管理 Agent 的网络搜索权限' });
+    if ('agent_roles' in body) return reply.code(400).send({ error: '请在资源授权中管理 Agent 的网络搜索权限' });
     let effective: WebAccessConfig | undefined;
     try {
       await app.db.transaction(async db => {

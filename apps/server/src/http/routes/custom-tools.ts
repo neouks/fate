@@ -28,7 +28,7 @@ interface CustomToolInput {
 
 /** 从请求体解析自定义工具字段（宽松：缺省按零值）。 */
 async function parseToolBody(b: Record<string, unknown>): Promise<CustomToolInput | { error: string }> {
-  if('agents' in b)return {error:'请在工具授权中管理 Agent 绑定'};
+  if('agents' in b)return {error:'请在资源授权中管理 Agent 绑定'};
   const key = typeof b["key"] === "string" ? b["key"].trim() : "";
   if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(key)) return { error: "名称支持大小写字母、数字、下划线、点和连字符，不能以点或连字符开头，最多 128 字符" };
   const kind = String(b["kind"] ?? "bash");

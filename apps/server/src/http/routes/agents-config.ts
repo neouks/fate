@@ -117,7 +117,7 @@ export function registerAgentConfigRoutes(app: FastifyInstance): void {
     const agent = await agentOr404(reply, key);
     if (!agent) return reply;
     const b = (req.body ?? {}) as Record<string, unknown>;
-    if ("web_search" in b || "interactive_shell" in b) return reply.code(400).send({ error: "请在工具授权中管理工具能力" });
+    if ("web_search" in b || "interactive_shell" in b) return reply.code(400).send({ error: "请在资源授权中管理工具能力" });
     const sets: string[] = [];
     const params: unknown[] = [];
 

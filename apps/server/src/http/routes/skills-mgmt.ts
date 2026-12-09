@@ -1,3 +1,4 @@
+import {replaceAgentSkills,updateAgentToolAccess} from './agent-tool-access.js';
 import {roleSupportsMcp} from '../../agent/resource-policy.js';
 import {resourceUsageDetail} from '../../db/resource-usage.js';
 // 批次 C2：skills 管理面（文件树读写/上传解包/目录/用量/缺口）+ 可见性（MCP 资源 + Skill）。
@@ -399,31 +400,8 @@ export function registerSkillMgmtRoutes(app: FastifyInstance): void {
     const b = (req.body ?? {}) as Record<string, unknown>;
     const agent = await db().platform().getAgentByKey(key);
     if (!agent) return reply.code(404).send({ error: `agent ${key} 不存在` });
-    if('mcp' in b)return reply.code(400).send({error:'请在工具授权中管理 MCP 绑定'});
-    if(!Array.isArray(b.skill)||b.skill.some(name=>typeof name!=='string'||!name.trim()))return reply.code(400).send({error:'skill 必须为非空名称组成的数组'});
-    const skill = Array.isArray(b["skill"])
-      ? [...new Set(b["skill"].map((v) => String(v)).filter((s) => s !== ""))]
-      : [];
-    const client = await db().pool.connect();
-    try {
-      await client.query("BEGIN");
-      const owner=await client.query("SELECT id FROM agents WHERE id=$1 FOR UPDATE",[agent.id]);
-      if(!owner.rowCount)throw Object.assign(new Error("Agent 不存在或已删除"),{statusCode:404});
-      await client.query(`DELETE FROM agent_skill_visibility WHERE agent_id=$1`, [agent.id]);
-      for (const name of skill) {
-        await client.query(
-          `INSERT INTO agent_skill_visibility(agent_id, skill_name, enabled) VALUES ($1,$2,true)
-           ON CONFLICT (agent_id, skill_name) DO UPDATE SET enabled=true`,
-          [agent.id, name],
-        );
-      }
-      await client.query("COMMIT");
-    } catch (err) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      throw err;
-    } finally {
-      client.release();
-    }
+    if('mcp' in b)return reply.code(400).send({error:'请在资源授权中管理 MCP 服务'});
+    await replaceAgentSkills(db(),key,b.skill,app.skillsRoot);
     return { ok: true };
   });
 
@@ -452,17 +430,8 @@ export function registerSkillMgmtRoutes(app: FastifyInstance): void {
 
   app.post("/api/visibility/skill/toggle", async (req, reply) => {
     const b = (req.body ?? {}) as Record<string, unknown>;
-    const agentID = String(b["agent_id"] ?? "");
-    const skillName = String(b["skill_name"] ?? "");
-    const visible = b["visible"] === true;
-    if (skillName === "") return reply.code(400).send({ error: "skill_name 不能为空" });
-    const agent = await db().platform().getAgentByKey(agentID);
-    if (!agent) return reply.code(404).send({ error: `agent ${agentID} 不存在` });
-    await db().query(
-      `INSERT INTO agent_skill_visibility(agent_id, skill_name, enabled) VALUES ($1,$2,$3)
-       ON CONFLICT (agent_id, skill_name) DO UPDATE SET enabled=EXCLUDED.enabled`,
-      [agent.id, skillName, visible],
-    );
+    if(typeof b.agent_id!=='string'||typeof b.visible!=='boolean')return reply.code(400).send({error:'agent_id 和 visible 无效'});
+    await updateAgentToolAccess(db(),b.agent_id,{changes:[{kind:'skill',name:b.skill_name,enabled:b.visible}]},app.skillsRoot);
     return { ok: true };
   });
 }

@@ -1,3 +1,4 @@
+import {mcpAccess} from './mcp-access.js';
 import {MCP_RESOURCE_TOOLS} from '../pi/platform-mcp.js';
 import type { Database } from "../db/index.js";
 import type { AgentRunnerOptions } from "../pi/runner.js";
@@ -50,10 +51,9 @@ export async function roleResources(db: Database, role: string, skillsDir?: stri
   const servers = await db.platform().listMCP();
   const mcpEntries = servers.filter((server) => server.enabled).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:a.id-b.id).flatMap((server) => {
     const rows = visibility.rows.filter((v) => Number(v.resource_id) === server.id);
-    const service=rows.find((v)=>!v.mcp_tool_name);
-    if(service?.enabled===false)return [];
-    const all = service?.enabled === true;
-    if (!all && !rows.some((v) => v.enabled && v.mcp_tool_name)) return [];
+    const access=mcpAccess(rows);
+    if(access.scope==='none')return [];
+    const all=access.mode==='all';
     const config: Record<string, unknown> = {
       transport: server.transport, insecure: server.insecure,
       ...(server.transport === "stdio" ? { command: server.command, args: server.args, env: server.env }

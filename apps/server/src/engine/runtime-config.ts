@@ -1,3 +1,4 @@
+import {assertMcpAccess} from '../agent/mcp-access.js';
 import {customToolUsageCatalog} from '../db/custom-tool-usage.js';
 import {seriesRuntimeToolPrompt} from '../agent/series-exact-prompts.js';
 import {waitForHumanInput,interruptHumanInputs,reconcileHumanInputs} from '../db/human-input.js';
@@ -127,16 +128,7 @@ async function createAdmittedRunner(db:Database,taskID:number,role:string,option
   },
   mcpGuard:async(server,method,tool)=>{
    if(method.startsWith('notifications/')||method==='ping')return;
-   const discovery=['initialize','tools/list'].includes(method);
-   const allowed=await db.query(`SELECT 1 FROM mcp_servers m JOIN agents a ON a.key=$1
-    WHERE m.name=$2 AND m.enabled AND a.enabled
-    AND NOT EXISTS(SELECT 1 FROM agent_visibility v WHERE v.agent_id=a.id AND v.resource_kind='mcp' AND v.resource_id=m.id AND v.mcp_tool_name='' AND NOT v.enabled)
-    AND (
-      ($4::boolean AND EXISTS(SELECT 1 FROM agent_visibility v WHERE v.agent_id=a.id AND v.resource_kind='mcp' AND v.resource_id=m.id AND v.enabled))
-      OR ($5::boolean AND EXISTS(SELECT 1 FROM agent_visibility v WHERE v.agent_id=a.id AND v.resource_kind='mcp' AND v.resource_id=m.id AND v.enabled AND v.mcp_tool_name=$3))
-      OR (EXISTS(SELECT 1 FROM agent_visibility v WHERE v.agent_id=a.id AND v.resource_kind='mcp' AND v.resource_id=m.id AND v.enabled AND v.mcp_tool_name='')
-       AND NOT EXISTS(SELECT 1 FROM agent_visibility v WHERE v.agent_id=a.id AND v.resource_kind='mcp' AND v.resource_id=m.id AND NOT v.enabled AND v.mcp_tool_name=$3)))`,[role,server,tool??'',discovery,method==='tools/call']);
-   if(!allowed.rowCount)throw new Error('MCP 服务或工具已禁用或解除角色绑定');
+   await assertMcpAccess(db,role,server,method,tool);
    await options.mcpGuard?.(server,method,tool);
   }});
  Object.assign(effective,{run_kind:options.runtimeKind??'agent',tools_observed_at:new Date().toISOString(),context_policy:options.contextPolicy,active_tools:runner.activeToolNames,prompt_diagnostics:runner.promptDiagnostics,prompt_source:configured.prompt_source,prompt_version:configured.prompt_version});
