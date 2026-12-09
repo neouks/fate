@@ -4,7 +4,7 @@ import {toolFailureLimit} from './tool-failure-policy.js';
 import {SDK_NATIVE_TOOLS,nativeToolRejection} from '../agent/native-tools.js';
 import {webAccessLifecycle} from '../search/web-access-host.js';
 import {WORKER_FACT_GUIDANCE} from '../agent/worker-fact-policy.js';
-import {humanInputUI,maskedHumanResult,type HumanInputHandler} from './human-input.js';
+import {humanInputUI,type HumanInputHandler} from './human-input.js';
 import {ActiveClock} from './active-clock.js';
 import {projectRecallHistory} from './recall-history.js';
 import {formatSkillsForPrompt} from '@earendil-works/pi-coding-agent';
@@ -1206,7 +1206,6 @@ function assistantThinking(message: unknown): string | undefined {
 
 /** 提取工具结果里的 text content（AgentToolResult.content[].text）。 */
 function toolResultText(result: unknown): string | undefined {
-  const masked=maskedHumanResult(result);if(masked!==undefined)return masked;
 	if (typeof result !== "object" || result === null) return undefined;
 	const content = (result as { content?: unknown }).content;
 	if (!Array.isArray(content)) return undefined;

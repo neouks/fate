@@ -6,6 +6,12 @@ import {validateHumanPrompt,type HumanPrompt,type HumanReply} from '../pi/human-
 
 export interface HumanInputScope {taskID:number;runtimeID:string;role:string;turnID:string;intentID?:number;mainSegment?:number;}
 type Row=Record<string,any>;
+export const AGENT_HUMAN_INPUT_TIMEOUT_MS=10*60*1000;
+const agentDeadline=`(q.role NOT IN ('worker','planner') OR q.created_at + interval '10 minutes'>clock_timestamp())`;
+export function effectiveHumanInputTimeoutMs(role:string,requested?:number):number|null {
+ if(role==='worker'||role==='planner')return Math.min(requested??AGENT_HUMAN_INPUT_TIMEOUT_MS,AGENT_HUMAN_INPUT_TIMEOUT_MS);
+ return requested??null;
+}
 const conflict=()=>Object.assign(new Error('问题已失效、已回答或所属执行已停止'),{statusCode:409});
 // Ownership includes the execution incarnation, not just the task's visible status.
 const live=`EXISTS(SELECT 1 FROM runtime_role_configs r WHERE r.id=q.runtime_id AND r.finished_at IS NULL AND r.expires_at>clock_timestamp())
@@ -21,14 +27,14 @@ function dto(r:Row){return {id:r.id,task_id:String(r.task_id),runtime_id:r.runti
  intent_id:r.intent_id==null?undefined:String(r.intent_id),main_seg:r.main_seg,tool_call_id:r.tool_call_id,
  activity_id:r.activity_id==null?undefined:Number(r.activity_id),question:r.question,kind:r.kind,options:r.options,
  // Existing editor rows already store the original PI prefill in this column.
- ...(r.kind==='editor'&&!r.sensitive?{prefill:r.placeholder}:{placeholder:r.placeholder}),sensitive:r.sensitive,status:r.status,
- answer:r.sensitive?undefined:r.answer,created_at:r.created_at,updated_at:r.updated_at,expires_at:r.expires_at};}
+ ...(r.kind==='editor'?{prefill:r.placeholder}:{placeholder:r.placeholder}),status:r.status,
+ answer:r.answer,created_at:r.created_at,updated_at:r.updated_at,expires_at:r.expires_at};}
 async function changed(db:Database,taskID:number){const exp=(await db.query('SELECT exploration_id FROM tasks WHERE id=$1',[taskID])).rows[0]?.exploration_id;if(exp)streamChanges.emit('change','task',Number(exp));}
 
 export async function reconcileHumanInputs(db:Database,taskID?:number){
  return db.query(`UPDATE human_input_requests q SET status=CASE WHEN NOT (${live}) THEN 'interrupted' ELSE 'expired' END,
  answer=NULL,updated_at=clock_timestamp() WHERE (status='pending' OR (status='answered' AND delivered_at IS NULL))
- ${taskID===undefined?'':'AND task_id=$1'} AND (NOT (${live}) OR (status='pending' AND expires_at<=clock_timestamp())) RETURNING task_id`,taskID===undefined?[]:[taskID]);
+ ${taskID===undefined?'':'AND task_id=$1'} AND (NOT (${live}) OR (status='pending' AND (expires_at<=clock_timestamp() OR NOT (${agentDeadline})))) RETURNING task_id`,taskID===undefined?[]:[taskID]);
 }
 export async function listHumanInputs(db:Database,taskID:number,id?:string){
  await reconcileHumanInputs(db,taskID);
@@ -36,13 +42,13 @@ export async function listHumanInputs(db:Database,taskID:number,id?:string){
 }
 /** Small coordination marker only; another Agent never receives the question or answer. */
 export async function pendingHumanInputSources(db:Database,taskID:number){
- return (await db.query(`SELECT role,intent_id,main_seg FROM human_input_requests q WHERE task_id=$1 AND status='pending' AND (expires_at IS NULL OR expires_at>clock_timestamp()) AND (${live}) ORDER BY created_at`,[taskID])).rows;
+ return (await db.query(`SELECT role,intent_id,main_seg FROM human_input_requests q WHERE task_id=$1 AND status='pending' AND (expires_at IS NULL OR expires_at>clock_timestamp()) AND ${agentDeadline} AND (${live}) ORDER BY created_at`,[taskID])).rows;
 }
 export async function pendingHumanInputTaskIDs(db:Database,taskIDs:number[]):Promise<Set<number>>{
  if(!taskIDs.length)return new Set();
  const rows=(await db.query<{task_id:string}>(`SELECT DISTINCT q.task_id FROM human_input_requests q
   WHERE q.task_id=ANY($1::bigint[]) AND q.status='pending'
-  AND (q.expires_at IS NULL OR q.expires_at>clock_timestamp()) AND (${live})`,[taskIDs])).rows;
+  AND (q.expires_at IS NULL OR q.expires_at>clock_timestamp()) AND ${agentDeadline} AND (${live})`,[taskIDs])).rows;
  return new Set(rows.map(row=>Number(row.task_id)));
 }
 export async function interruptHumanInputs(db:Database,runtimeID:string){
@@ -65,13 +71,14 @@ export async function respondHumanInput(db:Database,taskID:number,id:string,body
   if(!r.live||r.status!=='pending')throw conflict();
   if(body.action==='answer'){
    const a=body.answer;
-   const allowEmpty=r.kind==='editor'&&!r.sensitive;
-   if(r.kind==='confirm'?typeof a!=='boolean':typeof a!=='string'||(!allowEmpty&&!a.trim())||a.length>16000||a.includes('\0')||(r.kind==='select'&&!(r.options as string[]).includes(a)))
-    throw Object.assign(new Error('回答格式无效或不在选项中'),{statusCode:400});
+   const allowEmpty=r.kind==='editor';
+   if(r.kind==='confirm'?typeof a!=='boolean':typeof a!=='string'||(!allowEmpty&&!a.trim())||a.length>16000||a.includes('\0'))
+    throw Object.assign(new Error('回答格式无效'),{statusCode:400});
   }
   const updated=(await tx.query(`UPDATE human_input_requests SET status=$3,answer=$4::jsonb,updated_at=clock_timestamp()
     WHERE task_id=$1 AND id=$2 AND status='pending'
       AND (expires_at IS NULL OR expires_at>clock_timestamp())
+      AND (role NOT IN ('worker','planner') OR created_at+interval '10 minutes'>clock_timestamp())
     RETURNING *`,[taskID,id,body.action==='answer'?'answered':'cancelled',body.action==='answer'?JSON.stringify(body.answer):null])).rows[0];
   if(!updated)throw conflict();
   return dto(updated);
@@ -87,9 +94,9 @@ export async function waitForHumanInput(db:Database,scope:HumanInputScope,p:Huma
   const key=scope.role==='mainagent'?`main:${scope.taskID}:${scope.mainSegment??0}`:String(scope.taskID);
   const owner=(await tx.query(scope.role==='mainagent'?'SELECT token FROM runtime_session_leases WHERE key=$1':'SELECT token FROM engine_task_leases WHERE task_id=$1',[key])).rows[0];
   if(!owner)throw conflict();
-  await tx.query(`INSERT INTO human_input_requests(id,task_id,runtime_id,role,turn_id,intent_id,main_seg,tool_call_id,owner_key,owner_token,question,kind,options,placeholder,sensitive,expires_at)
-   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15,CASE WHEN $16::int IS NULL THEN NULL ELSE clock_timestamp()+$16*interval '1 millisecond' END)`,
-   [id,scope.taskID,scope.runtimeID,scope.role,scope.turnID,scope.intentID??null,scope.mainSegment??0,p.tool_call_id??null,key,owner.token,p.question,p.kind,p.options?JSON.stringify(p.options):null,p.prefill??p.placeholder??null,p.sensitive===true,p.timeout_ms??null]);
+  await tx.query(`INSERT INTO human_input_requests(id,task_id,runtime_id,role,turn_id,intent_id,main_seg,tool_call_id,owner_key,owner_token,question,kind,options,placeholder,expires_at)
+   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,CASE WHEN $15::int IS NULL THEN NULL ELSE now()+$15*interval '1 millisecond' END)`,
+   [id,scope.taskID,scope.runtimeID,scope.role,scope.turnID,scope.intentID??null,scope.mainSegment??0,p.tool_call_id??null,key,owner.token,p.question,p.kind,p.options?JSON.stringify(p.options):null,p.prefill??p.placeholder??null,effectiveHumanInputTimeoutMs(scope.role,p.timeout_ms)]);
   if(!(await tx.query(`SELECT id FROM human_input_requests q WHERE id=$1 AND (${live})`,[id])).rowCount)throw conflict();
   const activityID=await tx.exploration(Number(task.exploration_id)).appendActivity({node_id:scope.intentID,main_seg:scope.mainSegment??0,worker:scope.role,kind:'status',summary:p.question,
    metadata:{turn_id:scope.turnID,main_seg:scope.mainSegment??0,event_type:'human_input',human_input_id:id}});

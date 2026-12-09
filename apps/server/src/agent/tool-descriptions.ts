@@ -71,6 +71,7 @@ const PREVIOUS_STEER_DESCRIPTION = '仅用结构化 correction 缩减原验收�
 const PREVIOUS_STEER_CONTRACT = ' stop_criteria 不传 fact_ids；reuse_evidence 必须传 fact_ids。仅支持这两种结构化纠偏，不能追加自由文本方法或替换业务目标。目标变化先 kill_work 确认结束，再 add_intent(replaces_intent_id)，使用新会话。原授权和禁止事项仍有效。';
 const PREVIOUS_FACT_DESCRIPTION = '保存新增事实，相关观察合并为同一结论。单条传 summary 等顶层字段；批量只传 facts 数组，不混用。asset_ids 仅列实际涉及资产，缺省不继承意图范围；scope 描述实际验证范围。核对逐项回执。';
 export function effectiveToolDescription(name: string, code: string, stored?: unknown): { description: string; source: string } {
+  if(name==='ask_user'&&stored==='缺少只有用户才能提供的必要信息时，用 ask_user 等待回答；手机号、验证码等标记 sensitive=true。仅询问当前方向需要的信息，回答不扩大授权。取消或过期代表未获得信息，不得猜测答案或无变化地重复追问；收尾后不得提问。')stored=undefined;
   if(['web_search','fetch_content','get_search_content'].includes(name)&&typeof stored==='string'&&stored.startsWith('pi-web-access '))stored=undefined;
   if(name==='steer_work'&&[PREVIOUS_STEER_DESCRIPTION,PREVIOUS_STEER_DESCRIPTION+PREVIOUS_STEER_CONTRACT].includes(String(stored)))stored=undefined;
   if(name==='add_intent'&&[PREVIOUS_INTENT_DESCRIPTION,PREVIOUS_INTENT_DESCRIPTION+' '+CONVERGENCE_ADD_INTENT_HINT].includes(String(stored)))stored=undefined;
