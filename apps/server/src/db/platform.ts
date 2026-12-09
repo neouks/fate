@@ -1,4 +1,5 @@
 import {HINT_DESCRIPTION} from '../agent/priority-hints.js';
+import {prepareInitialDefaults,applyInitialDefaults} from './initial-defaults.js';
 import {migrateFactToolDescription} from '../agent/series-incremental-migration.js';
 import {migrateWebAccess} from './web-access-migration.js';
 import { cleanupToolCatalog } from '../agent/tool-catalog-cleanup.js';
@@ -855,8 +856,6 @@ const BUILTIN_AGENTS: BuiltinAgent[] = [
   },
 ];
 
-const BUILTIN_SKILL_VISIBILITY: Record<string,string[]> = {"api-recon":["auto","pentest","worker"]};
-
 export async function seedBuiltinTools(db: Database): Promise<void> {
   const P = ["planner"], W = ["worker"], M = ["mainagent"], G = ["goals"];
   const SHARED = ["planner", "worker", "mainagent"];
@@ -894,6 +893,7 @@ export async function seedBuiltinTools(db: Database): Promise<void> {
 }
 
 export async function seedBuiltins(db: Database): Promise<void> {
+  await prepareInitialDefaults(db);
   // New roles are insert-only: operator prompts, budgets and bindings survive upgrades.
   await db.query(`INSERT INTO agents(key,name,role,builtin,enabled,trigger_run_mode,trigger_merge_mode,trigger_max_parallel)
     VALUES ('reporter','Reporter','assistant',false,true,'parallel','none',5) ON CONFLICT(key) DO NOTHING`);
@@ -1043,25 +1043,6 @@ export async function seedBuiltins(db: Database): Promise<void> {
   await cleanupToolCatalog(db);
   await migrateFactToolDescription(db);
 
-  // 5. 内置 MCP 只是配置预设：disabled 且不授予任何 agent。ON CONFLICT 保证重启不覆盖用户改动。
-  await db.query(
-    `INSERT INTO mcp_servers(name, transport, command, args, env, enabled)
-     VALUES
-       ('playwright', 'stdio', 'npx', '["-y","@playwright/mcp","--headless","--isolated"]', '{}', false),
-       ('chrome-devtools', 'stdio', 'npx', '["-y","chrome-devtools-mcp","--slim","--headless","--isolated"]', '{}', false)
-     ON CONFLICT (name) DO NOTHING`,
-  );
-
-  // 6. 内置 skill 可见性（插缺不覆盖：用户关掉的不会被重启复活）
-  for (const [skillName, agentKeys] of Object.entries(BUILTIN_SKILL_VISIBILITY)) {
-    for (const key of agentKeys) {
-      await db.query(
-        `INSERT INTO agent_skill_visibility(agent_id, skill_name, enabled)
-         SELECT id, $2, true FROM agents WHERE key=$1
-         ON CONFLICT (agent_id, skill_name) DO NOTHING`,
-        [key, skillName],
-      );
-    }
-  }
+  await applyInitialDefaults(db);
 
 }
