@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { toast } from "sonner";
-import { BookOpen, Download, FileUp, Pencil, Plus, Search, Tags, Trash2 } from "lucide-react";
+import { BookOpen, Pencil, Plus, Search, Tags, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -11,8 +11,8 @@ import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { http } from "@/lib/api";
-import { auth } from "@/lib/auth";
-import { entryAwareFetch } from "@/lib/http-auth";
+import { DictionaryEditor } from "@/components/dictionary-editor";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 
 interface Dictionary {
   id: number;
@@ -25,8 +25,6 @@ interface Dictionary {
   updated_at: string;
 }
 interface DictionaryCategory { id: number; name: string; dictionary_count: number }
-interface Entry { id: number; value: string; created_at: string }
-interface EntryPage { items: Entry[]; total: number; offset: number }
 interface Form { name: string; categoryID: number | null; tags: string; description: string }
 const emptyForm: Form = {name:"",categoryID:null,tags:"",description:""};
 
@@ -36,11 +34,12 @@ export default function DictionariesPage() {
   const [items,setItems] = React.useState<Dictionary[]>([]);
   const [categories,setCategories] = React.useState<DictionaryCategory[]>([]);
   const [selectedID,setSelectedID] = React.useState<number|null>(null);
-  const [entries,setEntries] = React.useState<EntryPage>({items:[],total:0,offset:0});
+  const [contentDirty,setContentDirty] = React.useState(false);
+  const [contentBusy,setContentBusy] = React.useState(false);
+  const [pendingSelection,setPendingSelection] = React.useState<number|null>(null);
   const [categoryFilter,setCategoryFilter] = React.useState("all");
   const [tagFilter,setTagFilter] = React.useState("all");
   const [search,setSearch] = React.useState("");
-  const [entrySearch,setEntrySearch] = React.useState("");
   const [loading,setLoading] = React.useState(true);
   const [busy,setBusy] = React.useState(false);
   const [form,setForm] = React.useState<Form>(emptyForm);
@@ -51,10 +50,6 @@ export default function DictionariesPage() {
   const [categoryDraft,setCategoryDraft] = React.useState("");
   const [categoryEditingID,setCategoryEditingID] = React.useState<number|null>(null);
   const [newCategoryName,setNewCategoryName] = React.useState("");
-  const [entryValue,setEntryValue] = React.useState("");
-  const [editingEntry,setEditingEntry] = React.useState<Entry|null>(null);
-  const [entryDialogOpen,setEntryDialogOpen] = React.useState(false);
-  const fileInput = React.useRef<HTMLInputElement>(null);
   const selected = items.find(item=>item.id===selectedID)??null;
 
   const reload = React.useCallback(async () => {
@@ -67,16 +62,6 @@ export default function DictionariesPage() {
     setSelectedID(current=>current!==null&&dictionaries.items.some(item=>item.id===current)?current:dictionaries.items[0]?.id??null);
   },[]);
   React.useEffect(()=>{reload().catch(error=>toast.error(errorMessage(error))).finally(()=>setLoading(false));},[reload]);
-
-  const loadEntries = React.useCallback(async (id:number,offset:number,query:string) => {
-    const params=new URLSearchParams({offset:String(offset)});
-    if(query)params.set("search",query);
-    setEntries(await http<EntryPage>(`/dictionaries/${id}/entries?${params}`));
-  },[]);
-  React.useEffect(()=>{
-    if(selectedID===null){setEntries({items:[],total:0,offset:0});return;}
-    loadEntries(selectedID,0,entrySearch).catch(error=>toast.error(errorMessage(error)));
-  },[selectedID,entrySearch,loadEntries]);
 
   const filtered=items.filter(item=>
     (categoryFilter==="all"||(categoryFilter==="none"&&item.category_id===null)||String(item.category_id)===categoryFilter)&&
@@ -139,50 +124,13 @@ export default function DictionariesPage() {
     try {await http(`/dictionaries/${deleteTarget.id}`,{method:"DELETE"});setDeleteTarget(null);await reload();toast.success("字典已删除");}
     catch(error){toast.error(errorMessage(error));}finally{setBusy(false);}
   }
-  function openEntry(entry?:Entry){setEditingEntry(entry??null);setEntryValue(entry?.value??"");setEntryDialogOpen(true);}
-  async function saveEntry() {
-    if(!selectedID||!entryValue||/[\r\n]/.test(entryValue)){toast.error("条目须为非空的单行文本");return;}
-    setBusy(true);
-    try {
-      await http(`/dictionaries/${selectedID}/entries${editingEntry?`/${editingEntry.id}`:""}`,
-        {method:editingEntry?"PATCH":"POST",body:JSON.stringify({value:entryValue})});
-      setEntryDialogOpen(false);await Promise.all([reload(),loadEntries(selectedID,entries.offset,entrySearch)]);
-      toast.success(editingEntry?"条目已更新":"条目已添加");
-    }catch(error){toast.error(errorMessage(error));}finally{setBusy(false);}
-  }
-  async function removeEntry(entry:Entry){
-    if(!selectedID||!window.confirm("删除此条目？"))return;
-    try {await http(`/dictionaries/${selectedID}/entries/${entry.id}`,{method:"DELETE"});
-      await Promise.all([reload(),loadEntries(selectedID,entries.offset,entrySearch)]);toast.success("条目已删除");}
-    catch(error){toast.error(errorMessage(error));}
-  }
-  async function importFile(file:File){
-    if(!selectedID)return;
-    if(file.size>4*1024*1024){toast.error("单个 TXT 文件不得超过 4 MB");return;}
-    setBusy(true);
-    try {const content=await file.text();
-      const result=await http<{total:number;inserted:number;duplicates:number}>(`/dictionaries/${selectedID}/import`,
-        {method:"POST",body:JSON.stringify({content})});
-      await Promise.all([reload(),loadEntries(selectedID,0,entrySearch)]);
-      toast.success(`已导入 ${result.inserted} 条，跳过 ${result.duplicates} 条重复内容`);
-    }catch(error){toast.error(errorMessage(error));}finally{setBusy(false);if(fileInput.current)fileInput.current.value="";}
-  }
-  async function exportFile(){
-    if(!selected)return;
-    try {const response=await entryAwareFetch(`/api/dictionaries/${selected.id}/export`,{headers:{"X-Fate-Token":auth.getToken()??""},cache:"no-store"});
-      if(!response.ok)throw new Error(`导出失败 (${response.status})`);
-      const url=URL.createObjectURL(await response.blob());const anchor=document.createElement("a");
-      anchor.href=url;anchor.download=`${selected.name.replace(/[^\w\u4e00-\u9fff-]/g,"_")}.txt`;anchor.click();
-      setTimeout(()=>URL.revokeObjectURL(url),1000);
-    }catch(error){toast.error(errorMessage(error));}
-  }
 
   return <div className="flex min-h-0 flex-1 flex-col">
     <div className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-4">
       <div><h1 className="flex items-center gap-2 text-xl font-semibold"><BookOpen className="size-5"/>字典</h1>
         <p className="text-sm text-muted-foreground">测试字典</p></div>
       <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={()=>setCategoryOpen(true)}><Tags/>分类管理</Button>
-        <Button onClick={()=>openForm()}><Plus/>新建字典</Button></div>
+        <Button disabled={contentDirty||contentBusy} onClick={()=>openForm()}><Plus/>新建字典</Button></div>
     </div>
     <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[minmax(250px,310px)_minmax(0,1fr)]">
       <aside className="flex min-h-0 flex-col border-b md:border-b-0 md:border-r">
@@ -199,7 +147,7 @@ export default function DictionariesPage() {
         </div>
         <div className="max-h-64 overflow-y-auto md:max-h-none md:flex-1">
           {loading?<p className="p-4 text-sm text-muted-foreground">加载中…</p>:filtered.length===0?<p className="p-4 text-sm text-muted-foreground">暂无匹配字典</p>:
-            filtered.map(item=><button key={item.id} type="button" onClick={()=>{setSelectedID(item.id);setEntrySearch("");}}
+            filtered.map(item=><button key={item.id} type="button" disabled={contentBusy} onClick={()=>{if(item.id===selectedID)return;if(contentDirty)setPendingSelection(item.id);else setSelectedID(item.id);}}
               className={`flex w-full items-start justify-between gap-2 border-b px-4 py-3 text-left hover:bg-accent/50 ${selectedID===item.id?"bg-accent/70":""}`}>
               <span className="min-w-0"><span className="block truncate text-sm font-medium">{item.name}</span>
                 <span className="text-xs text-muted-foreground">{item.category??"未分类"}</span></span>
@@ -214,29 +162,11 @@ export default function DictionariesPage() {
               <div className="min-w-0"><h2 className="break-words text-lg font-semibold">{selected.name}</h2>
                 {selected.description&&<p className="mt-1 text-sm text-muted-foreground">{selected.description}</p>}
                 <div className="mt-2 flex flex-wrap gap-1.5">{selected.category&&<Badge variant="outline">{selected.category}</Badge>}{selected.tags.map(tag=><Badge key={tag} variant="outline">{tag}</Badge>)}</div></div>
-              <div className="flex gap-1"><Button variant="outline" size="icon" title="编辑字典" aria-label="编辑字典" onClick={()=>openForm(selected)}><Pencil/></Button>
-                <Button variant="outline" size="icon" title="删除字典" aria-label="删除字典" onClick={()=>setDeleteTarget(selected)}><Trash2/></Button></div>
+              <div className="flex gap-1"><Button variant="outline" size="icon" title="编辑字典" aria-label="编辑字典" disabled={contentBusy} onClick={()=>openForm(selected)}><Pencil/></Button>
+                <Button variant="outline" size="icon" title="删除字典" aria-label="删除字典" disabled={contentBusy} onClick={()=>setDeleteTarget(selected)}><Trash2/></Button></div>
             </div>
-            <div className="flex flex-wrap items-center gap-2 border-y py-3">
-              <Button size="sm" onClick={()=>openEntry()}><Plus/>添加条目</Button>
-              <input ref={fileInput} type="file" accept=".txt,text/plain" className="hidden" onChange={e=>{const file=e.target.files?.[0];if(file)void importFile(file);}}/>
-              <Button size="sm" variant="outline" disabled={busy} onClick={()=>fileInput.current?.click()}><FileUp/>导入 TXT</Button>
-              <Button size="sm" variant="outline" onClick={exportFile}><Download/>导出 TXT</Button>
-              <span className="text-xs text-muted-foreground">每行一个条目，重复内容自动跳过</span>
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-3"><div><h3 className="text-sm font-medium">条目</h3><p className="text-xs text-muted-foreground">共 {selected.entry_count} 条</p></div>
-              <div className="relative w-full max-w-64"><Search className="absolute left-3 top-2.5 size-4 text-muted-foreground"/>
-                <Input aria-label="搜索条目" placeholder="搜索条目" className="pl-9" value={entrySearch} onChange={e=>setEntrySearch(e.target.value)}/></div></div>
-            <div className="overflow-hidden rounded-md border">
-              {entries.items.length===0?<p className="p-8 text-center text-sm text-muted-foreground">暂无条目</p>:
-                entries.items.map(entry=><div key={entry.id} className="flex items-center justify-between gap-3 border-b px-3 py-2 last:border-b-0">
-                  <code className="min-w-0 break-all text-sm">{entry.value}</code>
-                  <div className="flex shrink-0 gap-1"><Button size="icon" variant="ghost" title="编辑条目" aria-label="编辑条目" onClick={()=>openEntry(entry)}><Pencil/></Button>
-                    <Button size="icon" variant="ghost" title="删除条目" aria-label="删除条目" onClick={()=>removeEntry(entry)}><Trash2/></Button></div></div>)}
-            </div>
-            {entries.total>100&&<div className="flex items-center justify-end gap-2 text-sm"><span className="text-muted-foreground">{entries.offset+1}-{Math.min(entries.offset+100,entries.total)} / {entries.total}</span>
-              <Button variant="outline" size="sm" disabled={entries.offset===0} onClick={()=>loadEntries(selected.id,Math.max(0,entries.offset-100),entrySearch)}>上一页</Button>
-              <Button variant="outline" size="sm" disabled={entries.offset+100>=entries.total} onClick={()=>loadEntries(selected.id,entries.offset+100,entrySearch)}>下一页</Button></div>}
+            <DictionaryEditor key={selected.id} id={selected.id} name={selected.name} onSaved={reload} onDirtyChange={setContentDirty} onBusyChange={setContentBusy}/>
+
           </div>}
       </main>
     </div>
@@ -256,9 +186,10 @@ export default function DictionariesPage() {
           <div className="flex shrink-0 gap-1"><Button variant="ghost" size="icon" title="重命名分类" aria-label={`重命名${category.name}`} onClick={()=>{setCategoryEditingID(category.id);setCategoryDraft(category.name);}}><Pencil/></Button>
             <Button variant="ghost" size="icon" title="删除分类" aria-label={`删除${category.name}`} disabled={busy} onClick={()=>removeCategory(category)}><Trash2/></Button></div></div>)}</div></div>
       <DialogFooter><Button variant="outline" onClick={()=>setCategoryOpen(false)}>关闭</Button></DialogFooter></DialogContent></Dialog>
-    <Dialog open={entryDialogOpen} onOpenChange={setEntryDialogOpen}><DialogContent><DialogHeader><DialogTitle>{editingEntry?"编辑条目":"添加条目"}</DialogTitle></DialogHeader>
-      <div className="grid gap-2 py-2"><Label htmlFor="dictionary-entry">内容</Label><Input id="dictionary-entry" value={entryValue} onChange={e=>setEntryValue(e.target.value)}/></div>
-      <DialogFooter><Button variant="outline" onClick={()=>setEntryDialogOpen(false)}>取消</Button><Button disabled={busy} onClick={saveEntry}>保存</Button></DialogFooter></DialogContent></Dialog>
+    <AlertDialog open={pendingSelection!==null} onOpenChange={open=>{if(!open)setPendingSelection(null);}}><AlertDialogContent>
+      <AlertDialogHeader><AlertDialogTitle>放弃未保存的修改？</AlertDialogTitle><AlertDialogDescription>切换字典会丢弃当前编辑。可以先保存或下载当前编辑内容。</AlertDialogDescription></AlertDialogHeader>
+      <AlertDialogFooter><AlertDialogCancel>继续编辑</AlertDialogCancel><AlertDialogAction onClick={()=>{if(pendingSelection!==null)setSelectedID(pendingSelection);setPendingSelection(null);}}>放弃并切换</AlertDialogAction></AlertDialogFooter>
+    </AlertDialogContent></AlertDialog>
     <Dialog open={!!deleteTarget} onOpenChange={open=>{if(!open)setDeleteTarget(null);}}><DialogContent><DialogHeader><DialogTitle>删除字典</DialogTitle><DialogDescription>将永久删除「{deleteTarget?.name}」及其所有条目。</DialogDescription></DialogHeader>
       <DialogFooter><Button variant="outline" onClick={()=>setDeleteTarget(null)}>取消</Button><Button variant="destructive" disabled={busy} onClick={removeDictionary}>删除</Button></DialogFooter></DialogContent></Dialog>
   </div>;
