@@ -179,9 +179,9 @@ export async function runtimeConfiguration(db:Database,scope:{taskID?:number;con
   const usage=(row.effective as {usage_scope?:{intentID?:number;mainSegment?:number}})?.usage_scope;
   const sessionKey=usage?.intentID?`intent:${usage.intentID}`:usage?.mainSegment!==undefined?`main:${usage.mainSegment}`:undefined;
   const current=await configuredRole(db,Number(row.task_id)||0,String(row.role),Number(row.conversation_id)||undefined,sessionKey),before=row.configured as Record<string,unknown>;
-  const changed=Object.keys(current).filter(key=>key!=='model'&&JSON.stringify(current[key as keyof typeof current])!==JSON.stringify(before[key]));
+  const changed=Object.keys(current).filter(key=>!['model','model_hash'].includes(key)&&JSON.stringify(current[key as keyof typeof current])!==JSON.stringify(before[key]));
   active.push({id:row.id,role:row.role,started_at:row.started_at,effective:row.effective,pending:changed.length?{changed_fields:changed,configuration:current,applies:'next_session'}:null});
  }
  const task=scope.taskID?await db.tasks().getTask(scope.taskID):null;
- return {active,configured:{workers:await db.platform().workers(),plan_heartbeat_seconds:task?.plan_heartbeat_seconds??null},application:{disabled_and_authorization:'next_tool_boundary',workers:'next_claim',heartbeat:'next_planner_round',model_prompt_tools:'next_session'}};
+ return {active,configured:{workers:await db.platform().workers(),plan_heartbeat_seconds:task?.plan_heartbeat_seconds??null},application:{disabled_and_authorization:'next_tool_boundary',workers:'next_claim',heartbeat:'next_planner_round',model:'next_request',prompt_tools:'next_session'}};
 }

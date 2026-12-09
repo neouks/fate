@@ -55,6 +55,7 @@ import { ModelPicker } from "@/components/model-picker";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
+import { taskModelSelection } from "@/lib/task-model-settings";
 import type { LLMProfile, Stats, Task } from "@/lib/types";
 
 import { taskNavigation, taskViewURL } from "@/lib/task-navigation";
@@ -118,38 +119,46 @@ function TaskDetailLoading() {
   );
 }
 
-function TaskHeaderModel({taskId,segment,profiles}:{taskId:string;segment:number;profiles:LLMProfile[]}) {
-  const session=`main:${segment}`;
-  const [selection,setSelection]=React.useState<{session:string;selected:number|null;resolved?:number}|null>(null);
+function TaskHeaderModel({task,profiles,onUpdated}:{task:Task;profiles:LLMProfile[];onUpdated:()=>void}) {
+  const [resolvedId,setResolvedId]=React.useState<number|undefined>();
+  const [savedSelection,setSavedSelection]=React.useState<{taskId:string;id:string}|null>(null);
   const [busy,setBusy]=React.useState(false);
   const [error,setError]=React.useState("");
   const load=React.useCallback(async()=>{
-    const result=await api.taskSessionModel(taskId,session);
-    setSelection({session,selected:result.profile_id,resolved:result.resolution.profile_id});
+    const result=await api.taskLLMResolution(task.id);
+    setResolvedId(result.worker.profile_id);
     setError("");
-  },[taskId,session]);
+  },[task.id]);
   React.useEffect(()=>{
     let active=true;
     void load().catch(e=>{if(active)setError((e as Error).message);});
     const timer=setInterval(()=>{if(!document.hidden)void load().catch(()=>{});},30_000);
     return ()=>{active=false;clearInterval(timer);};
   },[load]);
-  const current=selection?.session===session?selection:null;
-  const resolved=profiles.find(profile=>String(profile.id)===String(current?.resolved));
+  const selection=taskModelSelection(task);
+  React.useEffect(()=>{
+    if(savedSelection&&(savedSelection.taskId!==task.id||savedSelection.id===selection.active))setSavedSelection(null);
+  },[savedSelection,task.id,selection.active]);
+  const selected=savedSelection?.taskId===task.id?savedSelection.id:selection.active;
+  const resolved=profiles.find(profile=>String(profile.id)===String(selected||resolvedId));
   async function change(value:string){
     if(busy)return;
     setBusy(true);
     try {
-      await api.setTaskSessionModel(taskId,session,value==="default"?null:Number(value));
+      const chosen=value==="default"?undefined:Number(value);
+      const ids=chosen===undefined?[]:[chosen,...selection.ids.map(Number).filter(id=>id!==chosen)];
+      await api.updateTaskLLMProfiles(task.id,ids,chosen);
+      setSavedSelection({taskId:task.id,id:chosen===undefined?"":String(chosen)});
+      onUpdated();
       await load();
-      toast.success("模型已切换，将从下一次对话生效");
+      toast.success("任务模型已切换，下一次模型请求生效");
     } catch(e) {toast.error(`切换模型失败：${(e as Error).message}`);}
     finally {setBusy(false);}
   }
-  return <div className="task-header-model min-w-0" title={error||`当前主会话 ${segment+1} 的模型配置`}>
-    <ModelPicker profiles={profiles} value={String(current?.selected??"default")} resolved={resolved}
-      placeholder={error?"模型暂不可用":current?"选择模型":"读取模型…"} showProfileName side="bottom"
-      disabled={busy||!current} onChange={value=>void change(value)} />
+  return <div className="task-header-model min-w-0" title={error||"本任务的模型配置；对 Planner、Worker 和主 Agent 生效"}>
+    <ModelPicker profiles={profiles} value={selected||"default"} resolved={resolved} ariaLabel="任务模型"
+      placeholder={error?"模型暂不可用":"选择模型"} showProfileName side="bottom"
+      disabled={busy} onChange={value=>void change(value)} />
   </div>;
 }
 
@@ -204,7 +213,6 @@ function TaskDetailInner() {
     };
   }, [id]);
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
-  const [mainSegment,setMainSegment] = React.useState(0);
   const [plannerState,setPlannerState] = React.useState<{taskId:string;todos:PlannerTodo[]|null;connected:boolean}|null>(null);
   const [archiving, setArchiving] = React.useState(false);
 
@@ -418,7 +426,7 @@ function TaskDetailInner() {
         <div className="task-header-actions flex shrink-0 items-center justify-end gap-1">
           <ExecutionModeControl task={task} onUpdated={load} />
           <PlannerTodos key={id} todos={plannerState?.taskId===id?plannerState.todos:null} connected={plannerState?.taskId===id&&plannerState.connected} />
-          <TaskHeaderModel taskId={id} segment={mainSegment} profiles={profiles} />
+          <TaskHeaderModel task={task} profiles={profiles} onUpdated={load} />
           <TaskStatusControl key={id} task={task} disabled={controlling} onUpdated={load} />
           {!terminal && <Button
             data-task-pause-control
@@ -459,7 +467,6 @@ function TaskDetailInner() {
             visible={tab === "sessions" && section === "chat"}
             processOpen={processOpen && tab === "sessions" && section === "chat" && panel !== "settings"}
             onProcessOpenChange={setProcessOpen}
-            onCurrentMainSegmentChange={setMainSegment}
             onPlannerStateChange={setPlannerState}
             workerExecutionAllowed={!task.paused && !task.queued && !task.pause_pending && task.status === "running"}
           />

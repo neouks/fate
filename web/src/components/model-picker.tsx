@@ -29,6 +29,7 @@ export function ModelPicker({
   resolved,
   disabled,
   placeholder,
+  ariaLabel = "会话模型",
   showProfileName = false,
   side = "top",
   onChange,
@@ -38,6 +39,7 @@ export function ModelPicker({
   resolved?: LLMProfile;
   disabled?: boolean;
   placeholder?: string;
+  ariaLabel?: string;
   showProfileName?: boolean;
   side?: "top" | "bottom";
   onChange: (value: string) => void;
@@ -80,7 +82,7 @@ export function ModelPicker({
           size="sm"
           className="model-picker-trigger"
           role="combobox"
-          aria-label="会话模型"
+          aria-label={ariaLabel}
           aria-expanded={open}
           disabled={disabled === true || profiles.length === 0}
         >

@@ -411,7 +411,8 @@ export function registerTaskRoutes(app: FastifyInstance): void {
     const first = ids[0] ?? null;
     await app.db.transaction(async tx=>{
       await tx.query('SELECT id FROM tasks WHERE id=$1 FOR UPDATE',[taskID]);
-      await tx.query(`UPDATE tasks SET llm_profile_id=$2::bigint,active_llm_profile_id=COALESCE($3::bigint,$2::bigint) WHERE id=$1`,[taskID,first,activeID]);
+      await tx.query(`UPDATE tasks SET llm_profile_id=$2::bigint,active_llm_profile_id=COALESCE($3::bigint,$2::bigint),
+        llm_chain_revision=llm_chain_revision+1 WHERE id=$1`,[taskID,first,activeID]);
       await tx.query(`DELETE FROM task_llm_profiles WHERE task_id=$1`,[taskID]);
       for(let pos=0;pos<ids.length;pos++)await tx.query(`INSERT INTO task_llm_profiles(task_id,profile_id,position) VALUES($1,$2,$3)`,[taskID,ids[pos],pos]);
     });

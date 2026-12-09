@@ -459,7 +459,6 @@ export function SessionsTab({
   taskId,
   visible = true,
   processOpen, onProcessOpenChange,
-  onCurrentMainSegmentChange,
   onPlannerStateChange,
   workerExecutionAllowed = true,
 }: {
@@ -468,7 +467,6 @@ export function SessionsTab({
   processOpen: boolean;
   onProcessOpenChange: (open: boolean) => void;
   workerExecutionAllowed?: boolean;
-  onCurrentMainSegmentChange?: (segment:number)=>void;
   onPlannerStateChange?: (state:{taskId:string;todos:PlannerTodo[]|null;connected:boolean})=>void;
 }) {
   const humanInputs=useHumanInputs(taskId);
@@ -495,7 +493,6 @@ export function SessionsTab({
   // Main-agent conversation segments (newest-first); currentSeg is the writable one.
   const [mainSegs, setMainSegs] = React.useState<{ seq: number; created_at: string }[]>([{ seq: 0, created_at: "" }]);
   const [currentSeg, setCurrentSeg] = React.useState(0);
-  React.useEffect(()=>onCurrentMainSegmentChange?.(currentSeg),[currentSeg,onCurrentMainSegmentChange]);
   const [creatingMain, setCreatingMain] = React.useState(false);
   const [confirmNewMain, setConfirmNewMain] = React.useState(false);
   // Per-session lazily-loaded caches, keyed by session_key (main | plan | intent:<id>).
@@ -1595,7 +1592,7 @@ export function SessionsTab({
                       </InputGroupButton>
       </>}
       footer={<TaskSessionFooter key={`${taskId}:${mainKey}`} taskId={taskId} session={mainKey}
-        running={mainSeg===currentSeg && !!mainBusy} readOnly={mainSeg!==currentSeg} showModelPicker={false} />}
+        running={mainSeg===currentSeg && !!mainBusy} readOnly={mainSeg!==currentSeg} />}
     />
   );
   const agentList=(

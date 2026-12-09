@@ -16,21 +16,21 @@ import {isOfficialDeepSeekFlash} from './deepseek-pricing.js';
 
 /** The management DTO and all role sessions use this same precedence and ordered chain. */
 export async function resolveModelProfiles(db:Database,taskID:number,role:string,context?:{conversationID?:number;profileID?:number;sessionKey?:string}) {
-  const task=await db.tasks().getTask(taskID);
+  const task=taskID?(await db.query(`SELECT t.llm_profile_id,t.active_llm_profile_id,t.llm_chain_revision,
+    COALESCE((SELECT jsonb_agg(jsonb_build_object('profile_id',c.profile_id,'status',c.status,
+      'position',c.position,'last_error',c.last_error) ORDER BY c.position)
+      FROM task_llm_profiles c WHERE c.task_id=t.id),'[]'::jsonb) chain
+    FROM tasks t WHERE t.id=$1 AND t.deleted_at IS NULL AND t.archived_at IS NULL`,[taskID])).rows[0]:undefined;
   if(taskID&&!task)throw new Error(`任务 #${taskID} 不存在`);
-  const sessionKey=context?.sessionKey??(role==='planner'?'plan':undefined);
-  const selected=taskID&&sessionKey&&!context?.conversationID
-    ?(await db.query('SELECT profile_id FROM task_session_profiles WHERE task_id=$1 AND session_key=$2',[taskID,sessionKey])).rows[0]
-    :undefined;
-  const profileID=context?.profileID??(selected?Number(selected.profile_id):undefined);
-  const chain=await db.query(`SELECT profile_id,status,position,last_error FROM task_llm_profiles WHERE task_id=$1 ORDER BY position`,[taskID]);
+  const profileID=context?.profileID;
+  const chain=task?.chain as Array<{profile_id:number;status:string;position:number;last_error:string|null}>|undefined??[];
   const agent=await db.query(`SELECT llm_profile_id AS id,enabled FROM agents WHERE key=$1`,[role]);
-  let ids=chain.rows.filter(r=>r.status==='ready').map(r=>Number(r.profile_id));
+  let ids=chain.filter(r=>r.status==='ready').map(r=>Number(r.profile_id));
   const active=Number(profileID??task?.active_llm_profile_id ?? task?.llm_profile_id ?? 0);
   if(ids.includes(active))ids=[active,...ids.filter(id=>id!==active)];
   let source='task_chain';
-  if(profileID){ids=[profileID];source=selected?'task_session':'conversation';}
-  if(!chain.rows.length&&!profileID){
+  if(profileID){ids=[profileID];source='conversation';}
+  if(!chain.length&&!profileID){
     const bound=Number(task?.active_llm_profile_id??task?.llm_profile_id??agent.rows[0]?.id??0);
     const primary=bound||Number((await db.platform().activeProfile())?.id??0);
     source=task?.active_llm_profile_id||task?.llm_profile_id?'task_chain':Number(agent.rows[0]?.id)?'agent_binding':'global_profile';
@@ -47,9 +47,9 @@ export async function resolveModelProfiles(db:Database,taskID:number,role:string
   const profiles:LLMProfile[]=[];
   for(const id of ids){ const p=await db.platform().profileByID(id);if(p)profiles.push(p); }
   const p=profiles[0];
-  return {profiles,chain:chain.rows,source,resolution:{profile_id:p?.id,name:p?.name??'',model:p?.model??'',format:p?.format??'',source,
+  return {profiles,chain,revision:Number(task?.llm_chain_revision??0),source,resolution:{profile_id:p?.id,name:p?.name??'',model:p?.model??'',format:p?.format??'',source,
     available:!!p && agent.rows[0]?.enabled!==false,
-    ...(!p?{reason:chain.rows.length?'任务模型候补链已耗尽':'未配置可用 LLM'}:agent.rows[0]?.enabled===false?{reason:'角色已禁用'}:{})}};
+    ...(!p?{reason:chain.length?'任务模型候补链已耗尽':'未配置可用 LLM'}:agent.rows[0]?.enabled===false?{reason:'角色已禁用'}:{})}};
 }
 
 function cleanError(error:string,profiles:LLMProfile[]){
@@ -74,27 +74,57 @@ export async function reserveRequest(db:Database,p:LLMProfile,signal?:AbortSigna
 
 export function makeModelResolver(db:Database,build=buildModelSource):ModelResolver {
   const cache=new Map<string,Promise<ModelSource>>();
+  const sourceFor=async(profile:LLMProfile,taskID:number,role:string,conversationID?:number)=>{
+    const headerSession=conversationID?`conversation:${conversationID}`:`task:${taskID||'platform'}:${role}`;
+    const scopedProfile={...profile,sessionHeaderValue:profile.sessionHeaderKey?headerSession:undefined};
+    const key=createHash('sha256').update(JSON.stringify(scopedProfile)).digest('hex');
+    let source=cache.get(key);
+    if(!source){if(cache.size>=32)cache.clear();source=build(scopedProfile);cache.set(key,source);source.catch(()=>cache.delete(key));}
+    return {source:await source,key};
+  };
   return async(taskID,role,context)=>{
-    const resolved=await resolveModelProfiles(db,taskID,role,context);
+    let resolved=await resolveModelProfiles(db,taskID,role,context);
     if(!resolved.resolution.available)throw new Error(resolved.resolution.reason);
-    const preferences=await readSessionPreferences(db,{taskID,conversationID:context?.conversationID,sessionKey:context?.sessionKey??(['planner','goals'].includes(role)?'plan':undefined)});
-    const profiles=resolved.profiles.map(p=>sessionProfile(p,preferences)), sources:ModelSource[]=[];
-    for(const profile of profiles){
-      const headerSession=context?.conversationID?`conversation:${context.conversationID}`:`task:${taskID||'platform'}:${role}`;
-      const scopedProfile={...profile,sessionHeaderValue:profile.sessionHeaderKey?headerSession:undefined};
-      const key=createHash('sha256').update(JSON.stringify(scopedProfile)).digest('hex');
-      let source=cache.get(key);
-      if(!source){if(cache.size>=32)cache.clear();source=build(scopedProfile);cache.set(key,source);source.catch(()=>cache.delete(key));}
-      sources.push(await source);
-    }
+    const preferenceScope={taskID,conversationID:context?.conversationID,sessionKey:context?.sessionKey??(['planner','goals'].includes(role)?'plan':undefined)};
+    const preferences=await readSessionPreferences(db,preferenceScope);
+    let profiles=resolved.profiles.map(p=>sessionProfile(p,preferences));
+    let prepared=await Promise.all(profiles.map(p=>sourceFor(p,taskID,role,context?.conversationID)));
+    let sources=prepared.map(item=>item.source);
+    let selectionHash=createHash('sha256').update(JSON.stringify([resolved.revision,resolved.source,prepared.map(item=>item.key)])).digest('hex');
     let index=0,retries=0,lastError='',lastResponseIndex=0,purpose:'conversation'|'compaction'='conversation';
     let runtimeID:string|undefined,scope:UsageScope={};
     const runtime=await ModelRuntime.create({refreshOnCreate:false});
+    const registered=new Map<number,string>();
     for(const [i,source] of sources.entries()){
       const provider=source.modelRuntime.getProvider(source.model.provider);if(!provider)throw new Error('模型 provider 未注册');
-      await runtime.registerNativeProvider(meterProvider(db,provider,profiles[i]!,()=>({...scope,taskID,conversationID:context?.conversationID,role,purpose,runtimeID})));
+      runtime.registerNativeProvider(meterProvider(db,provider,profiles[i]!,()=>({...scope,taskID,conversationID:context?.conversationID,role,purpose,runtimeID})));
+      registered.set(profiles[i]!.id,prepared[i]!.key);
     }
     await runtime.refresh({allowNetwork:false});
+    const refreshSelection=async(signal?:AbortSignal)=>{
+      signal?.throwIfAborted();
+      const nextResolved=await resolveModelProfiles(db,taskID,role,context);
+      if(!nextResolved.resolution.available)throw new Error(nextResolved.resolution.reason);
+      const nextPreferences=await readSessionPreferences(db,preferenceScope);
+      const nextProfiles=nextResolved.profiles.map(p=>sessionProfile(p,nextPreferences));
+      const nextPrepared=await Promise.all(nextProfiles.map(p=>sourceFor(p,taskID,role,context?.conversationID)));
+      const nextHash=createHash('sha256').update(JSON.stringify([nextResolved.revision,nextResolved.source,nextPrepared.map(item=>item.key)])).digest('hex');
+      if(nextHash===selectionHash)return;
+      let registrationChanged=false;
+      for(const [i,item] of nextPrepared.entries()){
+        const profile=nextProfiles[i]!;
+        if(registered.get(profile.id)===item.key)continue;
+        const provider=item.source.modelRuntime.getProvider(item.source.model.provider);
+        if(!provider)throw new Error('模型 provider 未注册');
+        runtime.registerNativeProvider(meterProvider(db,provider,profile,()=>({...scope,taskID,conversationID:context?.conversationID,role,purpose,runtimeID})));
+        registered.set(profile.id,item.key);
+        registrationChanged=true;
+      }
+      if(registrationChanged)await runtime.refresh({allowNetwork:false});
+      signal?.throwIfAborted();
+      resolved=nextResolved;profiles=nextProfiles;sources=nextPrepared.map(item=>item.source);
+      selectionHash=nextHash;index=0;retries=0;lastError='';lastResponseIndex=0;
+    };
     const retryRaw=await db.platform().getSetting('llm_retry_policy');
     let retryPolicy:Record<string,{attempts?:number;interval_ms?:number}>={};
     try{retryPolicy=retryRaw?JSON.parse(retryRaw) as typeof retryPolicy:{}}catch{/* invalid saved setting uses sdk defaults */}
@@ -102,6 +132,7 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
       contextWindow:Math.min(...sources.map(s=>s.model.contextWindow)),maxTokens:Math.min(...sources.map(s=>s.model.maxTokens)),
       route:async request=>{
         request.signal?.throwIfAborted();
+        await refreshSelection(request.signal);
         await reserveRequest(db,profiles[index]!,request.signal);
         request.signal?.throwIfAborted();
         const source=sources[index]!;
@@ -147,11 +178,20 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
         // Invalid payloads cannot be fixed by replaying or selecting another
         // provider. Keep the original error.
         if(!hard&&!classification.transient)return false;
-        if(resolved.source==='task_chain')await db.query(`UPDATE task_llm_profiles SET last_error=$3,status=CASE WHEN $4 THEN 'quota_exhausted' ELSE status END,exhausted_at=CASE WHEN $4 THEN now() ELSE exhausted_at END WHERE task_id=$1 AND profile_id=$2`,[taskID,p.id,lastError,hard]);
         const next=Math.max(index,lastResponseIndex+1);
+        if(resolved.source==='task_chain'){
+          const current=await db.transaction(async tx=>{
+            const row=(await tx.query('SELECT llm_chain_revision FROM tasks WHERE id=$1 FOR UPDATE',[taskID])).rows[0];
+            if(!row||Number(row.llm_chain_revision)!==resolved.revision)return false;
+            await tx.query(`UPDATE task_llm_profiles SET last_error=$3,status=CASE WHEN $4 THEN 'quota_exhausted' ELSE status END,
+              exhausted_at=CASE WHEN $4 THEN now() ELSE exhausted_at END WHERE task_id=$1 AND profile_id=$2`,[taskID,p.id,lastError,hard]);
+            if(next<sources.length)await tx.query('UPDATE tasks SET active_llm_profile_id=$2 WHERE id=$1',[taskID,profiles[next]!.id]);
+            return true;
+          });
+          if(!current)return true; // A user saved a newer chain; the next route loads it.
+        }
         if(next>=sources.length)return false;
         index=next;retries=0;
-        if(resolved.source==='task_chain')await db.query('UPDATE tasks SET active_llm_profile_id=$2 WHERE id=$1',[taskID,profiles[index]!.id]);
         return true;
       },
     }};
