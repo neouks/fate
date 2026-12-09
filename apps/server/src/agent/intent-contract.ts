@@ -11,6 +11,7 @@ export interface IntentContract {
   out_of_scope: string[];
   basis: EvidenceRef[];
   work?: WorkIdentity;
+  /** Optional additional restriction; omitted/empty inherits the role's current authorization. */
   allowed_tools?: string[];
 }
 export interface IntentResult {
@@ -50,7 +51,9 @@ export function normalizeContract(value: unknown, summary: string): IntentContra
     work = { resource: text(w.resource, 'resource'), question_key: text(w.question_key, 'question_key', 200), method_class: text(w.method_class, 'method_class', 200), identity: text(w.identity, 'identity', 200) };
   }
   const allowed = c.allowed_tools === undefined ? undefined : list(c.allowed_tools, 'allowed_tools', 50);
-  const contract:IntentContract={ version: 1, objective: text(c.objective ?? summary, 'objective'), acceptance: acceptance.map(x => text(x, 'acceptance')), out_of_scope: list(c.out_of_scope, 'out_of_scope', 20), basis: refs, ...(work ? { work } : {}), ...(allowed ? { allowed_tools: allowed } : {}) };
+  // Models may serialize an unused optional list as []. Do not persist it as a
+  // deny-all policy. This also normalizes legacy contracts when Workers resume.
+  const contract:IntentContract={ version: 1, objective: text(c.objective ?? summary, 'objective'), acceptance: acceptance.map(x => text(x, 'acceptance')), out_of_scope: list(c.out_of_scope, 'out_of_scope', 20), basis: refs, ...(work ? { work } : {}), ...(allowed?.length ? { allowed_tools: [...new Set(allowed)] } : {}) };
   if(Buffer.byteLength(JSON.stringify(contract))>12*1024)throw new Error('执行约定超过 12 KiB，请缩短约定并通过 basis 引用详情');
   return contract;
 }

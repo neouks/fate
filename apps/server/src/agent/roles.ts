@@ -123,10 +123,10 @@ const GUARD_SKIP_TOOLS = new Set([
 const INTERACTIVE_ROLES = new Set(['mainagent','chat','auto','pentest','reporter']);
 
 export function workerIntentToolRestriction(allowedTools: readonly string[] | undefined, g: ToolGuardContext) {
-  if (g.toolName==='ask_user' || !allowedTools || allowedTools.includes(g.toolName) || GUARD_SKIP_TOOLS.has(g.toolName) ||
+  if (g.toolName==='ask_user' || !allowedTools?.length || allowedTools.includes(g.toolName) || GUARD_SKIP_TOOLS.has(g.toolName) ||
       (g.toolName === 'read' && g.skillDocument) ||
       ['read_tool_output','read_attachment','traffic_body','expand_index','expand_digest','list_facts'].includes(g.toolName)) return;
-  return {block:true,reason:'工具不在当前意图 allowed_tools 内'};
+  return {block:true,reason:`工具不在当前意图 allowed_tools 内：${g.toolName}；意图仅允许：${allowedTools.join(', ')}。此限制独立于平台工具授权，请使用允许的工具；不能通过更换参数绕过。`};
 }
 
 /** Closing reads existing evidence; it cannot launch commands, MCP or custom exploration. */

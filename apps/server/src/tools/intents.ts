@@ -43,7 +43,7 @@ const intentFields = {
                     method_class:{type:'string',minLength:1,maxLength:200,pattern:'\\S',description:'稳定方法类别；匹配时忽略大小写和连续空白'},
                     identity:{type:'string',minLength:1,maxLength:200,pattern:'\\S',description:'稳定区分标识；去除首尾空白后精确匹配，大小写敏感'},
                   },required:['resource','question_key','method_class','identity']},
-                  allowed_tools:{type:'array',items:{type:'string'},maxItems:50,description:'默认省略，不要复制能力目录生成白名单，也不要仅因只读要求填写；让 Worker 自选已绑定且获授权的工具。仅明确需要限制时填写精确工具名，见 graph_overview.worker_capabilities；HTTP GET 使用 http_request，不能编造 http_get 等别名。内部写回和已绑定 Skill 文档的读取不受此清单限制。'},
+                  allowed_tools:{type:'array',items:{type:'string'},maxItems:50,description:'默认省略；省略或空数组表示沿用平台实时授权，不附加意图工具限制，不会启用已禁用或未绑定的工具。不要复制能力目录生成白名单，也不要仅因只读要求填写；让 Worker 自选已绑定且获授权的工具。仅明确需要限制时填写非空精确工具名清单，见 graph_overview.worker_capabilities；HTTP GET 使用 http_request，不能编造 http_get 等别名。内部写回和已绑定 Skill 文档的读取不受此清单限制。'},
                 }},
                 retry_of:{type:'integer',minimum:1,description:INTENT_RETRY_GUIDANCE},retry_kind:{type:'string',enum:['new_evidence','transient_failure'],description:'new_evidence 需要新的有效 contract.basis；transient_failure 仅重试 blocked/exhausted/stopped 的可恢复故障。与 retry_of、retry_reason 一起提供。'},retry_reason:{type:'string',minLength:1,maxLength:2000,pattern:'\\S',description:'非空重试原因，说明故障恢复条件或新增依据；与 retry_of、retry_kind 一起提供。'},
               };

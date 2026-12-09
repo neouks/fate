@@ -37,7 +37,7 @@ export async function workerCapabilities(ctx: ToolRunContext) {
       validation:discovered.length?'cached_names_live_guard':'live_discovery_required'};
   });
   return {enabled:agent?.enabled !== false, tools:[...new Set([...names,...mcp.flatMap(server=>server.tools)])].sort(), mcp,
-    usage:'allowed_tools 使用此处精确工具名；HTTP GET 使用 http_request。MCP 使用已发现的精确名称，不要猜测别名；未发现时省略可选 allowed_tools，由 Worker 原生发现并按实时绑定授权执行。'};
+    usage:'allowed_tools 默认省略；省略或空数组沿用平台实时授权，非空清单才额外限制意图可用工具。使用此处精确工具名；HTTP GET 使用 http_request。MCP 使用已发现的精确名称，不要猜测别名；未发现时省略可选 allowed_tools，由 Worker 原生发现并按实时绑定授权执行。'};
 }
 
 export function validateWorkerToolNames(names: string[] | undefined, catalog: Awaited<ReturnType<typeof workerCapabilities>>) {
