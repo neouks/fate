@@ -378,7 +378,7 @@ function TaskDetailInner() {
           <TabsList aria-label="任务导航">
             {TABS.map(({ value, label, icon: Icon }) =>
               value === "sessions" ? (
-                <div key={value} className="flex shrink-0 items-center">
+                <div key={value} className="task-header-task-menu flex shrink-0 items-center" data-selected={tab === value}>
                   <TabsTrigger value={value} aria-label="任务视图" onClick={() => setTab(value)}>
                     <Icon data-icon="inline-start" aria-hidden="true" />
                     {tab === value ? TASK_SECTIONS.find((item) => item.value === section)?.label : label}

@@ -1010,6 +1010,10 @@ html.dark[data-theme-preset="default"] {
 .task-header { background: var(--muted); }
 .task-header-tabs [data-slot="tabs-list"] { background: transparent; }
 .task-header-tabs [data-slot="tabs-trigger"][data-state="active"] { background: var(--card); border: 1px solid var(--border); }
+.task-header-task-menu { height: 30px; border: 1px solid transparent; border-radius: 3px; }
+.task-header-task-menu[data-selected="true"] { background: var(--card); border-color: var(--border); }
+.task-header-tabs .task-header-task-menu [data-slot="tabs-trigger"] { height: 28px; padding-right: 4px; border: 0; background: transparent; box-shadow: none; }
+.task-header-task-menu [data-slot="button"] { width: 26px; height: 28px; border: 0; border-radius: 0 2px 2px 0; }
 .task-main-conversation, .task-worker-conversation, .task-workspace { background: var(--background); }
 
 .task-composer { max-width: 1140px; padding: 10px 20px 16px; background: var(--background); }
