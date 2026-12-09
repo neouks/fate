@@ -173,7 +173,7 @@ function TaskDetailInner() {
     // Radix can select on pointer down and focus before React commits the new URL.
     if (window.location.pathname + window.location.search !== next) window.history.pushState(null, "", next);
   };
-  const setTab = (value: string) => navigate({ tab: value, panel: null, ...(value !== "findings" ? { finding: null } : {}) });
+  const setTab = (value: string) => navigate({ tab: value, panel: null, ...(value === "sessions" ? { section: "chat" } : {}), ...(value !== "findings" ? { finding: null } : {}) });
   const [visited, setVisited] = React.useState<string[]>(["sessions", tab]);
   React.useEffect(() => setVisited((v) => (v.includes(tab) ? v : [...v, tab])), [tab]);
   const [visitedSections, setVisitedSections] = React.useState<string[]>([section]);
@@ -378,27 +378,31 @@ function TaskDetailInner() {
           <TabsList aria-label="任务导航">
             {TABS.map(({ value, label, icon: Icon }) =>
               value === "sessions" ? (
-                <DropdownMenu key={value}>
-                  <DropdownMenuTrigger asChild>
-                    <TabsTrigger value={value} data-state={tab === value ? "active" : "inactive"} aria-label="任务视图">
-                      <Icon data-icon="inline-start" aria-hidden="true" />
-                      {tab === value ? TASK_SECTIONS.find((item) => item.value === section)?.label : label}
-                      <ChevronDownIcon data-icon="inline-end" aria-hidden="true" />
-                    </TabsTrigger>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="min-w-36">
-                    <DropdownMenuRadioGroup
-                      value={section}
-                      onValueChange={(value) => navigate({ tab: "sessions", section: value, panel: null, finding: null })}
-                    >
-                      {TASK_SECTIONS.map((item) => (
-                        <DropdownMenuRadioItem key={item.value} value={item.value}>
-                          {item.label}
-                        </DropdownMenuRadioItem>
-                      ))}
-                    </DropdownMenuRadioGroup>
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                <div key={value} className="flex shrink-0 items-center">
+                  <TabsTrigger value={value} aria-label="任务视图" onClick={() => setTab(value)}>
+                    <Icon data-icon="inline-start" aria-hidden="true" />
+                    {tab === value ? TASK_SECTIONS.find((item) => item.value === section)?.label : label}
+                  </TabsTrigger>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button variant="ghost" size="icon-sm" aria-label="选择任务视图">
+                        <ChevronDownIcon aria-hidden="true" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start" className="min-w-36">
+                      <DropdownMenuRadioGroup
+                        value={section}
+                        onValueChange={(value) => navigate({ tab: "sessions", section: value, panel: null, finding: null })}
+                      >
+                        {TASK_SECTIONS.map((item) => (
+                          <DropdownMenuRadioItem key={item.value} value={item.value}>
+                            {item.label}
+                          </DropdownMenuRadioItem>
+                        ))}
+                      </DropdownMenuRadioGroup>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
               ) : (
                 <TabsTrigger value={value} key={value}>
                   <Icon data-icon="inline-start" aria-hidden="true" />
