@@ -16,12 +16,16 @@
     "sourceMap": true,
     "types": ["node"]
   },
-  "include": ["src/**/*.ts"],
-  "exclude": [
-    "src/**/*.test.ts",
-    "src/agent/planner-strategy.ts",
-    "src/agent/reproduction-migration.ts",
-    "src/agent/series-exact-migration.ts",
-    "dist"
-  ]
+  "files": [
+    "src/index.ts",
+    "src/agent/planner-capabilities.ts",
+    "src/db/asset-repair.ts",
+    "src/db/constraint-correction.ts",
+    "src/evidence/repair-history-placeholder.ts",
+    "src/pi/isolated-inventory/request-policy.ts",
+    "src/pi/isolated-inventory/session.ts",
+    "src/tools/graph_read.ts",
+    "src/tools/output.ts"
+  ],
+  "include": []
 }
