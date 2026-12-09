@@ -17,5 +17,11 @@
     "types": ["node"]
   },
   "include": ["src/**/*.ts"],
-  "exclude": ["src/**/*.test.ts", "dist"]
+  "exclude": [
+    "src/**/*.test.ts",
+    "src/agent/planner-strategy.ts",
+    "src/agent/reproduction-migration.ts",
+    "src/agent/series-exact-migration.ts",
+    "dist"
+  ]
 }
