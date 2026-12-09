@@ -53,7 +53,6 @@ export function ActivityBody({step,enabled=true,render,onReady,copy=false,copyTe
  return <div className="flex min-w-0 flex-col gap-2" data-activity-content={step.seq}>
   {interruptedOperation&&<OperationInterruption key={`${taskId}:${step.intent_id}:${step.tool}:${interruptedOperation}`} taskId={taskId!} intentId={step.intent_id!} tool={step.tool!} operationId={Number(interruptedOperation)}/>}
   {!unavailable&&(shown?.field==='metadata'?<pre className="whitespace-pre-wrap break-words">{text}</pre>:render?render(text,complete):<span className="whitespace-pre-wrap break-words">{text}</span>)}
-  {summaryOnly&&<p className="text-xs text-muted-foreground">原文为空，当前显示活动摘要。</p>}
   {!unavailable&&(partial||step.detail_truncated||page?.field==='metadata')&&<p className="text-xs text-muted-foreground" role="status">{live&&!page?'实时输出片段 · ':''}原文 {shown?.total_chars?`${(shown.offset+1).toLocaleString()}–${shown.next_offset.toLocaleString()} / ${shown.total_chars.toLocaleString()} 字符`:'当前片段'}{partial?'（未显示全文）':''}</p>}
   {error&&<p className="text-sm text-destructive" role="alert">{error}</p>}
   {(partial||error||copy||step.metadata_truncated||page?.field==='metadata'||live&&page)&&<div className="flex flex-wrap items-center gap-2">

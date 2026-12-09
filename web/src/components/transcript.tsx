@@ -389,21 +389,24 @@ function ThinkingBlock({
       <div className="conversation-thinking-row">
         <CollapsibleTrigger
           className="conversation-thinking-trigger"
-          aria-label={preview ? `思考 · ${preview}` : "思考"}
-          title="思考"
+          aria-label={open ? "收起思考过程" : "展开思考过程"}
+          title={preview || "思考过程"}
         >
           <Lightbulb aria-hidden="true" />
-          {!open && <span>{preview || "…"}</span>}
+          <span className="conversation-thinking-label">思考过程</span>
+          {!open && <span className="conversation-thinking-preview">{preview || "…"}</span>}
+          <span className="conversation-thinking-action">{open ? "收起" : "展开"}</span>
+          <ChevronDown className="conversation-thinking-chevron" aria-hidden="true" />
         </CollapsibleTrigger>
-        <CollapsibleContent className="conversation-thinking-content">
-          {open && (
-            <div data-search-body>
-              <ActivityBody step={step} onReady={located} />
-            </div>
-          )}
-        </CollapsibleContent>
         <ActivityClock start={step.ts} end={until} recorded={step.metadata?.duration_ms} live={active} />
       </div>
+      <CollapsibleContent className="conversation-thinking-content">
+        {open && (
+          <div data-search-body>
+            <ActivityBody step={step} onReady={located} />
+          </div>
+        )}
+      </CollapsibleContent>
     </Collapsible>
   );
 }
