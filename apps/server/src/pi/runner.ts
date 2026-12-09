@@ -608,12 +608,13 @@ export class AgentRunner {
 
     let budgetAnnounced = false;
     let rejectedIntentTurns = 0;
+    let consecutiveWorkerToolFailures = 0;
     const failedCalls = new Map<string,{name:string;count:number}>();
     const worker = opts.platform?.role === 'worker';
 		const budgetExtension: ExtensionFactory = (pi) => {
       enterClosing=()=>{if(!closing.active)clearWorkerQueue();closing.active=true;if(opts.settlementTools)pi.setActiveTools(pi.getAllTools().map(tool=>tool.name)
         .filter(name=>permitted(name) && opts.settlementTools!.includes(name) && name!==closing.control?.excludedTool));};
-      pi.on('agent_start', () => { if(!correction.resuming){rejectedIntentTurns = 0; failedCalls.clear();} });
+      pi.on('agent_start', () => { if(!correction.resuming){rejectedIntentTurns = 0; consecutiveWorkerToolFailures = 0; failedCalls.clear();} });
       pi.on('turn_start',(_event,context)=>{
         if(turns+compactionHealth.requests>=requestLimit()){
           if(!closing.control && !tokenClosingPrompt)closing.reason='turn_limit';context.abort();
@@ -648,7 +649,12 @@ export class AgentRunner {
         const newFailures = new Map<string,{name:string;count:number}>();
         let repeatedTool: {name:string; denied:boolean} | undefined;
         for (const result of _event.toolResults) {
-          if (!worker && (result.toolName !== 'add_intent' || intentSucceeded)) continue;
+          if (worker) {
+            consecutiveWorkerToolFailures = result.isError ? consecutiveWorkerToolFailures + 1 : 0;
+            if(consecutiveWorkerToolFailures===11)repeatedTool={name:result.toolName,denied:false};
+            continue;
+          }
+          if (result.toolName !== 'add_intent' || intentSucceeded) continue;
           const call = calls.get(result.toolCallId);
           if (!call) continue;
           const signature = operationFingerprint(result.toolName, [call.arguments, call.argumentsError]);
@@ -675,11 +681,10 @@ export class AgentRunner {
         }
         if (worker && repeatedTool && !closing.control && !closing.active) {
           const remaining = Math.max(1, opts.maxWrapupTurns ?? 2);
-          const text = `工具 ${repeatedTool.name} 重复失败，已停止新探测。请保存已有观察并说明阻塞原因。`;
-          const canCorrectWriteback = !repeatedTool.denied && ['record_fact','report_finding','insert_assets'].includes(repeatedTool.name);
+          const text = `工具已连续失败 11 次，最后失败的工具为 ${repeatedTool.name}。已停止新探测，请保存已有观察并说明阻塞原因。`;
           closing.control = {reason:'tool_retries_exhausted', prompt:text,
             limit:turns+compactionHealth.requests+remaining, announced:false,
-            excludedTool:canCorrectWriteback?undefined:repeatedTool.name};
+            excludedTool:repeatedTool.name};
           activityDelivery.emit(() => opts.onActivity?.({kind:'host_status',phase:'tool_retries_exhausted',text}));
           enterClosing();
         }

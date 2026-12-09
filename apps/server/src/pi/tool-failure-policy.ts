@@ -1,5 +1,4 @@
-/** A model may retry a failed read, but the host never replays a tool here.
- * Writes and arbitrary shell commands keep the existing two-failure guard. */
+/** Planner add_intent failure guard. Worker failures use a consecutive streak in the runner. */
 export function toolFailureLimit(name:string,args:unknown,error:string):number {
   if(name!=='http_request')return 2;
   const method=String((args as {method?:unknown})?.method??'GET').toUpperCase();
