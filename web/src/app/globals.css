@@ -1128,3 +1128,16 @@ html.dark[data-theme-preset="default"] {
 .task-status-control[data-slot="select-trigger"] { height: 28px; min-width: 0; gap: 5px; padding: 0 7px; border: 1px solid transparent; background: transparent; box-shadow: none; }
 .task-status-control[data-slot="select-trigger"]:hover, .task-status-control[data-state="open"] { background: var(--muted); border-color: var(--border); }
 .task-status-control .task-status-label { padding: 0; border: 0; background: transparent; }
+.planner-todos-trigger[data-slot="button"] { height: 28px; padding: 0 6px; gap: 4px; }
+.planner-todos-popover { overscroll-behavior: contain; }
+.graph-node-sheet [data-slot="sheet-header"] { flex-shrink: 0; }
+.graph-node-scroll { min-height: 0; min-width: 0; flex: 1; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 20px; padding-bottom: max(24px,env(safe-area-inset-bottom)); }
+.graph-data-fields { display: flex; min-width: 0; flex-direction: column; gap: 12px; }
+.graph-data-field { display: grid; min-width: 0; grid-template-columns: minmax(100px,150px) minmax(0,1fr); gap: 8px 16px; border-bottom: 1px solid var(--border); padding-bottom: 12px; }
+.graph-data-field > dt { color: var(--muted-foreground); font-size: 12px; overflow-wrap: anywhere; }
+.graph-data-field > dd { min-width: 0; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.graph-data-fields details { min-width: 0; }
+.graph-data-fields summary { cursor: pointer; padding-bottom: 8px; }
+.graph-data-fields .graph-data-fields { margin-top: 8px; }
+.graph-data-fields .graph-data-fields .graph-data-field { grid-template-columns: minmax(0,1fr); gap: 4px; }
+@media (max-width:639px) { .graph-data-field { grid-template-columns: minmax(0,1fr); gap: 4px; } .task-header-actions { flex-wrap: wrap; } .graph-node-scroll { padding: 16px; } }

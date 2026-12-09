@@ -24,6 +24,7 @@ import {
   useReactFlow,
 } from "@xyflow/react";
 
+import { GraphDataView } from "@/components/graph-data-view";
 import { GraphNodeReader } from "@/components/graph-node-reader";
 import { api } from "@/lib/api";
 import type { Asset } from "@/lib/types";
@@ -49,13 +50,12 @@ import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { ScrollArea } from "@/components/ui/scroll-area";
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { graphBackboneEdges } from "@/lib/graph-backbone";
 import { statusMeta } from "@/lib/status";
 import type { Edge, ExploreKind, TaskNode } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, copyText } from "@/lib/utils";
 
 export const relLabel: Record<string, string> = {
   spawns: "派生",
@@ -567,18 +567,19 @@ function NodeDetailSheet({
   const visibleRelations = expandedRelations ? relations : relations.slice(0, 8);
 
   const copy = () => {
-    void navigator.clipboard?.writeText(raw).then(() => {
-      setCopied(true);
+    void copyText(raw).then((ok) => {
+      setCopied(ok);
       window.setTimeout(() => setCopied(false), 1500);
     });
   };
 
   return (
     <Sheet open={node !== null} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 data-[side=right]:sm:max-w-md">
+      <SheetContent side="right" className="graph-node-sheet flex w-full min-w-0 flex-col gap-0 overflow-hidden p-0 data-[side=right]:sm:max-w-3xl">
         {node && meta && Icon && (
           <>
             <SheetHeader className="border-b p-4">
+              <SheetDescription className="sr-only">节点属性、直接关系、关联资产及原始数据</SheetDescription>
               <div className="flex items-center gap-2.5 pr-8">
                 <span className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-muted/40">
                   <Icon className="size-4" style={{ color: meta.hex }} />
@@ -595,8 +596,8 @@ function NodeDetailSheet({
               </div>
             </SheetHeader>
 
-            <ScrollArea className="min-h-0 flex-1">
-              <div className="flex w-full min-w-0 flex-col gap-4 p-4">
+            <div className="graph-node-scroll" role="region" aria-label="节点详情内容" tabIndex={0}>
+              <div className="flex w-full min-w-0 flex-col gap-5">
                 <section>
                   <h4 className="mb-1 font-medium text-muted-foreground text-xs">属性</h4>
                   <DetailRow label="类型">{meta.label}</DetailRow>
@@ -640,7 +641,7 @@ function NodeDetailSheet({
                             type="button"
                             variant="ghost"
                             size="sm"
-                            className="h-auto w-full justify-start gap-2 rounded-sm px-1.5 py-1.5 text-left"
+                            className="h-auto w-full items-start justify-start gap-2 rounded-sm px-2 py-2 text-left whitespace-normal"
                             onClick={() => onSelect(peer)}
                           >
                             <span className="w-14 shrink-0 text-[10px] text-muted-foreground">
@@ -649,7 +650,7 @@ function NodeDetailSheet({
                             <span className="w-16 shrink-0 text-[10px] text-muted-foreground">
                               {relLabel[edge.rel] ?? edge.rel}
                             </span>
-                            <span className="min-w-0 truncate text-xs">
+                            <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere] text-xs">
                               {typeMeta[viewKind(peer)]?.label ?? peer.type} #{peer.id} · {nodeSummary(peer)}
                             </span>
                           </Button>
@@ -780,13 +781,11 @@ function NodeDetailSheet({
                         {copied ? "已复制" : "复制"}
                       </Button>
                     </div>
-                    <pre className="max-w-full overflow-hidden whitespace-pre-wrap break-all rounded-md border bg-muted/50 p-3 font-mono text-foreground text-xs leading-relaxed">
-                      {raw}
-                    </pre>
+                    <GraphDataView text={raw} />
                   </section>
                 )}
               </div>
-            </ScrollArea>
+            </div>
           </>
         )}
       </SheetContent>

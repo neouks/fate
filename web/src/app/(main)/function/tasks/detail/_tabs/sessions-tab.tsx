@@ -89,7 +89,6 @@ import { ConversationComposer, ConversationPane } from "@/components/conversatio
 import { InputGroupTextarea } from "@/components/ui/input-group";
 import { SessionTranscript, SessionWorkspace, type TranscriptPositions } from "./session-workspace";
 import { WorkerQueue } from "./worker-queue";
-import { PlannerTodos } from "./planner-todos";
 import type { PlannerTodo } from "@/lib/planner-todos";
 
 // fmtBytes renders a human file size for attachment chips (mirrors transcript.tsx).
@@ -461,6 +460,7 @@ export function SessionsTab({
   visible = true,
   processOpen, onProcessOpenChange,
   onCurrentMainSegmentChange,
+  onPlannerStateChange,
   workerExecutionAllowed = true,
 }: {
   taskId: string;
@@ -469,6 +469,7 @@ export function SessionsTab({
   onProcessOpenChange: (open: boolean) => void;
   workerExecutionAllowed?: boolean;
   onCurrentMainSegmentChange?: (segment:number)=>void;
+  onPlannerStateChange?: (state:{taskId:string;todos:PlannerTodo[]|null;connected:boolean})=>void;
 }) {
   const humanInputs=useHumanInputs(taskId);
   const [auditFilter,setAuditFilter]=React.useState<AuditFilter>("all");
@@ -1496,6 +1497,7 @@ export function SessionsTab({
   const activeAssets =
     active.role === "worker" && active.intent_id ? intentAssetsByID.get(active.intent_id) : undefined;
 
+  React.useEffect(()=>{onPlannerStateChange?.({taskId,todos:plannerTodos,connected:sseLive});},[taskId,plannerTodos,sseLive,onPlannerStateChange]);
   const composer=(
     <ConversationComposer
       attachments={<>
@@ -1646,7 +1648,6 @@ export function SessionsTab({
             className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!"
           >
             <div className="flex w-full flex-col gap-3 p-2">
-              <PlannerTodos key={taskId} todos={plannerTodos} connected={sseLive} />
               {(["mainagent", "planner", "system", "worker"] as const).map((role) => {
                 const items = grouped[role];
                 if (!items.length) return null;

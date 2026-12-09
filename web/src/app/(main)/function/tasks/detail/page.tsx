@@ -1,5 +1,8 @@
 "use client";
 
+import { PlannerTodos } from "./_tabs/planner-todos";
+import type { PlannerTodo } from "@/lib/planner-todos";
+
 import * as React from "react";
 import { ExecutionModeControl } from "./execution-control";
 import { TaskSettings } from "./task-settings";
@@ -202,6 +205,7 @@ function TaskDetailInner() {
   }, [id]);
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [mainSegment,setMainSegment] = React.useState(0);
+  const [plannerState,setPlannerState] = React.useState<{taskId:string;todos:PlannerTodo[]|null;connected:boolean}|null>(null);
   const [archiving, setArchiving] = React.useState(false);
 
   React.useEffect(() => {
@@ -409,6 +413,7 @@ function TaskDetailInner() {
         </Tabs>
         <div className="task-header-actions flex shrink-0 items-center justify-end gap-1">
           <ExecutionModeControl task={task} onUpdated={load} />
+          <PlannerTodos key={id} todos={plannerState?.taskId===id?plannerState.todos:null} connected={plannerState?.taskId===id&&plannerState.connected} />
           <TaskHeaderModel taskId={id} segment={mainSegment} profiles={profiles} />
           <TaskStatusControl key={id} task={task} disabled={controlling} onUpdated={load} />
           {!terminal && <Button
@@ -451,6 +456,7 @@ function TaskDetailInner() {
             processOpen={processOpen && tab === "sessions" && section === "chat" && panel !== "settings"}
             onProcessOpenChange={setProcessOpen}
             onCurrentMainSegmentChange={setMainSegment}
+            onPlannerStateChange={setPlannerState}
             workerExecutionAllowed={!task.paused && !task.queued && !task.pause_pending && task.status === "running"}
           />
           </div>
