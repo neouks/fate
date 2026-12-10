@@ -38,6 +38,7 @@ export async function downloadEvidencePacket(db:Database,row:Record<string,unkno
  const body=await readBlob(db,String(row[side==='request'?'req_hash':'resp_hash']));
  const head=String(row[side==='request'?'req_head':'resp_head']);
  const metadata=packetMetadata(row);
+ if(body.length!==metadata[side==='request'?'request_bytes':'response_bytes'])throw Object.assign(new Error('报文正文与快照长度不一致，无法下载完整包'),{statusCode:409});
  const bodyAllowed=side==='request'||(row.method!=='HEAD'&&![204,304].includes(Number(row.status)));
  return evidencePacketBytes(head,body,metadata[side]==='complete',bodyAllowed);
 }

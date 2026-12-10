@@ -181,7 +181,8 @@ test('proxy and built-in capture, packet reads, binding and report receipts', {
  assert.equal(retained.json().content,download.subarray(0,8192).toString());
  assert.equal(retained.json().total,download.length);
  const attachment=await app.inject({method:'GET',url:packetRoute+'&download=1'});
- assert.equal(attachment.statusCode,404);
+ assert.equal(attachment.statusCode,200);
+ assert.deepEqual(attachment.rawPayload,download);
  const invalid=await app.inject({method:'GET',url:'/api/traffic/exchange/'+direct.traffic_id+'/body?side=response&task='+other.id});
  assert.equal(invalid.statusCode,404);
 });

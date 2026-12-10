@@ -1,5 +1,7 @@
 "use client";
 import * as React from "react";
+import {CopyIcon} from "lucide-react";
+import {PacketDownloadButton} from "@/components/packet-download-button";
 import {toast} from "sonner";
 import {auth} from "@/lib/auth";
 import {http} from "@/lib/api";
@@ -22,6 +24,8 @@ export function FindingReproductionPanel({finding,contextTask,readOnly,onChanged
  async function act(fn:()=>Promise<unknown>){setBusy(true);try{await fn();await load();setError("");onChanged();}catch(e){toast.error((e as Error).message);}finally{setBusy(false);}}
  const repro=data?data.reproduction:finding.reproduction;
  const traffic=data?.traffic??[];
+ const captures=new Map(traffic.map(binding=>[binding.snapshot_id,binding.snapshot.capture]));
+ const packetTask=finding.source_task_id??finding.task_id??contextTask;
  const stepIssues=new Map(data?.report_issues?.map(issue=>[issue.step_id,issue.reason]));
  const jobStatus=data?.job?.status;
  const sections=data?.report_sections??finding.report_sections;
@@ -46,8 +50,8 @@ export function FindingReproductionPanel({finding,contextTask,readOnly,onChanged
  {repro.steps.map((step,i)=><React.Fragment key={step.id}><p>{i+1}. {step.action||"验证"}</p>{step.expected&&<p>{step.expected}</p>}{step.proves&&<p>{step.proves}</p>}
  {stepIssues.has(step.id)&&<Alert><AlertDescription>{stepIssues.get(step.id)}</AlertDescription></Alert>}
  {step.packet_note&&step.packet_note!==stepIssues.get(step.id)&&<p className="text-sm text-muted-foreground">{step.packet_note}</p>}
- <Packet label="请求 / 命令" value={step.request} partial={step.truncated||stepIssues.has(step.id)||step.packet_download}/>
- <Packet label="响应 / 输出" value={step.response} partial={step.truncated||stepIssues.has(step.id)||step.packet_download}/>
+ <Packet label="请求 / 命令" value={step.request} partial={step.truncated||stepIssues.has(step.id)||(step.request_excerpted??step.packet_download)} task={packetTask} trafficId={step.verified?step.traffic_id:undefined} side="request" complete={captures.get(step.traffic_id??"")?.request==="complete"||step.packet_state==="complete"}/>
+ <Packet label="响应 / 输出" value={step.response} partial={step.response_excerpted||step.truncated||stepIssues.has(step.id)||step.packet_download} task={packetTask} trafficId={step.verified?step.traffic_id:undefined} side="response" complete={captures.get(step.traffic_id??"")?.response==="complete"||step.packet_state==="complete"}/>
  <Images images={data?.images.filter(im=>im.step_id===step.id)??[]} base={base} q={q} disabled={busy||readOnly} mutate={fn=>act(fn)}/>
  </React.Fragment>)}{!sections?.discovery&&repro.provenance&&<p>发现来源：{repro.provenance}</p>}</>:<Alert><AlertDescription>尚未整理复现过程。{readOnly ? "" : "可按需调用 Reporter 整理已保存的证据。"}</AlertDescription></Alert>}
  <Images images={data?.images.filter(im=>!im.step_id||!repro?.steps.some(s=>s.id===im.step_id))??[]} base={base} q={q} disabled={busy||readOnly} mutate={fn=>act(fn)}/>
@@ -61,9 +65,21 @@ export function FindingReproductionPanel({finding,contextTask,readOnly,onChanged
    <section className="task-finding-section"><h2>复现步骤</h2>{actions}<div className="flex min-w-0 flex-col gap-4">{contents}</div></section>
    {Boolean(sections?.remediation.length)&&<section className="task-finding-section"><h2>修复建议</h2>{sectionList(sections!.remediation)}</section>}
  </>;
- return <Card><CardHeader><div className="flex flex-wrap items-center justify-between gap-2"><CardTitle>漏洞报告</CardTitle>{actions}</div><CardDescription>按操作顺序说明复现过程，HTTP 报文保留请求行、状态行、Header 和 Body。</CardDescription></CardHeader><CardContent className="flex min-w-0 flex-col gap-4">{contents}</CardContent></Card>;
+ return <Card><CardHeader><div className="flex flex-wrap items-center justify-between gap-2"><CardTitle>漏洞报告</CardTitle>{actions}</div><CardDescription>按操作顺序说明复现过程，HTTP 请求保留原文，响应展示关键正文，完整报文可在包内下载。</CardDescription></CardHeader><CardContent className="flex min-w-0 flex-col gap-4">{contents}</CardContent></Card>;
 }
-function Packet({label,value,partial}:{label:string;value:string;partial?:boolean}){return <><p>{label}{value&&partial&&"（节选）"}{!value&&"（原始证据缺失）"}</p>{value&&<pre className="min-w-0 overflow-x-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 text-xs">{value}</pre>}</>;}
+function Packet({label,value,partial,task,trafficId,side,complete}:{label:string;value:string;partial?:boolean;task?:string;trafficId?:string;side:"request"|"response";complete:boolean}){
+ const copyLabel=partial?"复制当前片段":"复制报文";
+ return <div className="flex min-w-0 flex-col gap-2"><p>{label}{value&&partial&&"（节选）"}{!value&&"（原始证据缺失）"}</p>
+ {value&&<div className="relative min-w-0 overflow-hidden rounded-md bg-muted">
+  <pre className="min-w-0 overflow-x-auto whitespace-pre-wrap break-words p-3 pr-20 pb-10 text-xs">{value}</pre>
+  <div className="absolute right-2 bottom-2 flex items-center gap-1 rounded-md bg-muted">
+   <Button type="button" variant="ghost" size="icon-sm" aria-label={copyLabel} title={copyLabel} onClick={async()=>{
+    try{await navigator.clipboard.writeText(value);toast.success(partial?"已复制当前片段":"已复制报文");}catch{toast.error("复制失败");}
+   }}><CopyIcon/></Button>
+   {trafficId&&<PacketDownloadButton task={task} id={trafficId} side={side} disabled={!complete}/>}
+  </div>
+ </div>}</div>;
+}
 function Images({images,base,q,disabled,mutate}:{images:FindingStepImage[];base:string;q:string;disabled:boolean;mutate:(fn:()=>Promise<unknown>)=>Promise<void>}){
  if (!images.length) return null;
  return <div className="flex flex-col gap-2">

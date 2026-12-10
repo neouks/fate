@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { PacketDownloadButton } from "@/components/packet-download-button";
 import { CopyIcon } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -147,13 +148,16 @@ export function FindingTrafficPacket({
         </Button>
       </header>
       {packet && (
+        <div className="relative min-w-0">
         <pre
           tabIndex={0}
           aria-label={label + "内容"}
-          className="max-h-64 overflow-auto bg-muted/40 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]"
+          className="max-h-64 overflow-auto bg-muted/40 p-3 pr-12 pb-10 font-mono text-xs leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]"
         >
           {packetPreview(packet)}
         </pre>
+        <div className="absolute right-2 bottom-2 rounded-md bg-muted"><PacketDownloadButton task={task} id={id} side={side} disabled={state!=="complete"}/></div>
+        </div>
       )}
       {error && (
         <p role="alert" className="px-3 pt-2 text-destructive text-sm">

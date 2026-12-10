@@ -1,7 +1,7 @@
 import {authorizedEvidenceIDs} from '../../evidence/authorization.js';
 import {recentTraffic} from '../../evidence/recent.js';
 import type {FastifyInstance} from 'fastify';
-import {evidenceBody,evidenceSnapshot} from '../../evidence/store.js';
+import {evidenceBody,evidenceSnapshot,downloadEvidencePacket} from '../../evidence/store.js';
 import {packetHead,packetMetadata} from '../../evidence/packets.js';
 import {blobContains} from '../../evidence/blobs.js';
 import {loadToolOutput,outputPage} from '../../evidence/tool-outputs.js';
@@ -41,12 +41,17 @@ export function registerEvidenceRoutes(app:FastifyInstance){
   return {request_head,response_head,req:request_head+(request.binary?'':request.content),resp:response_head+(response.binary?'':response.content),
    request,response,capture:packetMetadata(row)};
  });
- app.get('/api/traffic/exchange/:id/body',async req=>{
+ app.get('/api/traffic/exchange/:id/body',async(req,reply)=>{
   const id=(req.params as {id:string}).id,q=req.query as Record<string,string>,side=q.side;
   if(side!=='request'&&side!=='response')throw Object.assign(new Error('无效报文方向'),{statusCode:400});
   if(q.format!==undefined&&!['body','packet'].includes(q.format))throw Object.assign(new Error('无效报文格式'),{statusCode:400});
-  if(q.download==='1')throw Object.assign(new Error('请通过流量详情分页查看报文'),{statusCode:404});
-  await visibleExchange(id,q.task);
+  const snapshot=await visibleExchange(id,q.task);
+  if(q.download==='1'){
+   if(q.format!=='packet')throw Object.assign(new Error('下载需要 format=packet'),{statusCode:400});
+   if(packetMetadata(snapshot)[side]!=='complete')throw Object.assign(new Error('原始采集不完整，无法下载完整报文；可查看已保存内容'),{statusCode:409});
+   return reply.type('application/octet-stream').header('Content-Disposition',`attachment; filename="${encodeURIComponent(id)}-${side}.http"`)
+    .header('X-Content-Type-Options','nosniff').header('Cache-Control','private, no-store').send(await downloadEvidencePacket(db,snapshot,side));
+  }
   const offset=Number(q.offset??0);if(!Number.isSafeInteger(offset)||offset<0)throw Object.assign(new Error('无效读取位置'),{statusCode:400});
   const packet=q.format==='packet';
   return evidenceBody(db,id,side,offset,8192,packet);

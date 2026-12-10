@@ -1,3 +1,4 @@
+import {responseBodyExcerpt} from './report-response.js';
 import {resolveGraphNode} from '../db/graph_view.js';
 import {loadToolOutput} from './tool-outputs.js';
 import {randomUUID} from 'node:crypto';
@@ -9,7 +10,7 @@ import {hasChunkedTransfer,packetHead,packetMetadata} from './packets.js';
 import {DISCOVERY_LABELS,type ReportSections} from './report-sections.js';
 import {ToolResultError} from '../tools/errors.js';
 export type ReportPacketState='complete'|'missing'|'truncated'|'unverified';
-export interface ReproStep {id:string;action:string;request:string;response:string;expected:string;proves:string;traffic_id?:string;source?:'evidence';source_ref?:string;request_source_ref?:string;response_source_ref?:string;verified?:boolean;truncated?:boolean;packet_note?:string;packet_state?:ReportPacketState;packet_download?:boolean;}
+export interface ReproStep {id:string;action:string;request:string;response:string;expected:string;proves:string;traffic_id?:string;source?:'evidence';source_ref?:string;request_source_ref?:string;response_source_ref?:string;verified?:boolean;truncated?:boolean;packet_note?:string;packet_state?:ReportPacketState;packet_download?:boolean;response_excerpts?:string[];response_excerpted?:boolean;request_excerpted?:boolean;}
 export interface Reproduction {entry_point:string;prerequisites:string[];steps:ReproStep[];provenance:string;}
 const invalid=(m:string)=>Object.assign(new Error(m),{statusCode:400});
 const text=(v:unknown)=>typeof v==='string'?v:'';
@@ -32,6 +33,11 @@ export function normalizeReproduction(value:unknown):Reproduction|null{
    if(r[field]!==undefined && (typeof r[field]!=='string'||!r[field].trim()))throw invalid(`${field} 必须为非空证据引用`);
    if(typeof r[field]==='string')step[field]=r[field];
   }
+  if(r.response_excerpts!==undefined){
+   if(!Array.isArray(r.response_excerpts)||r.response_excerpts.length>12||r.response_excerpts.some(x=>typeof x!=='string'||!x.trim())||r.response_excerpts.reduce((n,x)=>n+Array.from(x).length,0)>6000)throw invalid('response_excerpts 需要最多 12 条非空原文片段，总长不超过 6000 字符');
+   if(r.response_excerpts.length&&!step.traffic_id)throw invalid('响应关键片段必须引用真实 traffic_id');
+   step.response_excerpts=[...r.response_excerpts];
+  }
   if(r.truncated===true)step.truncated=true;
   if(Buffer.byteLength(JSON.stringify(step))>256*1024)throw invalid('步骤过大，请引用完整证据并提交关键片段');
   return step;
@@ -39,7 +45,7 @@ export function normalizeReproduction(value:unknown):Reproduction|null{
  if(v.prerequisites!==undefined&&(!Array.isArray(v.prerequisites)||v.prerequisites.some(x=>typeof x!=='string')))throw invalid('prerequisites 必须为字符串数组');
  return {entry_point:text(v.entry_point),prerequisites:(v.prerequisites??[]) as string[],steps,provenance:text(v.provenance)};
 }
-export const reproductionSchema={type:'object',properties:{entry_point:{type:'string'},prerequisites:{type:'array',items:{type:'string'}},provenance:{type:'string'},steps:{type:'array',maxItems:100,items:{type:'object',properties:{id:{type:'string'},action:{type:'string',description:'自然语言说明做了什么'},request:{type:'string',description:'HTTP 请求原文：完整请求行、全部 Header、空行和完整 Body；优先填真实 traffic_id 由平台展开。非 HTTP 操作保留真实命令，不编造报文'},response:{type:'string',description:'HTTP 响应原文：完整状态行、全部 Header、空行和完整 Body；不只写 JSON 或关键片段。证据缺失留空并说明；非 HTTP 操作保留真实输出'},expected:{type:'string'},proves:{type:'string',description:'真实结果证明了什么'},traffic_id:{type:'string',description:'当前任务真实流量 ID；平台展开已保存的 Header 和 Body，无需模型重复抄写'},source:{type:'string',enum:['evidence']},source_ref:{type:'string',description:'node:<id>、activity:<id> 或 tool-output:<uuid>，摘录必须逐字匹配来源'},request_source_ref:{type:'string',description:'请求/命令的独立来源，格式同 source_ref；请求与输出来自不同活动时使用'},response_source_ref:{type:'string',description:'响应/输出的独立来源，格式同 source_ref；不能用 tool_use 活动证明工具输出'},truncated:{type:'boolean'}},required:['action','request','response','proves']}}},required:['steps']};
+export const reproductionSchema={type:'object',properties:{entry_point:{type:'string'},prerequisites:{type:'array',items:{type:'string'}},provenance:{type:'string'},steps:{type:'array',maxItems:100,items:{type:'object',properties:{id:{type:'string'},action:{type:'string',description:'自然语言说明做了什么'},request:{type:'string',description:'HTTP 请求原文：完整请求行、全部 Header、空行和完整 Body；优先填真实 traffic_id 由平台展开。非 HTTP 操作保留真实命令，不编造报文'},response:{type:'string',description:'引用 traffic_id 时留空，由平台填入真实状态行、Header 及关键正文；用 response_excerpts 选择关键证据。非 HTTP 操作保留真实输出，不编造'},response_excerpts:{type:'array',maxItems:12,items:{type:'string'},description:'报告展示的关键响应正文，逐字摘录真实 traffic_id 对应的 Body；最多 12 段、总长 6000 字符，保留能证明结论的字段、错误或结果，无需抄写无关全文。完整报文仍可下载'},expected:{type:'string'},proves:{type:'string',description:'真实结果证明了什么'},traffic_id:{type:'string',description:'当前任务真实流量 ID；平台展开已保存的 Header 和 Body，无需模型重复抄写'},source:{type:'string',enum:['evidence']},source_ref:{type:'string',description:'node:<id>、activity:<id> 或 tool-output:<uuid>，摘录必须逐字匹配来源'},request_source_ref:{type:'string',description:'请求/命令的独立来源，格式同 source_ref；请求与输出来自不同活动时使用'},response_source_ref:{type:'string',description:'响应/输出的独立来源，格式同 source_ref；不能用 tool_use 活动证明工具输出'},truncated:{type:'boolean'}},required:['action','request','response','proves']}}},required:['steps']};
 function target(request:string,entry:string){
  const url=request.match(/https?:\/\/[^\s'"<>]+/)?.[0]??entry.match(/https?:\/\/[^\s'"<>]+/)?.[0];
  if(!url)return;
@@ -115,6 +121,8 @@ export async function expandTrafficPackets(db:Database,repro:Reproduction|null,t
   delete step.packet_note;
   delete step.packet_state;
   delete step.packet_download;
+  delete step.response_excerpted;
+  delete step.request_excerpted;
   if(!step.traffic_id)continue;
   const snap=await evidenceSnapshot(db,step.traffic_id,taskID);
   const capture=packetMetadata(snap);
@@ -129,34 +137,39 @@ export async function expandTrafficPackets(db:Database,repro:Reproduction|null,t
   delete step.response_source_ref;
   if(!capture.complete)step.packet_note=step.truncated?'原始采集未保存完整报文。':'历史或部分采集无法确认报文完整性。';
   else if(hasChunkedTransfer(reqHead)||hasChunkedTransfer(respHead))
-   step.packet_note='正文按全部有效载荷显示，报告附件的传输分块会重新编码。';
-  const total=capture.request_bytes+capture.response_bytes+Buffer.byteLength(reqHead+respHead);
-  let request:string|undefined,response:string|undefined;
-  if(total<=INLINE_PACKET_BYTES){
-   const req=await readBlob(db,String(snap.req_hash)),resp=await readBlob(db,String(snap.resp_hash));
-   if(req.length!==capture.request_bytes||resp.length!==capture.response_bytes)throw invalid('流量正文与快照不一致');
-   const decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
+   step.packet_note='下载报文及报告附件会根据已保存的有效载荷重建 HTTP 传输分块。';
+  // Request rendering is independent: a large response must not hide a small
+  // reproducible request body.
+  const request=await readBlobRange(db,String(snap.req_hash),0,INLINE_PACKET_BYTES+1);
+  if(request.total!==capture.request_bytes)throw invalid('请求正文与快照不一致');
+  step.request=packetHead(reqHead);
+  step.request_excerpted=true;
+  if(request.total<=INLINE_PACKET_BYTES){
    try{
-    if(req.includes(0)||resp.includes(0))throw new Error('binary');
-    request=packetHead(reqHead)+decoder.decode(req);
-    response=packetHead(respHead)+decoder.decode(resp);
-   }catch{/* Binary evidence is available as a byte-preserving report attachment. */}
-  }else{
-   for(const [hash,length] of [[snap.req_hash,capture.request_bytes],[snap.resp_hash,capture.response_bytes]] as const){
-    const page=await readBlobRange(db,String(hash),0,1);
-    if(page.total!==length||length>0&&page.bytes.length!==1)throw invalid('流量正文与快照不一致');
-   }
+    if(request.bytes.includes(0))throw new Error('binary');
+    const value=packetHead(reqHead)+new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(request.bytes);
+    if(Buffer.byteLength(JSON.stringify(value))<=INLINE_PACKET_BYTES){step.request=value;step.request_excerpted=false;}
+   }catch{/* Keep the original bytes available for download. */}
   }
-  if(request!==undefined&&response!==undefined&&
-     Buffer.byteLength(JSON.stringify({...step,request,response}))<=INLINE_PACKET_BYTES){
-   step.request=request;
-   step.response=response;
-  }else{
-   step.request=reqHead?packetHead(reqHead):'';
-   step.response=respHead?packetHead(respHead):'';
-   step.packet_download=true;
-   step.packet_note=[step.packet_note,capture.complete?'此处显示报文头，完整正文见报告 ZIP 附件。':'此处展示已保存的报文头。'].filter(Boolean).join(' ');
-  }
+  if(step.request_excerpted||capture.response_bytes>INLINE_PACKET_BYTES)step.packet_download=true;
+  if(step.request_excerpted)step.packet_note=[step.packet_note,'请求正文较大或为非文本，此处显示请求头，可下载已完整采集的报文。'].filter(Boolean).join(' ');
+  // Extracts are checked against the immutable body, including matches beyond
+  // the inline preview. A presentation excerpt never changes capture integrity.
+  const chosen=step.response_excerpts??[];
+  const raw=chosen.length?{bytes:await readBlob(db,String(snap.resp_hash)),total:capture.response_bytes}:
+    await readBlobRange(db,String(snap.resp_hash),0,8192);
+  if(raw.total!==capture.response_bytes||chosen.length&&raw.bytes.length!==capture.response_bytes)throw invalid('响应正文与快照不一致');
+  let body:string|undefined;
+  try{
+   if(raw.bytes.includes(0))throw new Error('binary');
+   body=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(raw.bytes,{stream:raw.bytes.length<raw.total});
+  }catch{if(chosen.length)throw invalid('非 UTF-8 文本响应不能选择正文片段，请下载原始报文');}
+  if(body!==undefined){
+   let excerpt:ReturnType<typeof responseBodyExcerpt>;
+   try{excerpt=responseBodyExcerpt(body,chosen);}catch{throw invalid('响应关键片段与原始流量正文不匹配');}
+   step.response=packetHead(respHead)+excerpt.body;
+   step.response_excerpted=excerpt.excerpted||raw.bytes.length<raw.total;
+  }else{step.response=packetHead(respHead)+'[非文本正文，请下载原始报文]';step.response_excerpted=true;step.packet_download=true;}
  }
  return repro;
 }
@@ -247,8 +260,8 @@ export function assembleReport(f:Record<string,unknown>,images:Array<{id:string;
   if(issue)out.push('> '+issue.reason,'');
   else if(s.packet_note)out.push('> '+s.packet_note,'');
   const partial=s.truncated||Boolean(issue)||s.packet_download;
-  if(s.request)out.push(partial?'请求 / 命令（已保存部分）：':'请求 / 命令：',fence(s.request,Boolean(s.traffic_id)),'');else out.push('缺少原始请求 / 命令。','');
-  if(s.response)out.push(partial?'响应 / 输出（已保存部分）：':'响应 / 输出：',fence(s.response,Boolean(s.traffic_id)),'');else out.push('缺少原始响应 / 输出。','');
+  if(s.request)out.push((s.truncated||Boolean(issue)||(s.request_excerpted??s.packet_download))?'请求 / 命令（已保存部分）：':'请求 / 命令：',fence(s.request,Boolean(s.traffic_id)),'');else out.push('缺少原始请求 / 命令。','');
+  if(s.response)out.push(s.response_excerpted?'响应 / 输出（正文节选）：':partial?'响应 / 输出（已保存部分）：':'响应 / 输出：',fence(s.response,Boolean(s.traffic_id)),'');else out.push('缺少原始响应 / 输出。','');
   if(s.traffic_id&&s.verified&&packetURL){
    const requestURL=packetURL(s.traffic_id,'request'),responseURL=packetURL(s.traffic_id,'response');
    if(requestURL&&responseURL)out.push('[请求报文]('+requestURL+') · [响应报文]('+responseURL+')','');
