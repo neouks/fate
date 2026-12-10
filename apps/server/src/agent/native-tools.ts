@@ -8,7 +8,7 @@ import {
 // rather than maintaining an exclusion list that misses newly added tools.
 const sdk = await import(new URL('./core/tools/index.js', import.meta.resolve('@earendil-works/pi-coding-agent')).href) as {allToolNames: Set<string>};
 export const SDK_NATIVE_TOOLS: readonly string[] = [...sdk.allToolNames];
-const executionRoles = ['worker', 'mainagent', 'pentest'];
+const executionRoles = ['worker', 'mainagent', 'pentest', 'pi'];
 export const NATIVE_TOOL_CATALOG = [
   {name:'read', resident:true, roles:['planner', ...executionRoles, 'auto', 'reporter', 'goals'], create:createReadToolDefinition},
   {name:'bash', resident:true, roles:executionRoles, create:createBashToolDefinition},

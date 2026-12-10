@@ -84,7 +84,7 @@ export function registerSessionControls(app:FastifyInstance){
     ?roleContextPolicy(t.role,source.model.contextWindow,await app.db.platform().getSetting(`${t.role}_context_budget_tokens`)):undefined;
    const cwd=t.conversationID?path.dirname(t.file):ensureTaskWorkspace(app.dataDir,t.taskID!,{role:t.role,intentID:t.intentID});await mkdir(cwd,{recursive:true});
    job.runner=await createTrackedRunner(app.db,t.taskID??0,t.role,{...source,cwd,agentDir:path.join(app.dataDir,'pi-agent'),
-    runtimeKind:'compaction',systemPrompt:await systemRolePrompt(app.db,t.role),toolAllowlist:[],customTools:[],resumeSessionPath:active.file,canonicalSessionPath:t.file,
+    runtimeKind:'compaction',nativeMinimal:t.role==='pi',systemPrompt:await systemRolePrompt(app.db,t.role),toolAllowlist:[],customTools:[],resumeSessionPath:active.file,canonicalSessionPath:t.file,
     contextPolicy,compactionSettings:contextPolicy?.compactionSettings,summaryTargetTokens:contextPolicy?.summaryTargetTokens,
     compactionInstructions:contextPolicy?[t.role==='planner'?PLANNER_COMPACTION_RULES:'',CONTEXT_RETENTION_RULES].filter(Boolean).join('\n'):undefined,
     flushNativeSession:active.flush,onSessionCompacted:async manager=>{

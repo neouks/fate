@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 
 import { ConversationPromptFollow } from "@/components/conversation-prompt-follow";
+import { FateBrand } from "@/components/fate-brand";
 import { ConversationComposer } from "@/components/conversation-composer";
 import { ConversationToolCalls } from "@/components/conversation-tool-calls";
 import { toolCallRevision } from "@/lib/tool-calls";
@@ -90,7 +91,7 @@ import { openSystemSettings, SYSTEM_PAGE_PATHS } from "@/lib/system-settings";
 import type { Agent, ChatAttachment, Conversation, LLMProfile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-const CHAT_ROLES = new Set(["auto", "pentest", "reporter"]);
+const CHAT_ROLES = new Set(["pi", "auto", "pentest", "reporter"]);
 const TASK_ROLES = new Set(["goals", "planner", "main", "mainagent", "worker"]);
 const isIndependent = (row: Conversation) => row.task_id == null && !TASK_ROLES.has(row.agent_key);
 const isPinned = (row: Conversation) => row.pinned ?? Boolean(row.pinned_at);
@@ -213,7 +214,7 @@ function ChatWorkspace() {
           (agent) => agent.enabled && (CHAT_ROLES.has(agent.key) || (!agent.builtin && agent.role === "assistant")),
         );
         setAgents(available);
-        setAgentKey(available[0]?.key ?? "");
+        setAgentKey(available.find((agent) => agent.key === "pi")?.key ?? available[0]?.key ?? "");
       })
       .catch((err) => {
         if (alive) setAgentsError((err as Error).message);
@@ -426,8 +427,8 @@ function ChatWorkspace() {
   const sidebar = (
     <>
       <div className="fate-chat-brand-row">
-        <Link href="/dashboard" className="font-mono font-semibold text-lg">
-          FATE
+        <Link href="/dashboard" className="workbench-brand" aria-label="FATE 仪表盘">
+          <FateBrand />
         </Link>
         <div className="flex items-center gap-1">
           <Button

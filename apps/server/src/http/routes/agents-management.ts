@@ -63,7 +63,7 @@ export function registerAgentManagementRoutes(app:FastifyInstance) {
       visibility:await bindings(app.db,a.id,a.key),llm_profiles:(await app.db.platform().listProfiles()).map(p=>({id:p.id,name:p.name,model:p.model,is_default:p.isDefault})),
       prompt_source:effective.source,effective_prompt:effective.template,builtin_version:builtinPromptVersion(key),prompt_candidate:effective.candidate,host_protocol:hostProtocol(key),
       wrapup_prompt:a.wrapupPrompt,wrapup_max_turns:a.wrapupMaxTurns,wrapup_max_turns_default:3,
-      wrapup_default:key==='planner'?PLANNER_WRAPUP:key==='worker'?WORKER_WRAPUP:key==='mainagent'?MAIN_WRAPUP:key==='reporter'?'':GENERIC_WRAPUP,
+      wrapup_default:key==='planner'?PLANNER_WRAPUP:key==='worker'?WORKER_WRAPUP:key==='mainagent'?MAIN_WRAPUP:['reporter','pi'].includes(key)?'':GENERIC_WRAPUP,
       task_timeout_wrapup_supported:['planner','worker'].includes(key),task_timeout_wrapup_prompt:a.taskTimeoutWrapupPrompt,
       task_timeout_wrapup_max_turns:a.taskTimeoutWrapupMaxTurns,task_timeout_wrapup_max_turns_default:3,
       task_timeout_wrapup_default:key==='planner'?PLANNER_TASK_TIMEOUT_WRAPUP:key==='worker'?WORKER_TASK_TIMEOUT_WRAPUP:''};
@@ -81,7 +81,7 @@ export function registerAgentManagementRoutes(app:FastifyInstance) {
   app.get('/api/agents/:key/variables',async req=>({variables:await app.db.platform().promptVars((await requireAgent(app.db,(req.params as {key:string}).key)).id)}));
   app.put('/api/agents/:key/prompt',async req=>{
     const a=await requireAgent(app.db,(req.params as {key:string}).key),b=(req.body??{}) as Record<string,unknown>;
-    if(typeof b.template!=='string'||!b.template.trim())throw fail(400,'template 不能为空');
+    if(typeof b.template!=='string'||a.key!=='pi'&&!b.template.trim())throw fail(400,'template 不能为空');
     return {version:await app.db.platform().savePrompt(a.id,b.template,typeof b.note==='string'?b.note:'','user')};
   });
   app.delete('/api/agents/:key',async req=>{

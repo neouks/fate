@@ -5,7 +5,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 export const PLATFORM_POLICY_VERSION = 'domain-v1';
-export const PLATFORM_ROLES = ['goals','planner','mainagent','worker','auto','pentest','reporter'] as const;
+export const PLATFORM_ROLES = ['goals','planner','mainagent','worker','auto','pentest','reporter','pi'] as const;
 export interface PlatformPolicy {
   version: typeof PLATFORM_POLICY_VERSION;
   compaction: 'native';
@@ -22,7 +22,7 @@ export async function platformPolicy(db: Database, role: string): Promise<Platfo
 export function validatePlatformRunner(role: string, options: {systemPrompt?:string;toolAllowlist?:string[];cwd:string}, taskID:number) {
   assertActiveRole(role);
   if (!PLATFORM_ROLES.includes(role as typeof PLATFORM_ROLES[number])) return;
-  if (!options.systemPrompt?.trim()) throw new Error(`${role} 必须显式提供角色提示词`);
+  if (role!=='pi'&&!options.systemPrompt?.trim()) throw new Error(`${role} 必须显式提供角色提示词`);
   if (!Array.isArray(options.toolAllowlist)) throw new Error(`${role} 必须显式提供工具集合`);
   const serverRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
   if([serverRoot,path.resolve(serverRoot,'../..')].includes(path.resolve(options.cwd)))

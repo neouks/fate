@@ -189,11 +189,11 @@ export class ConversationService {
     canonicalSessionPath:activeSession.canonical,onSessionCompacted:async manager=>{await activeSession!.compact(manager);},archiveDiagnostics:activeSession.diagnostics,
     stopWhen:role==='reporter'?async()=>reportSaved&&pendingReports.size===0:undefined,
     ...agentBudgets(config,{maxTurns:30,maxDurationMs:1200_000}),maxWrapupTurns:config.wrapupMaxTurns||2,
-    wrapup:({reason})=>role==='reporter'
+    wrapup:role==='pi'&&!config.wrapupPrompt?undefined:({reason})=>role==='reporter'
       ?pendingReports.size?{prompt:config.wrapupPrompt||hostProtocol('reporter')}:undefined
       :reason!=='settled'?{prompt:config.wrapupPrompt||GENERIC_WRAPUP}:undefined,
     extensionFactories:execution?.extensions,
-    contextLayout:CONTEXT_LAYOUT_VERSION,systemPrompt:prompt,customTools:bound,persistBoundaryContext:!!task,
+    nativeMinimal:role==='pi',contextLayout:role==='pi'?undefined:CONTEXT_LAYOUT_VERSION,systemPrompt:prompt,customTools:bound,persistBoundaryContext:!!task,
     boundaryContext:task?async()=>{
       const current=(await this.db.query<{description:string;goal:string}>(
         'SELECT description,goal FROM tasks WHERE id=$1 AND exploration_id=$2 AND deleted_at IS NULL',

@@ -2,7 +2,6 @@
 
 import * as React from "react";
 
-import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
@@ -10,6 +9,7 @@ import { PlusIcon, Settings2, Search } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 
 import { MessageSearch } from "@/components/message-search";
+import { FateBrand } from "@/components/fate-brand";
 import { Button } from "@/components/ui/button";
 import { Sidebar, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import { openSystemSettings } from "@/lib/system-settings";
@@ -40,8 +40,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
     <Sidebar {...props} variant={variant} collapsible={collapsible}>
       <SidebarHeader className="workbench-sidebar-header">
         <Link href="/dashboard" className="workbench-brand" aria-label="FATE 仪表盘" onNavigate={closeMobile}>
-          <Image src="/fate-icon.svg" alt="" width={28} height={28} unoptimized />
-          <span className="workbench-nav-label">FATE</span>
+          <FateBrand />
         </Link>
         <Button asChild size="sm" className="workbench-new-task">
           <Link href="/function/tasks/new" aria-label="新建任务" title="新建任务" onNavigate={closeMobile}>

@@ -2,7 +2,7 @@ import {NATIVE_TOOLS,nativeToolRejection} from './native-tools.js';
 export {NATIVE_TOOLS} from './native-tools.js';
 /** Catalog identity and exposure policy. Execution implementations remain native pi/domain tools. */
 export const TOOL_POLICY_VERSION = 'merged-tools-v2';
-export const ACTIVE_ROLES = ['goals','planner','mainagent','worker','auto','pentest','reporter'] as const;
+export const ACTIVE_ROLES = ['goals','planner','mainagent','worker','auto','pentest','reporter','pi'] as const;
 export const TOOL_ALIASES: Record<string,string> = {
   node_detail:'context_get',search_worker_traces:'context_search',get_worker_trace:'context_get',
   expand_index:'context_search',expand_digest:'context_get',list_facts:'context_search',

@@ -27,7 +27,7 @@ function builtinWrapup(key: string): string {
   if (key === "planner") return PLANNER_WRAPUP;
   if (key === "worker") return WORKER_WRAPUP;
   if (key === "mainagent") return MAIN_WRAPUP;
-  return key==='reporter'?'':GENERIC_WRAPUP;
+  return ['reporter','pi'].includes(key)?'':GENERIC_WRAPUP;
 }
 
 /** agent key → 内置默认任务级超时收尾词（空串=不支持；仅 worker/planner）。 */
@@ -242,7 +242,7 @@ export function registerAgentConfigRoutes(app: FastifyInstance): void {
     const agent = await agentOr404(reply, key);
     if (!agent) return reply;
     const b = (req.body ?? {}) as Record<string, unknown>;
-    if (typeof b["template"] !== "string" || b["template"] === "") {
+    if (typeof b["template"] !== "string" || key!=='pi' && b["template"] === "") {
       return reply.code(400).send({ error: "template 不能为空" });
     }
     // 变量取值优先级：sample 覆盖 > 变量目录 example > Now（runtime）。

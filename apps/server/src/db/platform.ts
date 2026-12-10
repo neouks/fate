@@ -806,6 +806,11 @@ interface BuiltinAgent {
 
 const BUILTIN_AGENTS: BuiltinAgent[] = [
   {
+    key: "pi", name: "Pi Agent", role: "assistant",
+    desc: "极简 PI 原生助手：默认无系统提示词，仅授权 read、bash、write、edit、grep、find、ls 基础工具。",
+    vars: [], interactiveShell: false, runSeconds: null,
+  },
+  {
     key: "goals", name: "目标拆解", role: "goals",
     desc: "先提取原文约束与资产，再用独立会话仅拆解目标栏。",
     vars: [
@@ -1046,5 +1051,12 @@ export async function seedBuiltins(db: Database): Promise<void> {
 
   await applyInitialDefaults(db);
   await applyBundledDefaults(db);
+
+  // Run after legacy binding migrations, which recognize exact old defaults.
+  // Grant only the seven native tools once; later revocations survive restarts.
+  await db.transaction(async tx=>{
+    const first=await tx.query("INSERT INTO settings(key,value) VALUES('pi_agent_native_tools_v1','true') ON CONFLICT DO NOTHING RETURNING key");
+    if(first.rowCount)await tx.query("UPDATE tools SET agents=agents||'[\"pi\"]'::jsonb WHERE kind='builtin' AND key=ANY($1::text[]) AND NOT agents ? 'pi'",[NATIVE_TOOL_CATALOG.map(t=>t.name)]);
+  });
 
 }

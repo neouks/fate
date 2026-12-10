@@ -52,7 +52,7 @@ export function registerConversationRoutes(app: FastifyInstance) {
 
   app.post('/api/conversations', async (req, reply) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const key = typeof body.agent_key === 'string' ? body.agent_key.trim() : '';
+    const key = body.agent_key === undefined ? 'pi' : typeof body.agent_key === 'string' ? body.agent_key.trim() : '';
     if (!key) return reply.code(400).send({ error: 'agent_key 不能为空' });
     const title = typeof body.title === 'string' ? body.title : '';
     const profile = body.llm_profile_id === null || body.llm_profile_id === undefined ? null : Number(body.llm_profile_id);

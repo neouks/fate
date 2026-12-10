@@ -2,10 +2,16 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
+import Fastify from 'fastify';
 import pg from 'pg';
 import {postgresDSN} from '../config/index.js';
 import {Database} from './index.js';
 import {seedBuiltins} from './platform.js';
+import {NATIVE_TOOLS} from '../agent/native-tools.js';
+import {previewRoleTools} from '../agent/tool-catalog.js';
+import {systemRolePrompt,hostProtocol} from '../agent/prompts.js';
+import {ConversationService} from '../engine/conversations.js';
+import {registerConversationRoutes} from '../http/routes/conversations.js';
 import {applyInitialDefaults,prepareInitialDefaults,INITIAL_DEFAULTS_KEY,INITIAL_SETTINGS,INITIAL_MCP_AGENTS,INITIAL_SKILL_AGENTS} from './initial-defaults.js';
 
 test('platform initialization defaults (isolated PostgreSQL schema)',{skip:process.env.FATE_TEST_DB!=='1',timeout:60_000},async t=>{
@@ -45,6 +51,12 @@ test('platform initialization defaults (isolated PostgreSQL schema)',{skip:proce
     const searchTools=(await db.query("SELECT key,enabled,agents FROM tools WHERE key=ANY($1::text[])",[['web_search','fetch_content','get_search_content']])).rows;
     assert.equal(searchTools.length,3);
     assert.ok(searchTools.every(tool=>tool.enabled&&['planner','worker','mainagent'].every(role=>(tool.agents as string[]).includes(role))));
+    const pi=await db.platform().getAgentByKey('pi');
+    assert.equal(pi?.name,'Pi Agent');assert.equal(pi?.builtin,true);assert.equal(pi?.interactiveShell,false);
+    assert.equal(await systemRolePrompt(db,'pi'),'');assert.equal(hostProtocol('pi'),'');
+    const preview=await previewRoleTools(db,'pi',false);
+    assert.deepEqual([...preview.resident].sort(),[...NATIVE_TOOLS].sort());
+    assert.deepEqual(preview.mcp.servers,[]);
   });
   await t.test('restart preserves edited settings, disabled services, deleted bindings and Skill revocation',async()=>{
     await db.query("UPDATE settings SET value='false' WHERE key='llm_record'");
@@ -64,6 +76,35 @@ test('platform initialization defaults (isolated PostgreSQL schema)',{skip:proce
     await applyInitialDefaults(db);
     const after=await snapshot();after.settings=after.settings.filter(r=>r.key!==INITIAL_DEFAULTS_KEY);
     assert.deepEqual(after,before);
+  });
+  await t.test('Pi Agent upgrade grants native tools once and preserves later revocations',async()=>{
+    await db.query("DELETE FROM settings WHERE key='pi_agent_native_tools_v1'");
+    await db.query("UPDATE tools SET agents=agents-'pi'");
+    await seedBuiltins(db);
+    assert.deepEqual((await db.query("SELECT key FROM tools WHERE agents ? 'pi' ORDER BY key")).rows.map(r=>r.key),[...NATIVE_TOOLS].sort());
+    await db.query("UPDATE tools SET agents=agents-'pi' WHERE key='bash'");
+    await seedBuiltins(db);
+    assert.equal((await db.query("SELECT agents ? 'pi' AS bound FROM tools WHERE key='bash'")).rows[0]!.bound,false);
+    await db.platform().savePrompt((await db.platform().getAgentByKey('pi'))!.id,'User-defined rules','','user');
+    assert.equal(await systemRolePrompt(db,'pi'),'User-defined rules');
+    await db.platform().savePrompt((await db.platform().getAgentByKey('pi'))!.id,'','','user');
+    assert.equal(await systemRolePrompt(db,'pi'),'');
+  });
+  await t.test('new conversation API defaults to Pi while explicit choices remain unchanged',async()=>{
+    const app=Fastify();
+    const conversations=new ConversationService(db,undefined as never,'/unused',undefined as never);
+    app.decorate('db',db);app.decorate('engine',{conversations});
+    registerConversationRoutes(app);
+    try{
+      for(const [payload,expected] of [[{},'pi'],[{agent_key:'auto'},'auto']] as const){
+        const response=await app.inject({method:'POST',url:'/api/conversations',payload});
+        assert.equal(response.statusCode,201,response.body);assert.equal(response.json().agent_key,expected);
+      }
+      assert.equal((await app.inject({method:'POST',url:'/api/conversations',payload:{agent_key:''}})).statusCode,400);
+      await db.query("UPDATE agents SET enabled=false WHERE key='pi'");
+      assert.equal((await app.inject({method:'POST',url:'/api/conversations',payload:{}})).statusCode,400);
+      await db.query("UPDATE agents SET enabled=true WHERE key='pi'");
+    }finally{await app.close();}
   });
   await t.test('pending first initialization rolls back atomically and resumes, preserving explicit choices',async()=>{
     await db.query("UPDATE settings SET value='pending' WHERE key=$1",[INITIAL_DEFAULTS_KEY]);

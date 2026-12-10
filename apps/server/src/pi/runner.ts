@@ -209,6 +209,8 @@ export interface AgentRunnerOptions {
 	thinkingLevel?: PiThinkingLevel;
 	/** 替换 SDK 默认角色正文；SDK 仍追加允许的 Skill 索引和工作目录。 */
 	systemPrompt?: string;
+  /** Explicit prompt (including empty) and unmodified native PI history/tools. */
+  nativeMinimal?: boolean;
 	/** 允许启用的工具名（内置 + customTools；缺省 ['read','bash','edit','write']） */
 	toolAllowlist?: string[];
 	/** 服务端自定义工具 */
@@ -367,6 +369,7 @@ export class AgentRunner {
     }, order => { sessionManager.appendCustomEntry(TOOL_ORDER_ENTRY, order); });
     const diagnosticsExtension: ExtensionFactory = api => {
       api.on('session_compact',async(_event,context)=>{
+        if(opts.nativeMinimal){compactionHealth.completed++;opts.modelPolicy?.setPurpose?.('conversation');}
         if(!opts.onSessionCompacted)return;
         try{await activityDelivery.drain();await opts.onSessionCompacted(sessionManager);}
         catch(error){
@@ -374,7 +377,15 @@ export class AgentRunner {
           context.abort();
         }finally{invalidateNativeEntries();}
       });
+      if(opts.nativeMinimal){
+        // Observe native compaction without replacing PI's summary or cut point.
+        api.on('session_before_compact',()=>{opts.modelPolicy?.setPurpose?.('compaction');});
+        api.on('session_compact_failed',()=>{compactionHealth.failed++;opts.modelPolicy?.setPurpose?.('conversation');});
+      }
       api.on('before_agent_start',async (event,context)=>{
+        // Empty customPrompt falls back to PI's coding preamble. Use the SDK's
+        // explicit opaque-prompt option so an intentionally empty prompt stays empty.
+        if(opts.nativeMinimal)event.systemPromptOptions.forceSystemPrompt=opts.systemPrompt??'';
         if(opts.liveAllowedSkills){const names=await opts.liveAllowedSkills();event.systemPromptOptions.skills=event.systemPromptOptions.skills.filter(s=>names.includes(s.name));}
         if(opts.contextLayout)event.systemPromptOptions.sections.cwd='实际工作目录和操作系统见宿主执行上下文的 cwd/platform；相对路径在当前 cwd 下解析，不自动定位任务根目录；读取其他意图的文件先核对实际路径。使用系统命令前核对平台与可用命令；darwin 为 macOS，默认 BSD 工具，不假定存在 GNU shuf 或 GNU grep 扩展。';
         if(opts.persistBoundaryContext)try{
@@ -429,7 +440,7 @@ export class AgentRunner {
         const projected = opts.projectMessages?.(event.messages) ?? event.messages;
         // A moving read window rewrites an already sent prefix. Native
         // compaction is the history boundary for stable-layout sessions.
-        const messages = opts.contextLayout ? [...projected] : projectRecallHistory(projected);
+        const messages = opts.nativeMinimal || opts.contextLayout ? [...projected] : projectRecallHistory(projected);
         const splitIdentity=opts.contextLayout==='stable-prefix-v8';
         const sharedLayout = splitIdentity || opts.contextLayout === 'stable-prefix-v7';
         const compactTail = sharedLayout || opts.contextLayout === 'stable-prefix-v3' || opts.contextLayout === 'stable-prefix-v4' || opts.contextLayout === 'stable-prefix-v5' || opts.contextLayout === 'stable-prefix-v6';
@@ -729,7 +740,7 @@ export class AgentRunner {
 
 
 		const compactionHealth:CompactionHealth={requests:0,completed:0,failed:0};
-    const compactionExtension=opts.platform?nativeCompactionExtension(opts,compactionHealth,()=>requestLimit()-turns-compactionHealth.requests):undefined;
+    const compactionExtension=opts.platform&&!opts.nativeMinimal?nativeCompactionExtension(opts,compactionHealth,()=>requestLimit()-turns-compactionHealth.requests):undefined;
 		const loader = new DefaultResourceLoader({
 			cwd: opts.cwd,
 			agentDir: opts.agentDir,
