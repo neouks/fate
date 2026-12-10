@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { ActivitySearchPositionProvider, type ActivitySearchPosition } from "@/components/activity-body";
 import { Transcript } from "@/components/transcript";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -16,22 +17,29 @@ const merge = (a: Activity[], b: Activity[]) =>
 // A separate contiguous history window keeps the normal live-tail cache intact.
 // This is the same transcript renderer, with bidirectional history navigation.
 export function SourceTranscript({
-  taskId,
+  taskId = "",
+  conversationId,
   session,
   anchor,
   onLatest,
   intro,
   searchQuery = "",
   searchMode = false,
+  searchPosition,
 }: {
-  taskId: string;
+  taskId?: string;
+  conversationId?: number;
   session: string;
   anchor: number;
   onLatest: () => void;
   intro?: Activity;
   searchQuery?: string;
   searchMode?: boolean;
+  searchPosition?: ActivitySearchPosition;
 }) {
+  const history = React.useCallback((before = 0, limit = 200, position?: {around?: number; after?: number}) =>
+    conversationId ? api.conversationHistoryWindow(conversationId, before, limit, position) : api.activityHistory(taskId, session, before, limit, position),
+    [conversationId, taskId, session]);
   const [page, setPage] = React.useState<Awaited<ReturnType<typeof api.activityHistory>> | null>(null);
   const [error, setError] = React.useState("");
   const [busy, setBusy] = React.useState(false);
@@ -54,9 +62,9 @@ export function SourceTranscript({
     setError("");
     target.current = null;
     userMoved.current = false;
-    api
-      .activityHistory(taskId, session, 0, 200, { around: anchor })
+    history(0, 200, { around: anchor })
       .then((p) => {
+        if (!p.items.some(item => item.seq === anchor)) throw new Error("原消息已删除或无法读取，请重新搜索");
         if (current) setPage(p);
       })
       .catch((e) => {
@@ -66,7 +74,7 @@ export function SourceTranscript({
       current = false;
       alive.current = false;
     };
-  }, [taskId, session, anchor, retry]);
+  }, [history, anchor, retry]);
   const locate = React.useCallback(
     (el: HTMLElement, explicit = false) => {
       if (explicit) userMoved.current = false;
@@ -141,9 +149,7 @@ export function SourceTranscript({
     const height = vp?.scrollHeight ?? 0,
       top = vp?.scrollTop ?? 0;
     try {
-      const p = await api.activityHistory(
-        taskId,
-        session,
+      const p = await history(
         direction === "before" ? page.earliestCursor : 0,
         200,
         direction === "after" ? { after: page.latestCursor } : undefined,
@@ -185,14 +191,11 @@ export function SourceTranscript({
       if (page.hasNewer && !waiting) return;
       inFlight.current = true;
       try {
-        // While the result is pending an anchored refresh includes every intervening
-        // record; otherwise append only the contiguous next page, never the SSE tail.
-        const p = await api.activityHistory(
-          taskId,
-          session,
+        // Append contiguous history pages until the pending tool result is reached.
+        const p = await history(
           0,
           200,
-          waiting ? { around: anchor } : { after: page.latestCursor },
+          { after: page.latestCursor },
         );
         if (current)
           setPage(
@@ -214,7 +217,7 @@ export function SourceTranscript({
       current = false;
       clearInterval(timer);
     };
-  }, [page, taskId, session, anchor]);
+  }, [page, history, anchor]);
   return (
     <>
       <style>{"::highlight(activity-search) { background-color: #facc15; color: #171717; }"}</style>
@@ -236,21 +239,25 @@ export function SourceTranscript({
               )}
             </Alert>
           )}
-          {!page && !error && <p className="text-muted-foreground text-sm">正在定位来源调用…</p>}
+          {!page && !error && <p className="text-muted-foreground text-sm">正在定位消息…</p>}
           {page?.hasMore && (
             <Button variant="outline" size="sm" disabled={busy} onClick={() => void more("before")}>
               加载更早消息
             </Button>
           )}
           {page && (
+            <ActivitySearchPositionProvider value={searchPosition}>
             <Transcript
               activity={intro && !page.hasMore ? [{ ...intro, detail: intro.summary }, ...page.items] : page.items}
-              taskId={taskId}
-              chat={session.startsWith("main:")}
+              taskId={taskId || undefined}
+              conversationId={conversationId}
+              fetchDetail={conversationId ? seq => api.conversationMsgDetail(conversationId, seq) : undefined}
+              chat={!!conversationId || session.startsWith("main:")}
               focusActivity={anchor}
               focusLabel={searchMode ? "搜索结果" : "来源调用"}
               onLocated={locate}
             />
+            </ActivitySearchPositionProvider>
           )}
           {page?.hasNewer && (
             <Button variant="outline" size="sm" disabled={busy} onClick={() => void more("after")}>

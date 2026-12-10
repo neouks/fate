@@ -2,6 +2,7 @@ import type {Database} from './index.js';
 import {prepareToolCallStats} from './tool-call-stats.js';
 import {backfillCustomToolUsage} from './custom-tool-usage.js';
 import {readActivityContent} from './activity-content.js';
+import {withCallContextNames} from './call-context.js';
 
 const fail=(message:string,statusCode=400)=>Object.assign(new Error(message),{statusCode});
 export type HistoryTarget={kind:'builtin'|'custom'|'mcp';key:string|number};
@@ -78,7 +79,8 @@ export async function readToolHistory(db:Database,target:HistoryTarget,query:Ret
  ), page AS (SELECT * FROM filtered ORDER BY ts DESC NULLS LAST,id DESC LIMIT $4 OFFSET $5)
  SELECT (SELECT count(*)::int FROM filtered) total,
  COALESCE((SELECT json_agg(page) FROM page),'[]'::json) items`,[target.key,search,status,size,(page-1)*size]);
- return {...r.rows[0],page,size};
+ const result=r.rows[0]!;
+ return {...result,items:await withCallContextNames(db,result.items as {task_id:number|null;conversation_id:number|null}[]),page,size};
 }
 export async function readToolHistoryContent(db:Database,target:HistoryTarget,call:string,part:string,q:Record<string,unknown>){
  if(!call||call.length>512||!['input','output'].includes(part))throw fail('调用明细参数无效');

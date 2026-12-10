@@ -697,6 +697,13 @@ export const api = {
   // snapshotCursor is the TASK-level max id at query time — open the task SSE at
   // since=snapshotCursor so history (id≤cursor) and the live tail (id>cursor) meet
   // gap-free. hasMore = still-older steps exist (drives scroll-up loading).
+  conversationInfo: (id: string) => get<Conversation>(`/conversations/${encodeURIComponent(id)}`),
+  messageSearch: (q: string, scope: import('./message-search').MessageSearchScope = {}, cursor = "", signal?: AbortSignal) =>
+    get<import('./message-search').MessageSearchPage>(`/messages/search?${new URLSearchParams({q, ...scope, ...(cursor ? {cursor} : {})})}`, {signal}),
+  conversationHistoryWindow: (id: number, before = 0, limit = 200, position?: {around?: number; after?: number}) =>
+    get<{items:Activity[];earliest_cursor:number;latest_cursor:number;snapshot_cursor:number;has_more:boolean;has_newer:boolean}>(
+      `/conversations/${id}/messages/window?${new URLSearchParams({limit:String(limit),...(before?{before:String(before)}:{}),...(position?.around?{around:String(position.around)}:{}),...(position?.after?{after:String(position.after)}:{})})}`
+    ).then(r=>({items:arr(r.items),earliestCursor:r.earliest_cursor,latestCursor:r.latest_cursor,snapshotCursor:r.snapshot_cursor,hasMore:r.has_more,hasNewer:r.has_newer})),
   activitySearch: (task: string, session: string, q: string, cursor = "") =>
     get<{ items: { id: number; kind: string; snippet: string }[]; next_cursor: string; source_task_id?: number }>(
       `/exploration/activity/search?${new URLSearchParams({ task, session, q, ...(cursor ? { cursor } : {}) })}`,

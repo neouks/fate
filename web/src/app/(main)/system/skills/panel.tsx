@@ -1,4 +1,5 @@
 "use client";
+import {CallContextHint} from "@/components/call-context-hint";
 import {SettingsPanelAlertDialog as AlertDialog} from "@/components/system-settings/panel-scope";
 import {SettingsPanelSheet as Sheet} from "@/components/system-settings/panel-scope";
 
@@ -852,9 +853,11 @@ export default function SkillsPage() {
                             <span className="tabular-nums text-muted-foreground">{fmtTime(c.ts)}</span>
                             <Badge variant="outline" className="font-normal">{c.agent_key || "—"}</Badge>
                             <span>{({succeeded:"成功",failed:"失败",pending:"进行中",unknown:"结果未知"})[c.outcome ?? "unknown"]}</span>
-                            <span className="ml-auto text-muted-foreground">
-                              {c.task_id > 0 ? `任务 #${c.task_id}` : "—"}{c.conversation_id ? ` · 会话 #${c.conversation_id}` : ""}
-                            </span>
+                            <CallContextHint call={c}>
+                              <span className="ml-auto text-muted-foreground">
+                                {c.task_id > 0 ? `任务 #${c.task_id}` : "—"}{c.conversation_id ? ` · 会话 #${c.conversation_id}` : ""}
+                              </span>
+                            </CallContextHint>
                           </div>
                         ))}
                       </div>

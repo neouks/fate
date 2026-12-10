@@ -6,6 +6,7 @@ import Link from "next/link";
 
 import { History, RefreshCw } from "lucide-react";
 
+import { CallContextHint } from "@/components/call-context-hint";
 import { SettingsPanelDialog as Dialog } from "@/components/system-settings/panel-scope";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -26,6 +27,8 @@ type Call = {
   agent: string | null;
   task_id: number | null;
   conversation_id: number | null;
+  task_name: string | null;
+  conversation_title: string | null;
   intent_id: number | null;
   outcome: string;
   duration_ms: number | null;
@@ -262,21 +265,25 @@ export function ToolCallHistory({ target }: { target: Target }) {
                     <span>{call.agent || (call.source === "test" ? "手工测试" : "调用方未记录")}</span>
                     <span>{sources[call.source] ?? call.source}</span>
                   </span>
-                  <span className="text-muted-foreground text-xs">
-                    任务 {call.task_id ? `#${call.task_id}` : "—"} · 会话{" "}
-                    {call.conversation_id ? `#${call.conversation_id}` : "—"} · 意图{" "}
-                    {call.intent_id ? `#${call.intent_id}` : "—"}
-                  </span>
+                  <CallContextHint call={call}>
+                    <span className="text-muted-foreground text-xs">
+                      任务 {call.task_id ? `#${call.task_id}` : "—"} · 会话{" "}
+                      {call.conversation_id ? `#${call.conversation_id}` : "—"} · 意图{" "}
+                      {call.intent_id ? `#${call.intent_id}` : "—"}
+                    </span>
+                  </CallContextHint>
                 </button>
                 {expanded === call.id && (
                   <div className="flex flex-col gap-4 border-t p-4">
                     {call.task_id && (
-                      <Link
-                        className="text-sm underline underline-offset-4"
-                        href={`/function/tasks/detail?id=${call.task_id}`}
-                      >
-                        查看任务 #{call.task_id}
-                      </Link>
+                      <CallContextHint call={call}>
+                        <Link
+                          className="text-sm underline underline-offset-4"
+                          href={`/function/tasks/detail?id=${call.task_id}`}
+                        >
+                          查看任务 #{call.task_id}
+                        </Link>
+                      </CallContextHint>
                     )}
                     <CallContent url={url} call={call} part="input" />
                     <CallContent url={url} call={call} part="output" />

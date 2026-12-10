@@ -7,6 +7,7 @@ import Fastify from 'fastify';
 import {postgresDSN} from '../../config/index.js';
 import {Database} from '../../db/index.js';
 import {registerToolHistoryRoutes} from './tool-call-history.js';
+import {withCallContextNames} from '../../db/call-context.js';
 import {prepareToolCallStats} from '../../db/tool-call-stats.js';
 
 test('catalog call histories and authorized lazy details',{skip:process.env.FATE_TEST_POSTGRES!=='1',timeout:60_000},async t=>{
@@ -16,8 +17,8 @@ test('catalog call histories and authorized lazy details',{skip:process.env.FATE
  const app=Fastify();app.decorate('db',db);registerToolHistoryRoutes(app);
  t.after(async()=>{await app.close();await db.close();await admin.query(`DROP SCHEMA ${schema} CASCADE`);await admin.end();});
  await db.query(`CREATE TABLE tools(key TEXT PRIMARY KEY,registration_id TEXT,system BOOLEAN,kind TEXT,exec JSONB);
- CREATE TABLE tasks(id BIGINT,exploration_id BIGINT,deleted_at TIMESTAMPTZ,archived_at TIMESTAMPTZ);
- CREATE TABLE conversations(id BIGINT,task_id BIGINT);
+ CREATE TABLE tasks(id BIGINT,exploration_id BIGINT,deleted_at TIMESTAMPTZ,archived_at TIMESTAMPTZ,name TEXT);
+ CREATE TABLE conversations(id BIGINT,task_id BIGINT,title TEXT);
  CREATE TABLE finding_retests(conversation_id BIGINT,finding_id BIGINT);
  CREATE FUNCTION finding_readable(bigint) RETURNS BOOLEAN LANGUAGE sql AS 'SELECT false';
  CREATE FUNCTION exploration_activity_readable(bigint,bigint,jsonb) RETURNS BOOLEAN LANGUAGE sql AS 'SELECT true';
@@ -26,8 +27,8 @@ test('catalog call histories and authorized lazy details',{skip:process.env.FATE
  CREATE TABLE conversation_activities(LIKE activity INCLUDING ALL);ALTER TABLE conversation_activities ADD COLUMN conversation_id BIGINT;
  CREATE TABLE mcp_servers(id BIGINT PRIMARY KEY);
  CREATE TABLE mcp_usage(id BIGSERIAL,server_id BIGINT,tool_name TEXT,agent_key TEXT,task_id BIGINT,intent_id BIGINT,ts TIMESTAMPTZ DEFAULT now());
- INSERT INTO tasks VALUES(1,11,NULL,NULL),(2,22,NULL,NULL);
- INSERT INTO conversations VALUES(3,NULL),(4,2);
+ INSERT INTO tasks VALUES(1,11,NULL,NULL,'任务一'),(2,22,NULL,NULL,'任务二');
+ INSERT INTO conversations VALUES(3,NULL,'独立会话'),(4,2,'任务二的会话');
  INSERT INTO mcp_servers VALUES(7),(8);
  INSERT INTO tools VALUES('bash','builtin',true,'builtin','{}'),('Read','reg-a',false,'bash','{"tool_path":"/tmp/example"}'),('Other','reg-b',false,'bash','{}');
  INSERT INTO runtime_role_configs VALUES('live',NULL,now()+interval '1 hour');`);
@@ -46,7 +47,7 @@ test('catalog call histories and authorized lazy details',{skip:process.env.FATE
   await event('bash','b22','tool_use'); // same native receipt, one history row
   const url='/api/tools/bash/call-history';const r=await get(url);assert.equal(r.statusCode,200,r.body);assert.equal(r.json().total,23);assert.equal(r.json().items.length,20);
   const page2=await get(url+'?page=2');assert.equal(page2.json().items.length,3);
-  const first=r.json().items[0];assert.equal(first.task_id,1);assert.equal(first.agent,'worker');assert.equal(first.intent_id,9);
+  const first=r.json().items[0];assert.equal(first.task_id,1);assert.equal(first.task_name,'任务一');assert.equal(first.agent,'worker');assert.equal(first.intent_id,9);
   const input=await detail(url,first.id,'input');assert.equal(input.statusCode,200,input.body);assert.deepEqual(JSON.parse(input.json().detail),{command:'echo 22'});
   const output=await detail(url,first.id,'output');assert.equal(output.statusCode,200,output.body);assert.equal(output.json().has_more,true);assert.equal(Array.from(output.json().detail).length,8192);
   const rest=await detail(url,first.id,'output',`&offset=${output.json().next_offset}&version=${output.json().version}`);assert.equal(rest.statusCode,200);assert.equal(output.json().detail+rest.json().detail,'中文😀'.repeat(4000));
@@ -59,7 +60,7 @@ test('catalog call histories and authorized lazy details',{skip:process.env.FATE
   await event('bash','c2','tool_use',{scope:'conversation',custom,detail:'{"command":"/tmp/example"}'});await event('bash','c2','tool_result',{scope:'conversation',error:true,detail:'failed command'});
   await db.query("UPDATE tools SET key='Renamed' WHERE key='Read'");
   const url='/api/tools/Renamed/call-history';const calls=await get(url);assert.equal(calls.statusCode,200,calls.body);assert.equal(calls.json().total,2);
-  const pathCall=calls.json().items.find((r:{source:string})=>r.source==='command');assert.equal(pathCall.conversation_id,3);assert.equal(pathCall.outcome,'failed');
+  const pathCall=calls.json().items.find((r:{source:string})=>r.source==='command');assert.equal(pathCall.conversation_id,3);assert.equal(pathCall.conversation_title,'独立会话');assert.equal(pathCall.task_name,null);assert.equal(pathCall.outcome,'failed');
   assert.equal((await detail(url,pathCall.id,'input')).json().detail,'{"command":"/tmp/example"}');
   await db.query("DELETE FROM conversation_activities WHERE tool_use_id='c2'");
   const retained=(await get(url)).json().items.find((r:{id:string})=>r.id===pathCall.id);assert.equal(retained.input_ref,null);assert.equal((await detail(url,pathCall.id,'input')).statusCode,404);
@@ -77,6 +78,22 @@ test('catalog call histories and authorized lazy details',{skip:process.env.FATE
   assert.equal((await detail('/api/mcp/8/call-history','old:m1','input')).statusCode,404);
   await db.query('UPDATE tasks SET deleted_at=now() WHERE id=2');assert.equal((await detail(url,'old:m2','input')).statusCode,404);assert.equal((await detail(url,'old:m3','input')).statusCode,404);
   const legacy=r.json().items.find((c:{source:string})=>c.source==='legacy');assert.equal((await detail(url,legacy.id,'input')).statusCode,404);
+ });
+ await t.test('context names resolve current titles without exposing deleted or restricted sources',async()=>{
+  const rows=[{task_id:1},{conversation_id:3},{conversation_id:4},{task_id:999},{task_id:0}];
+  await db.query("UPDATE tasks SET name='改名后的任务😀' WHERE id=1");
+  const named=await withCallContextNames(db,rows);
+  assert.equal(named[0]?.task_name,'改名后的任务😀');
+  assert.equal(named[1]?.conversation_title,'独立会话');
+  assert.equal(named[2]?.task_name,null);assert.equal(named[2]?.conversation_title,null);
+  assert.equal(named[3]?.task_name,null);assert.equal(named[4]?.task_name,null);
+  await db.query('UPDATE tasks SET deleted_at=NULL WHERE id=2');
+  const bound=await withCallContextNames(db,[{conversation_id:4}]);
+  assert.equal(bound[0]?.task_name,'任务二');assert.equal(bound[0]?.conversation_title,'任务二的会话');
+  await db.query('INSERT INTO finding_retests VALUES(4,1)');
+  const restricted=await withCallContextNames(db,[{conversation_id:4}]);
+  assert.equal(restricted[0]?.task_name,null);assert.equal(restricted[0]?.conversation_title,null);
+  assert.deepEqual(await withCallContextNames(db,[]),[]);
  });
  await t.test('pending transitions and persisted manual-test details',async()=>{
   await event('bash','running','tool_use',{runtime:'live'});

@@ -1344,6 +1344,7 @@ export interface ResourceUsageCounts {
   succeeded?: number; failed?: number; pending?: number; unknown?: number; conversations?: number;
 }
 export interface ResourceUsageCall {
+  task_name?: string | null; conversation_title?: string | null;
   call_id?: string; outcome?: 'pending' | 'succeeded' | 'failed' | 'unknown';
   source?: 'native-v1' | 'legacy'; conversation_id?: number; intent_id?: number; turn_id?: string;
 }

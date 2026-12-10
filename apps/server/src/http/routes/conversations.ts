@@ -1,3 +1,4 @@
+import {registerMessageSearchRoutes} from './message-search.js';
 import {serveActivityStream,conversationReadable} from '../activity-stream.js';
 import {activityDTO} from '../../engine/live-stream.js';
 import {readActivityPage,readActivityContent,readSnapshotContent} from '../../db/activity-content.js';
@@ -15,6 +16,7 @@ function conversationDTO(row: Record<string, unknown>) {
 
 export function registerConversationRoutes(app: FastifyInstance) {
   registerSessionControls(app);
+  registerMessageSearchRoutes(app);
   registerConversationToolCallRoutes(app);
   registerTaskToolCallRoutes(app);
   const service = () => app.engine.conversations;
@@ -36,6 +38,16 @@ export function registerConversationRoutes(app: FastifyInstance) {
       WHERE COALESCE(c.task_id,f.task_id)=$1 AND (rt.id IS NULL OR finding_readable(f.id))
       ORDER BY c.pinned_at DESC NULLS LAST,c.updated_at DESC,c.id DESC`, [taskID]);
     return {conversations: rows.rows.map(conversationDTO)};
+  });
+
+  // Direct lookup also reaches older conversations outside the recent list limit.
+  app.get('/api/conversations/:id', async req => {
+    const id=Number((req.params as {id:string}).id);
+    if(!Number.isSafeInteger(id)||id<1||!await conversationReadable(db(),id))throw Object.assign(new Error('会话不存在或不可读取'),{statusCode:404});
+    const row=(await db().query(`SELECT c.*,a.name AS agent_name,(a.id IS NULL OR NOT a.enabled) AS read_only,
+      EXISTS(SELECT 1 FROM conversation_runs r WHERE r.conversation_id=c.id AND r.status IN ('queued','running')) AS running
+      FROM conversations c LEFT JOIN agents a ON a.key=c.agent_key WHERE c.id=$1`,[id])).rows[0]!;
+    return conversationDTO(row);
   });
 
   app.post('/api/conversations', async (req, reply) => {

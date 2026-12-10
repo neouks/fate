@@ -2057,3 +2057,8 @@ CREATE TABLE IF NOT EXISTS ssh_servers (
     credential  TEXT,
     CHECK ((credential IS NULL) = (auth_type IS NULL))
 );
+
+-- Message search walks bounded history windows without sorting the entire log.
+CREATE INDEX IF NOT EXISTS idx_activity_message_search_order ON activity(created_at DESC,id DESC);
+CREATE INDEX IF NOT EXISTS idx_conversation_message_search_order ON conversation_activities(created_at DESC,id DESC);
+CREATE INDEX IF NOT EXISTS idx_conversation_message_search_scope ON conversation_activities(conversation_id,created_at DESC,id DESC);

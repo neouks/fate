@@ -1,4 +1,5 @@
 "use client";
+import {CallContextHint} from "@/components/call-context-hint";
 import {ToolCallHistory,ToolCallHistoryButton} from "@/components/tool-call-history";
 import {SettingsPanelDialog as Dialog, SettingsPanelSheet as Sheet} from "@/components/system-settings/panel-scope";
 
@@ -520,9 +521,11 @@ export default function MCPPage() {
                   <Badge variant="outline">{call.agent_key || "未知 Agent"}</Badge>
                   <span>{({succeeded:"成功",failed:"失败",pending:"进行中",unknown:"结果未知"})[call.outcome ?? "unknown"]}</span>
                 </div>
-                <span className="text-muted-foreground">
-                  任务 {call.task_id || "—"} · 独立会话 {call.conversation_id || "—"} · 意图 {call.intent_id || "—"}
-                </span>
+                <CallContextHint call={call}>
+                  <span className="text-muted-foreground">
+                    任务 {call.task_id || "—"} · 独立会话 {call.conversation_id || "—"} · 意图 {call.intent_id || "—"}
+                  </span>
+                </CallContextHint>
               </div>
             ))}
           </div>

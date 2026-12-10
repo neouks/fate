@@ -1,4 +1,5 @@
 import type {Database} from './index.js';
+import {withCallContextNames} from './call-context.js';
 import type {Activity} from './exploration.js';
 import type {NativeActivityReference} from '../pi/native-activity.js';
 import type {ResourceCall} from '../pi/resource-usage.js';
@@ -50,5 +51,5 @@ export async function resourceUsageDetail(db:Database,kind:'skill'|'mcp',key:str
   db.query(`SELECT *,COALESCE(task_id,0) AS task_id,COALESCE(session_id,'') AS session_id,operation AS tool_name,NULL AS args_len FROM (${resourceUsageRows}) u WHERE kind=$1 AND ${where} ORDER BY ts DESC,call_id DESC LIMIT $3`,[kind,key,limit]),
   db.query('SELECT enabled_at FROM resource_usage_policy WHERE singleton'),
  ]);
- return {stats:stats.rows.map(r=>({...r,server_id:r.server_id==null?null:Number(r.server_id),agents:r.usage_agents})),calls:calls.rows.map(r=>({...r,task_id:Number(r.task_id),server_id:r.server_id==null?null:Number(r.server_id),conversation_id:r.conversation_id==null?null:Number(r.conversation_id),intent_id:r.intent_id==null?null:Number(r.intent_id)})),metering:{version:'native-v1',enabled_at:policy.rows[0]?.enabled_at??null,historical_complete:false,definition:kind==='skill'?'原生 read 读取 SKILL.md 的尝试；不含索引加载、辅助文件及 bash 读取':'原生 MCP 工具调用尝试；不含工具搜索、连接测试及资源枚举'}};
+ return {stats:stats.rows.map(r=>({...r,server_id:r.server_id==null?null:Number(r.server_id),agents:r.usage_agents})),calls:await withCallContextNames(db,calls.rows.map(r=>({...r,task_id:Number(r.task_id),server_id:r.server_id==null?null:Number(r.server_id),conversation_id:r.conversation_id==null?null:Number(r.conversation_id),intent_id:r.intent_id==null?null:Number(r.intent_id)}))),metering:{version:'native-v1',enabled_at:policy.rows[0]?.enabled_at??null,historical_complete:false,definition:kind==='skill'?'原生 read 读取 SKILL.md 的尝试；不含索引加载、辅助文件及 bash 读取':'原生 MCP 工具调用尝试；不含工具搜索、连接测试及资源枚举'}};
 }

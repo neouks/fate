@@ -18,6 +18,8 @@ import {useWorkspaceState} from "@/hooks/use-workspace-state";
 import { lastMainActivity } from "@/lib/worker-feedback";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { MessageSearch } from "@/components/message-search";
+import { messageSearchPosition } from "@/lib/message-search";
 import { SourceTranscript } from "@/components/source-transcript";
 
 import {
@@ -487,6 +489,9 @@ export function SessionsTab({
     const next = new URLSearchParams(params);
     next.delete("session");
     next.delete("activity");
+    next.delete("message_query");
+    next.delete("message_field");
+    next.delete("message_offset");
     route.replace(`/function/tasks/detail?${next}`, { scroll: false });
   };
   const activeId = selectedSessionId;
@@ -1910,6 +1915,7 @@ export function SessionsTab({
                 )}
                 {isMain && <span>{active.seg === currentSeg ? "当前会话" : "历史会话 · 只读"}</span>}
               </div>
+      {!isSystem && !isMain && <MessageSearch current={{task: active.source_task_id || taskId, session: activeKey}} />}
       {workerControl}
     </>}>
       <SessionToolCalls key={`${taskId}:${activeKey}:${focused?focusSeq:''}`} target={{taskId,session:activeKey}}
@@ -1952,6 +1958,9 @@ export function SessionsTab({
                   taskId={taskId}
                   session={focusSession}
                   anchor={focusSeq}
+                  searchQuery={params.get("message_query") || ""}
+                  searchMode={params.has("message_query")}
+                  searchPosition={params.has("message_query") ? messageSearchPosition(params, focusSeq) : undefined}
                   intro={activity.find((step) => step.seq === -1 && step.kind === "intent")}
                   onLatest={() => {
                     setSourceSession(active);
@@ -2002,7 +2011,7 @@ export function SessionsTab({
       sessionKey={relatedSession ? `related:${relatedSession.id}` : activeKey}
       primaryDetailLabel={relatedSession ? "执行会话" : isPlanner ? "Planner 会话" : isSystem ? "系统事件时间线" : "Worker 会话"}
       main={
-        <ConversationPane label="主 Agent 对话" header={<span>{mainSeg === currentSeg ? "主 Agent · 当前会话" : `主 Agent · 历史会话 ${mainSeg + 1}`}</span>}>
+        <ConversationPane label="主 Agent 对话" header={<><span className="min-w-0 flex-1">{mainSeg === currentSeg ? "主 Agent · 当前会话" : `主 Agent · 历史会话 ${mainSeg + 1}`}</span><MessageSearch current={{task: taskId, session: mainKey}} /></>}>
           <SessionToolCalls key={`${taskId}:${mainKey}:${isMain&&focused?focusSeq:''}`} target={{taskId,session:mainKey}}
             revision={toolCallRevision(mainState?.items??[],mainSeg===currentSeg&&!!mainBusy)}>
           {isMain && (focused || invalidFocus) ? processDetail : (

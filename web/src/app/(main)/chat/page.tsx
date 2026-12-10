@@ -34,6 +34,9 @@ import { ConversationToolCalls } from "@/components/conversation-tool-calls";
 import { toolCallRevision } from "@/lib/tool-calls";
 import { ModelPicker } from "@/components/model-picker";
 import { SessionControls } from "@/components/session-controls";
+import { MessageSearch } from "@/components/message-search";
+import { messageSearchPosition } from "@/lib/message-search";
+import { SourceTranscript } from "@/components/source-transcript";
 import { Transcript } from "@/components/transcript";
 import {
   AlertDialog,
@@ -113,7 +116,18 @@ export default function ChatPage() {
 }
 
 function ChatWorkspace() {
-  const requested = useSearchParams().get("c");
+  const searchParams = useSearchParams();
+  const requested = searchParams.get("c");
+  const searchAnchor = Number(searchParams.get("activity"));
+  const searchingHistory = Number.isSafeInteger(searchAnchor) && searchAnchor > 0;
+  const returnLatest = () => {
+    const url = new URL(window.location.href);
+    url.searchParams.delete("activity");
+    url.searchParams.delete("message_query");
+    url.searchParams.delete("message_field");
+    url.searchParams.delete("message_offset");
+    window.history.replaceState(null, "", url);
+  };
   const [agents, setAgents] = React.useState<Agent[]>([]);
   const [conversations, setConversations] = React.useState<Conversation[]>([]);
   const [listOpen, setListOpen] = React.useState(false);
@@ -179,13 +193,14 @@ function ChatWorkspace() {
     setListError("");
     try {
       const rows = await api.conversations();
+      if (requested && !rows.some(row => String(row.id) === requested)) rows.push(await api.conversationInfo(requested));
       if (request === listRequest.current) setConversations(rows);
     } catch (err) {
       if (request === listRequest.current) setListError((err as Error).message);
     } finally {
       if (request === listRequest.current) setListLoading(false);
     }
-  }, []);
+  }, [requested]);
 
   React.useEffect(() => {
     let alive = true;
@@ -219,6 +234,10 @@ function ChatWorkspace() {
 
   function selectConversation(id: number | null, replace = false) {
     const url = new URL(window.location.href);
+    url.searchParams.delete("activity");
+    url.searchParams.delete("message_query");
+    url.searchParams.delete("message_field");
+    url.searchParams.delete("message_offset");
     if (id === null) url.searchParams.delete("c");
     else url.searchParams.set("c", String(id));
     if (replace) window.history.replaceState(null, "", url);
@@ -716,6 +735,7 @@ function ChatWorkspace() {
             <PanelLeft />
           </Button>
           <nav className="fate-chat-toolbar" aria-label="会话工具">
+            <MessageSearch current={selected ? {conversation: String(selected)} : undefined} />
             <ConversationToolCalls conversationId={selected} revision={toolCallRevision(conversation.records, running)} />
             <Button variant="ghost" size="sm" onClick={() => showPanel("outline")}>
               <History />
@@ -757,7 +777,10 @@ function ChatWorkspace() {
             <Activity />
           </Button>
         </header>
-        <MessageScrollerProvider
+        {searchingHistory && selected ? <SourceTranscript
+          key={`${selected}:${searchAnchor}`} conversationId={selected} session="conversation" anchor={searchAnchor}
+          searchQuery={searchParams.get("message_query") || ""} searchMode searchPosition={messageSearchPosition(searchParams, searchAnchor)} onLatest={returnLatest}
+        /> : <MessageScrollerProvider
           key={selected}
           autoScroll
           scrollMargin={0}
@@ -813,7 +836,7 @@ function ChatWorkspace() {
             />
             <MessageScrollerButton className="conversation-jump" aria-label="滚动到最新消息" title="滚动到最新消息" />
           </MessageScroller>
-        </MessageScrollerProvider>
+        </MessageScrollerProvider>}
         {selected && !conversation.connected && !conversation.loading && !conversation.error && (
           <p role="status" className="px-4 text-muted-foreground text-xs">
             实时连接恢复中，已有内容已保留
