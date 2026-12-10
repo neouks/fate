@@ -10,8 +10,6 @@ CREATE TABLE IF NOT EXISTS dictionaries (
   id BIGSERIAL PRIMARY KEY,
   name TEXT NOT NULL,
   category_id BIGINT REFERENCES dictionary_categories(id) ON DELETE SET NULL,
-  tags TEXT[] NOT NULL DEFAULT '{}',
-  description TEXT NOT NULL DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -30,7 +28,10 @@ BEGIN
   END IF;
 END $$;
 ALTER TABLE dictionaries DROP COLUMN IF EXISTS kind;
-CREATE UNIQUE INDEX IF NOT EXISTS dictionaries_name_key ON dictionaries (lower(name));
+ALTER TABLE dictionaries DROP COLUMN IF EXISTS tags;
+ALTER TABLE dictionaries DROP COLUMN IF EXISTS description;
+DROP INDEX IF EXISTS dictionaries_name_key;
+CREATE UNIQUE INDEX IF NOT EXISTS dictionaries_category_name_key ON dictionaries (COALESCE(category_id,0),lower(name));
 CREATE INDEX IF NOT EXISTS dictionaries_category_order ON dictionaries(category_id,id);
 
 CREATE TABLE IF NOT EXISTS dictionary_entries (

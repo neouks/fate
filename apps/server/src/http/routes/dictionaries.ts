@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import {createHash} from 'node:crypto';
+import {registerDictionaryTransferRoutes} from './dictionary-transfer.js';
 import type {Database} from '../../db/index.js';
 
 const MAX_IMPORT_BYTES = 4 * 1024 * 1024;
@@ -31,18 +32,14 @@ function positiveID(raw: unknown): number {
 function boundedText(raw: unknown, label: string, max: number, required = false): string {
   if (typeof raw !== 'string') throw Object.assign(new Error(`${label}必须是文本`), {statusCode: 400});
   const value = raw.trim();
-  if ((required && !value) || value.length > max) throw Object.assign(new Error(`${label}长度须为 ${required ? '1' : '0'}-${max} 字符`), {statusCode: 400});
+  if ((required && !value) || value.length > max || /[\x00-\x1f\x7f]/.test(value)) throw Object.assign(new Error(`${label}长度须为 ${required ? '1' : '0'}-${max} 字符`), {statusCode: 400});
   return value;
 }
 function collectionInput(raw: unknown) {
   const body = (raw ?? {}) as Record<string, unknown>;
-  const tags = body.tags;
-  if (!Array.isArray(tags) || tags.length > 20 || tags.some(tag => typeof tag !== 'string')) throw Object.assign(new Error('标签须为最多 20 个文本项'), {statusCode: 400});
   return {
     name: boundedText(body.name, '名称', 120, true),
     categoryID: body.category_id === null || body.category_id === undefined ? null : positiveID(body.category_id),
-    description: boundedText(body.description ?? '', '说明', 500),
-    tags: [...new Set(tags.map(tag => boundedText(tag, '标签', 40, true)))],
   };
 }
 function entryValue(raw: unknown): string {
@@ -61,11 +58,12 @@ function importLines(content: unknown): {lines:string[];total:number} {
 }
 
 export function registerDictionaryRoutes(app: FastifyInstance): void {
+  registerDictionaryTransferRoutes(app);
   app.addHook('onSend', async (req, reply, payload) => {
     if (req.url.startsWith('/api/dictionaries')) reply.header('Cache-Control', 'no-store');
     return payload;
   });
-  const overview = `SELECT d.id,d.name,d.category_id,c.name AS category,d.tags,d.description,d.created_at,d.updated_at,
+  const overview = `SELECT d.id,d.name,d.category_id,c.name AS category,d.created_at,d.updated_at,
     (SELECT count(*)::int FROM dictionary_entries e WHERE e.dictionary_id=d.id) AS entry_count
     FROM dictionaries d LEFT JOIN dictionary_categories c ON c.id=d.category_id`;
 
@@ -104,28 +102,32 @@ export function registerDictionaryRoutes(app: FastifyInstance): void {
 
   app.delete('/api/dictionary-categories/:id', async (req, reply) => {
     const id=positiveID((req.params as {id:string}).id);
-    const result=await app.db.query('DELETE FROM dictionary_categories WHERE id=$1',[id]);
-    if(!result.rowCount)return reply.code(404).send({error:'分类不存在'});
-    return {deleted:true};
+    try {
+      const result=await app.db.query('DELETE FROM dictionary_categories WHERE id=$1',[id]);
+      if(!result.rowCount)return reply.code(404).send({error:'分类不存在'});
+      return {deleted:true};
+    } catch(error) {
+      if((error as {code?:string}).code==='23505')return reply.code(409).send({error:'未分类中存在同名字典，请先重命名或移动后再删除分类'});
+      throw error;
+    }
   });
 
   app.get('/api/dictionaries', async req => {
     const q = req.query as Record<string, unknown>;
     const search = typeof q.search === 'string' ? q.search.slice(0, 120) : '';
     const rows = await app.db.query(`${overview} WHERE ($1='' OR d.name ILIKE '%'||$1||'%'
-      OR c.name ILIKE '%'||$1||'%' OR EXISTS
-        (SELECT 1 FROM unnest(d.tags) tag WHERE tag ILIKE '%'||$1||'%')) ORDER BY d.updated_at DESC,d.id DESC`, [search]);
+      OR c.name ILIKE '%'||$1||'%') ORDER BY d.updated_at DESC,d.id DESC`, [search]);
     return {items: rows.rows.map(row=>({...row,id:Number(row.id),category_id:row.category_id===null?null:Number(row.category_id)}))};
   });
 
   app.post('/api/dictionaries', async (req, reply) => {
     const data = collectionInput(req.body);
     try {
-      const result = await app.db.query(`INSERT INTO dictionaries(name,category_id,tags,description)
-        VALUES($1,$2,$3,$4) RETURNING id`, [data.name,data.categoryID,data.tags,data.description]);
+      const result = await app.db.query(`INSERT INTO dictionaries(name,category_id)
+        VALUES($1,$2) RETURNING id`, [data.name,data.categoryID]);
       return reply.code(201).send({id: Number(result.rows[0]!.id)});
     } catch (error) {
-      if ((error as {code?: string}).code === '23505') return reply.code(409).send({error:'字典名称已存在'});
+      if ((error as {code?: string}).code === '23505') return reply.code(409).send({error:'该分类下字典名称已存在'});
       if ((error as {code?: string}).code === '23503') return reply.code(400).send({error:'分类不存在'});
       throw error;
     }
@@ -135,13 +137,12 @@ export function registerDictionaryRoutes(app: FastifyInstance): void {
     const id = positiveID((req.params as {id: string}).id);
     const data = collectionInput(req.body);
     try {
-      const result = await app.db.query(`UPDATE dictionaries SET name=$2,category_id=$3,tags=$4,
-        description=$5,updated_at=now() WHERE id=$1 RETURNING id`,
-      [id,data.name,data.categoryID,data.tags,data.description]);
+      const result = await app.db.query(`UPDATE dictionaries SET name=$2,category_id=$3,updated_at=now() WHERE id=$1 RETURNING id`,
+      [id,data.name,data.categoryID]);
       if (!result.rowCount) return reply.code(404).send({error:'字典不存在'});
       return {id};
     } catch (error) {
-      if ((error as {code?: string}).code === '23505') return reply.code(409).send({error:'字典名称已存在'});
+      if ((error as {code?: string}).code === '23505') return reply.code(409).send({error:'该分类下字典名称已存在'});
       if ((error as {code?: string}).code === '23503') return reply.code(400).send({error:'分类不存在'});
       throw error;
     }
@@ -268,7 +269,7 @@ export function registerDictionaryRoutes(app: FastifyInstance): void {
     if (!found.rows[0]) return reply.code(404).send({error:'字典不存在'});
     const rows = await app.db.query<{value:string}>('SELECT value FROM dictionary_entries WHERE dictionary_id=$1 ORDER BY id', [id]);
     reply.header('Cache-Control','no-store').header('Content-Type','text/plain; charset=utf-8');
-    reply.header('Content-Disposition',`attachment; filename="dictionary-${id}.txt"`);
+    reply.header('Content-Disposition',`attachment; filename="dictionary-${id}.txt"; filename*=UTF-8''${encodeURIComponent(found.rows[0].name+'.txt')}`);
     return reply.send(rows.rows.length ? rows.rows.map(row=>row.value).join('\n')+'\n' : '');
   });
 }

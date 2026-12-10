@@ -47,7 +47,7 @@ test('dictionary import, editing, export and agent lookup', {
   assert.equal(listedItem?.category_id,categoryID);
   assert.equal(listedItem?.category,'login');
   assert.equal(listedItem?.kind,undefined);
-  assert.equal((await app.inject({method:'POST',url:'/api/dictionaries',payload:{name,tags:[]}})).statusCode,409);
+  assert.equal((await app.inject({method:'POST',url:'/api/dictionaries',payload:{name,category_id:categoryID}})).statusCode,409);
   const base=`/api/dictionaries/${id}`;
 
   const imported=await app.inject({method:'POST',url:`${base}/import`,payload:{content:'alice\nbob\nalice\n'}});
@@ -67,7 +67,7 @@ test('dictionary import, editing, export and agent lookup', {
   assert.equal(exported.body,'admin\nbob\n');
 
   const tool=dictionaryLookupTool(runContext(db,1,1,'worker'));
-  const catalog=await tool.execute('test-list',{mode:'list',category:'login',tag:'test'} as never);
+  const catalog=await tool.execute('test-list',{mode:'list',category:'login'} as never);
   const catalogData=JSON.parse((catalog.content[0] as {text:string}).text) as {items:{id:number}[]};
   assert.ok(catalogData.items.some(item=>Number(item.id)===id));
   const lookup=await tool.execute('test-entries',{mode:'entries',dictionary_id:id,limit:1} as never);
