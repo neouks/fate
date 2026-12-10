@@ -1,3 +1,4 @@
+import {registerToolHistoryRoutes} from './tool-call-history.js';
 import {beginCustomToolTest,customToolUsageStats} from '../../db/custom-tool-usage.js';
 import {toolCallStats,emptyToolCallStats} from '../../db/tool-call-stats.js';
 import {pythonInterpreter,runProgram} from '../../config/execution.js';
@@ -70,6 +71,7 @@ function testWorkdir(app: FastifyInstance, directory: string): string {
 export function registerCustomToolRoutes(app: FastifyInstance): void {
   const db = () => app.db;
   registerToolFileRoutes(app);
+  registerToolHistoryRoutes(app);
 
   app.get('/api/tools/usage-stats',async (_req,reply)=>{
     reply.header('Cache-Control','no-store');
@@ -245,12 +247,22 @@ export function registerCustomToolRoutes(app: FastifyInstance): void {
     const identity=body.action==='check'?undefined:await beginCustomToolTest(db(),
       typeof body.key==='string'?body.key:undefined,typeof body.registration_id==='string'?body.registration_id:undefined);
     let failed=true;
+    let output:string|undefined;
+    if(identity)await db().query(`INSERT INTO custom_tool_test_details(identity_hash,call_identity,arguments)
+      VALUES(md5($1::jsonb::text),$1::jsonb,$2) ON CONFLICT DO NOTHING`,[identity,JSON.stringify({kind:body.kind,params:body.params??body.args??{},exec:body.exec??{}})]);
     try {
       const result=await executeTest(req,reply);
       failed=result.is_error===true;
+      output=JSON.stringify(result);
       return result;
+    } catch(error) {
+      output=JSON.stringify({is_error:true,error:error instanceof Error?error.message:String(error)});
+      throw error;
     } finally {
-      if(identity)await db().query('SELECT record_custom_tool_result($1::jsonb,$2)',[identity,failed]);
+      if(identity)await db().transaction(async tx=>{
+        await tx.query('SELECT record_custom_tool_result($1::jsonb,$2)',[identity,failed]);
+        await tx.query('UPDATE custom_tool_test_details SET result=$2,finished_at=now() WHERE identity_hash=md5($1::jsonb::text) AND call_identity=$1::jsonb',[identity,output??JSON.stringify({is_error:true,error:'测试执行异常结束'})]);
+      });
     }
   });
 }

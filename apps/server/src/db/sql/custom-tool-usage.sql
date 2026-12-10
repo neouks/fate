@@ -67,3 +67,16 @@ DROP TRIGGER IF EXISTS custom_tool_usage_capture ON activity;
 CREATE TRIGGER custom_tool_usage_capture AFTER INSERT OR UPDATE ON activity FOR EACH ROW EXECUTE FUNCTION capture_custom_tool_usage();
 DROP TRIGGER IF EXISTS custom_tool_usage_capture ON conversation_activities;
 CREATE TRIGGER custom_tool_usage_capture AFTER INSERT OR UPDATE ON conversation_activities FOR EACH ROW EXECUTE FUNCTION capture_custom_tool_usage();
+
+-- Manual tests have no Agent activity; retain their own arguments and result.
+CREATE TABLE IF NOT EXISTS custom_tool_test_details (
+ identity_hash TEXT PRIMARY KEY,call_identity JSONB NOT NULL,arguments TEXT NOT NULL,result TEXT,finished_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS custom_tool_history_order ON custom_tool_usage(registration_id,started_at DESC);
+-- Match retained original events without scanning every task for each call.
+CREATE INDEX IF NOT EXISTS activity_tool_history_identity ON activity
+ ((md5(tool_call_rollup_identity('task',exploration_id,worker,node_id,main_seg,metadata->>'turn_id',tool_use_id,metadata,id)::text)))
+ WHERE kind IN ('tool_use','tool_result');
+CREATE INDEX IF NOT EXISTS conversation_tool_history_identity ON conversation_activities
+ ((md5(tool_call_rollup_identity('conversation',conversation_id,worker,NULL,NULL,metadata->>'turn_id',tool_use_id,metadata,id)::text)))
+ WHERE kind IN ('tool_use','tool_result');

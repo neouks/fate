@@ -57,6 +57,9 @@ test('custom call metering deduplicates all receipt paths, survives renames/dele
   // Plain local commands only. Proxy lookup is a configuration read.
   await db.query('CREATE TABLE settings(key text PRIMARY KEY,value text)');
   assert.equal((await call('printf counted')).json().is_error,false);
+  const testDetail=(await db.query('SELECT arguments,result FROM custom_tool_test_details ORDER BY finished_at DESC LIMIT 1')).rows[0];
+  assert.equal(JSON.parse(testDetail!.arguments).params.command,'printf counted');
+  assert.equal(JSON.parse(testDetail!.result).output,'counted');
   assert.equal((await call('exit 7')).json().is_error,true);
   assert.equal((await call('sleep 2')).json().is_error,true);
   await call('printf not-run',{action:'check'});

@@ -1,4 +1,5 @@
 "use client";
+import {ToolCallHistoryButton} from "@/components/tool-call-history";
 import {SettingsPanelSheet as Sheet} from "@/components/system-settings/panel-scope";
 
 import * as React from "react";
@@ -142,7 +143,7 @@ function ToolEditor({
                   return (
                     <div key={key} className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                       <dt>{title} <code className="text-xs text-muted-foreground">{key}</code></dt>
-                      <dd className="text-xs text-muted-foreground">{status}</dd>
+                      <dd className="text-xs text-muted-foreground">{status}{companion&&<ToolCallHistoryButton target={{kind:"tools",key:companion.key,name:companion.key}} count={companion.calls}/>}</dd>
                     </div>
                   );
                 })}
@@ -183,10 +184,11 @@ function ToolGridCard({ tool, onClick }: { tool: Tool; onClick: () => void }) {
     (agent) => (tool.effective?.[agent]?.status ?? tool.loading?.[agent]) !== "resident",
   );
   return (
+    <div className="flex min-w-0 flex-col rounded-lg border">
     <button
       type="button"
       onClick={onClick}
-      className="hover:border-primary/50 hover:bg-muted/40 focus-visible:ring-ring flex flex-col gap-2 rounded-lg border p-4 text-left transition-colors focus-visible:ring-2 focus-visible:outline-none"
+      className="hover:border-primary/50 hover:bg-muted/40 focus-visible:ring-ring flex flex-1 flex-col gap-2 rounded-lg p-4 text-left transition-colors focus-visible:ring-2 focus-visible:outline-none"
     >
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-mono text-sm font-medium">{tool.key}</span>
@@ -205,15 +207,7 @@ function ToolGridCard({ tool, onClick }: { tool: Tool; onClick: () => void }) {
             已停用
           </Badge>
         )}
-        <Badge
-          variant="secondary"
-          className="ml-auto px-1.5 py-0 text-[10px] tabular-nums"
-          title={tool.calls == null ? "历史统计未记录" : tool.usage_source === "custom_tool_ledger"
-            ? `调用请求 ${tool.calls} 次；请求成功 ${tool.succeeded ?? 0}，请求失败 ${tool.failed ?? 0}，结果未知或执行中 ${tool.unknown ?? 0}。包含直接调用、可识别命令路径及已保存工具的测试。历史日志不完整时无法补齐。`
-            : `保留日志中调用 ${tool.calls} 次；成功 ${tool.succeeded ?? 0}，失败 ${tool.failed ?? 0}，结果未记录 ${tool.unknown ?? 0}。不含已清理日志或未投递的记录。`}
-        >
-          调用 {tool.calls ?? "未记录"}
-        </Badge>
+
       </div>
       <p className="text-muted-foreground line-clamp-1 h-4 text-xs">{tool.description || "（无描述）"}</p>
       {(tool.agents.length === 0 || visibleAgents.length > 0) && (
@@ -230,6 +224,8 @@ function ToolGridCard({ tool, onClick }: { tool: Tool; onClick: () => void }) {
         </div>
       )}
     </button>
+    <div className="border-t px-2 py-1"><ToolCallHistoryButton target={{kind:"tools",key:tool.key,name:tool.key}} count={tool.calls}/></div>
+    </div>
   );
 }
 

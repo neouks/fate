@@ -1,4 +1,5 @@
 "use client";
+import {ToolCallHistory,ToolCallHistoryButton} from "@/components/tool-call-history";
 import {SettingsPanelDialog as Dialog, SettingsPanelSheet as Sheet} from "@/components/system-settings/panel-scope";
 
 import * as React from "react";
@@ -63,7 +64,7 @@ export default function MCPPage() {
   const [visibility, setVisibility] = React.useState<Record<number, string[]>>({});
   const [open, setOpen] = React.useState(false);
   const [editing, setEditing] = React.useState<MCPServer | null>(null);
-  const [tab, setTab] = React.useState<"config" | "tools">("config");
+  const [tab, setTab] = React.useState<"config" | "tools" | "history">("config");
   const [form, setForm] = React.useState<FormState>(emptyForm);
   const [saving, setSaving] = React.useState(false);
   const [tools, setTools] = React.useState<MCPTool[]>([]);
@@ -164,14 +165,12 @@ export default function MCPPage() {
     return "";
   }
   function openAdd() {
-    usageRequest.current++;setUsageError(null);
+    usageRequest.current++;setUsageError(null);setUsageStats([]);setRecentCalls([]);
     setEditing(null);
     setForm(emptyForm);
     setTools([]);
     setTab("config");
     setTestResult(null);
-    setUsageStats([]);
-    setRecentCalls([]);
     setOpen(true);
   }
   function openEdit(s: MCPServer) {
@@ -187,8 +186,6 @@ export default function MCPPage() {
     });
     setTab("config");
     setTestResult(null);
-    setUsageStats([]);
-    setRecentCalls([]);
     setOpen(true);
     void loadTools(s.id);
     void loadUsage(s.id);
@@ -265,7 +262,6 @@ export default function MCPPage() {
       setToolsError(null);
       toast.success(`已刷新工具缓存：${next.filter(t => t.cached).length} 个工具`);
       load();
-      void loadUsage(editing.id);
     } catch (error) {
       toast.error(`刷新失败：${(error as Error).message}`);
     } finally {
@@ -482,6 +478,7 @@ export default function MCPPage() {
     );
   }
 
+
   function renderUsage() {
     if (usageLoading) return <p className="text-muted-foreground text-sm">加载调用统计中…</p>;
     if (usageError) return <p role="alert" className="text-sm text-destructive">调用统计读取失败：{usageError} <Button variant="outline" size="sm" onClick={()=>editing&&void loadUsage(editing.id)}>重试</Button></p>;
@@ -596,19 +593,17 @@ export default function MCPPage() {
                   .includes(query.trim().toLowerCase()),
               )
               .map((server) => (
+                <div key={server.id} className="flex min-w-0 flex-col rounded-lg border">
                 <button
-                  key={server.id}
                   type="button"
                   onClick={() => openEdit(server)}
-                  className="hover:border-primary/50 hover:bg-muted/40 focus-visible:ring-ring flex min-w-0 flex-col gap-2 rounded-lg border p-4 text-left transition-colors focus-visible:ring-2 focus-visible:outline-none"
+                  className="hover:border-primary/50 hover:bg-muted/40 focus-visible:ring-ring flex min-w-0 flex-1 flex-col gap-2 rounded-lg p-4 text-left transition-colors focus-visible:ring-2 focus-visible:outline-none"
                 >
                   <div className="flex w-full flex-wrap items-center gap-2">
                     <ServerIcon className="size-4 shrink-0 text-muted-foreground" />
                     <span className="truncate font-mono text-sm font-medium">{server.name}</span>
                     <Badge variant="outline">{server.transport}</Badge>
-                    <Badge variant="secondary" className="ml-auto">
-                      调用 {server.calls ?? "未记录"}
-                    </Badge>
+
                   </div>
                   <p className="text-muted-foreground text-xs">
                     {server.transport === "stdio" ? "本地进程" : "远程工具服务"} ·{" "}
@@ -621,6 +616,8 @@ export default function MCPPage() {
                       .join(" · ") || "尚未绑定 Agent"}
                   </p>
                 </button>
+                <div className="border-t px-2 py-1"><ToolCallHistoryButton target={{kind:"mcp",key:server.id,name:server.name}} count={server.calls}/></div>
+                </div>
               ))}
           </div>
           {!loading &&
@@ -651,24 +648,23 @@ export default function MCPPage() {
           {editing ? (
             <Tabs
               value={tab}
-              onValueChange={(value) => setTab(value as "config" | "tools")}
+              onValueChange={(value) => setTab(value as "config" | "tools" | "history")}
               className="flex min-h-0 flex-1 flex-col px-4"
             >
               <TabsList>
                 <TabsTrigger value="config">配置</TabsTrigger>
                 <TabsTrigger value="tools">工具列表{tools.length ? `（${tools.length}）` : ""}</TabsTrigger>
+                <TabsTrigger value="history">调用历史</TabsTrigger>
               </TabsList>
               <TabsContent value="config" className="min-h-0 flex-1 overflow-y-auto">
                 {renderForm()}
               </TabsContent>
               <TabsContent value="tools" className="min-h-0 flex-1 overflow-y-auto">
                 {renderTools()}
-                <Separator />
-                <div className="py-4">
-                  <h3 className="mb-3 font-medium text-sm">调用统计</h3>
-                  {renderUsage()}
-                </div>
+                <Separator/><div className="py-4"><h3 className="mb-3 font-medium text-sm">调用概览</h3>{renderUsage()}</div>
+
               </TabsContent>
+              <TabsContent value="history" className="min-h-0 flex-1 overflow-y-auto py-3"><ToolCallHistory key={editing.id} target={{kind:"mcp",key:editing.id,name:editing.name}}/></TabsContent>
             </Tabs>
           ) : (
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4">{renderForm()}</div>
