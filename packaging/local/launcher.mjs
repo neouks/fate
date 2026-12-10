@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {detachCachedModules, linkCachedModules, publishModules, restoreCachedModules} from './dependency-cache.mjs';
+import {dependencySnapshot,dependencyStampMatches} from './dependency-verification.mjs';
 import {linkBuildModules,prepareWorkspace} from './workspace.mjs';
 
 const root = path.resolve(process.env.FATE_ROOT || fileURLToPath(new URL('../../', import.meta.url)));
@@ -94,25 +95,27 @@ function hasDependencies(directory, includeDev = false) {
   return Object.keys(dependencies).every(name => existsSync(path.join(directory, 'node_modules', name, 'package.json')));
 }
 
-async function ensureDependencies(label, directory, files, modules, install, force) {
+async function ensureDependencies(label, directory, files, modules, installedLock, install, force) {
   const stamp = path.join(directory, 'node_modules', '.fate-dependencies');
   const fingerprint = dependencyFingerprint(files);
-  let saved;
+  let saved='';
   try {
     saved = readFileSync(stamp, 'utf8');
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
-  if (!force && saved === fingerprint && hasDependencies(directory, true)) {
-    console.log(`复用已安装的${label}依赖。`);
+  if (!force && dependencyStampMatches(saved,fingerprint,dependencySnapshot(directory,installedLock))) {
+    console.log(`已核对${label}依赖版本与安装记录，复用已安装依赖。`);
     return;
   }
+  console.log(`${label}依赖与锁文件记录不一致，正在重新安装…`);
   rmSync(stamp, { force: true });
   detachCachedModules(root,modules);
   try {
     await install();
-    if (!hasDependencies(directory, true)) throw new Error(`${label}依赖安装不完整`);
-    writeFileSync(stamp, fingerprint);
+    const snapshot=dependencySnapshot(directory,installedLock);
+    if (!snapshot) throw new Error(`${label}依赖安装不完整`);
+    writeFileSync(stamp,JSON.stringify({fingerprint,snapshot}));
   } catch(error) {
     restoreCachedModules(root,modules);
     throw error;
@@ -126,13 +129,13 @@ async function build(force) {
   await ensureDependencies('后端', server, [
     'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'apps/server/package.json',
     ...patches.map(name => `patches/${name}`),
-  ], ['.','apps/server'], () => installDependencies('npx', ['--yes', 'pnpm@12.14.0', 'install', '--frozen-lockfile',
+  ], ['.','apps/server'], path.join(root,'node_modules','.pnpm','lock.yaml'), () => installDependencies('npx', ['--yes', 'pnpm@12.14.0', 'install', '--frozen-lockfile',
     '--prefer-offline', '--prod=false', '--reporter=append-only', '--filter', '@fate/server...'], root), force);
   linkBuildModules(root);
   console.log('正在编译后端…');
   await packageManager('npm', ['run', 'build'], server, {}, '后端编译进行中');
 
-  await ensureDependencies('前端', web, ['web/package.json', 'web/package-lock.json'], ['web'],
+  await ensureDependencies('前端', web, ['web/package.json', 'web/package-lock.json'], ['web'],path.join(web,'node_modules','.package-lock.json'),
     () => installDependencies('npm', ['ci', '--include=dev', '--no-audit', '--no-fund', '--foreground-scripts'], web, { HUSKY: '0' }), force);
   linkBuildModules(root);
   console.log('正在编译前端…');
