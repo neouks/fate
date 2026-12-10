@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {normalizeVersion,parseReleaseNotes,validateRelease,aboutInfo} from './release-info.js';
 
@@ -34,5 +35,7 @@ test('normalizes SemVer and reports the running version rather than the newest l
   const info=aboutInfo('v0.8.0');
   assert.equal(info.version,'0.8.0');
   assert.equal(info.releaseDate,'2026-11-19');
-  assert.equal(info.releases[0]?.version,'0.9.0');
+  const currentVersion=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).version;
+  assert.equal(info.releases[0]?.version,currentVersion);
+  assert.notEqual(info.version,info.releases[0]?.version);
 });
