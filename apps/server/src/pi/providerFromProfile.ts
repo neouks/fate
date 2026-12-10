@@ -8,6 +8,7 @@ import { ProxyAgent, Socks5ProxyAgent, fetch as undiciFetch, type Dispatcher } f
 import * as anthropic from "@earendil-works/pi-ai/api/anthropic-messages";
 import * as openaiResponses from "@earendil-works/pi-ai/api/openai-responses";
 import * as openaiCompletions from "@earendil-works/pi-ai/api/openai-completions";
+import {DEEPSEEK_MODELS} from '@earendil-works/pi-ai/providers/deepseek.models';
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { ModelSource } from "../agent/roles.js";
 import { nonStreamingFetch } from './nonStreaming.js';
@@ -153,6 +154,16 @@ export function buildModelSource(profile: ProfileLike): Promise<ModelSource> {
   if (profile.format && !["openai", "anthropic", "openai-responses"].includes(profile.format)) throw new Error(`不支持的 LLM 协议：${profile.format}`);
   validateProfilePolicy(profile);
   const policy=profilePolicy(profile);
+  // Custom Fate provider IDs bypass PI's built-in catalog. Carry over the
+  // transcript capability only for the matching official endpoint; a relay
+  // with the same model name may reject mid-conversation system messages.
+  let supportsMidConvoSystemMessages=false;
+  try {
+    if(new URL(profile.baseURL).origin==='https://api.deepseek.com'){
+      const catalog=DEEPSEEK_MODELS[profile.model as keyof typeof DEEPSEEK_MODELS];
+      supportsMidConvoSystemMessages=catalog?.compat?.supportsMidConvoSystemMessages===true;
+    }
+  } catch { /* Invalid addresses are reported by the existing transport. */ }
   const thinkingLevel=policy.level;
   const providerId = `fate-p${profile.id}`;
   const contextWindow = policy.contextWindow;
@@ -169,7 +180,7 @@ export function buildModelSource(profile: ProfileLike): Promise<ModelSource> {
     // 思考档位：profile.thinking_type 非空即启用（pi 统一档位映射到 provider 原生参数）。
     reasoning: policy.deepseek || thinkingLevel !== "off",
     ...(policy.deepseek ? {thinkingLevelMap:{xhigh:'max'},compat:api==='openai-completions'
-      ? {thinkingFormat:'deepseek',supportsReasoningEffort:true,requiresReasoningContentOnAssistantMessages:true,maxTokensField:'max_tokens'}
+      ? {thinkingFormat:'deepseek',supportsReasoningEffort:true,requiresReasoningContentOnAssistantMessages:true,maxTokensField:'max_tokens',supportsMidConvoSystemMessages}
       : api==='anthropic-messages'?{forceAdaptiveThinking:true}:{}}:{}),
   } as Record<string, unknown>;
   const provider = createProvider({

@@ -1,18 +1,18 @@
 diff --git a/README.md b/README.md
-index db40c5e..a129fc9 100644
+index 90609b6..7dd2751 100644
 --- a/README.md
 +++ b/README.md
-@@ -93,3 +93,8 @@ Read [CONTRIBUTING.md](https://github.com/earendil-works/pi/blob/main/CONTRIBUTI
- ## License
+@@ -97,3 +97,8 @@ MIT
+ ### Forks and the Google AI Ultra plan sign-in
  
- MIT
+ pi's Google AI Ultra plan sign-in uses a Google OAuth client that Google approved for pi only (`PI_GOOGLE_AI_ULTRA_CLIENT` in [`packages/coding-agent/src/core/client-identity.ts`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/client-identity.ts)). Forks and other apps built on pi's packages must register their own Google OAuth client and replace pi's. `@earendil-works/pi-ai` ships no client; see [OAuth Providers](https://github.com/earendil-works/pi/blob/main/packages/ai/README.md#oauth-providers) in its README.
 +
 +
 +### Fate compatibility patch: bounded aggregate run results
 +
 +When a host explicitly selects `session.agent.runHistoryMode = "last-turn"`, the core retains the final turn in `agent_end.messages`. Extensions receive `agent_end.runHistory` including the exact omitted message count. Original per-message events and SessionManager persistence are unchanged; consumers requiring the full transcript must read the session, not mistake the event tail for a complete run. The SDK default remains `"all"`.
 diff --git a/dist/core/agent-session.d.ts b/dist/core/agent-session.d.ts
-index f61225f..944ab5a 100644
+index ee7b3d9..2494cf4 100644
 --- a/dist/core/agent-session.d.ts
 +++ b/dist/core/agent-session.d.ts
 @@ -51,6 +51,7 @@ export type AgentSessionEvent = WithParentToolCallId<Exclude<AgentEvent, {
@@ -24,10 +24,10 @@ index f61225f..944ab5a 100644
  } | {
      type: "agent_settled";
 diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
-index fc41fb4..92f890e 100644
+index 0be74a1..4562f9f 100644
 --- a/dist/core/agent-session.js
 +++ b/dist/core/agent-session.js
-@@ -964,7 +964,8 @@ export class AgentSession {
+@@ -977,7 +977,8 @@ export class AgentSession {
              await this._extensionRunner.emit({ type: "agent_start" });
          }
          else if (event.type === "agent_end") {
@@ -38,10 +38,10 @@ index fc41fb4..92f890e 100644
          else if (event.type === "turn_start") {
              const extensionEvent = {
 diff --git a/dist/core/extensions/types.d.ts b/dist/core/extensions/types.d.ts
-index 7ef5e92..289173f 100644
+index 0f5e4d7..d9b6125 100644
 --- a/dist/core/extensions/types.d.ts
 +++ b/dist/core/extensions/types.d.ts
-@@ -775,7 +775,9 @@ export interface AgentStartEvent {
+@@ -776,7 +776,9 @@ export interface AgentStartEvent {
  /** Fired when an agent loop ends */
  export interface AgentEndEvent {
      type: "agent_end";

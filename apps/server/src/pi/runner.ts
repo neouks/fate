@@ -29,7 +29,7 @@ import { nativeWorkspaceFileTools } from './workspace-file-changes.js';
 /**
  * pi SDK 会话生命周期、工具守卫、运行预算和事件适配。
  *
- * 基于 @earendil-works/pi-coding-agent 1.7.0 的真实 API 面：
+ * 基于 @earendil-works/pi-coding-agent 1.9.0 的真实 API 面：
  * - 会话：createAgentSession({ model, modelRuntime, sessionManager, settingsManager, resourceLoader,
  *   tools, customTools, cwd, agentDir })
  * - guard：注入 InlineExtension，监听扩展事件 `tool_call`，返回 { block, reason } 阻断（等价于
