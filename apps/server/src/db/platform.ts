@@ -1,5 +1,6 @@
 import {HINT_DESCRIPTION} from '../agent/priority-hints.js';
 import {prepareInitialDefaults,applyInitialDefaults} from './initial-defaults.js';
+import {applyBundledDefaults} from './bundled-defaults.js';
 import {migrateFactToolDescription} from '../agent/series-incremental-migration.js';
 import {migrateWebAccess} from './web-access-migration.js';
 import { cleanupToolCatalog } from '../agent/tool-catalog-cleanup.js';
@@ -1044,5 +1045,6 @@ export async function seedBuiltins(db: Database): Promise<void> {
   await migrateFactToolDescription(db);
 
   await applyInitialDefaults(db);
+  await applyBundledDefaults(db);
 
 }

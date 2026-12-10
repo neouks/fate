@@ -15,11 +15,14 @@ services:
     restart: unless-stopped
 
   fate:
+    stop_grace_period: 90s
     image: ${FATE_IMAGE:-ghcr.io/neouks/fate:latest}
     depends_on:
       postgres:
         condition: service_healthy
     environment:
+      FATE_DATA_DIR: /app/data
+      FATE_SKILL_DIR: /app/skills
       FATE_PG_DSN: postgres://${POSTGRES_USER:-fate}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-fate}?sslmode=disable
     ports:
       - "${FATE_BIND:-127.0.0.1}:${FATE_PORT:-8787}:8787"

@@ -1,0 +1,4 @@
+[
+  {"name":"playwright","command":"/opt/fate-browser/node_modules/.bin/playwright-mcp","args":["--headless","--isolated","--executable-path","/usr/bin/chromium","--no-sandbox"]},
+  {"name":"chrome-devtools","command":"/opt/fate-browser/node_modules/.bin/chrome-devtools-mcp","args":["--slim","--headless","--isolated","--executablePath=/usr/bin/chromium","--chromeArg=--no-sandbox","--chromeArg=--disable-dev-shm-usage","--no-usage-statistics"]}
+]

@@ -2,15 +2,12 @@
 
 import os
 from pathlib import Path
-import secrets
 import shutil
 import subprocess
 import sys
-import tempfile
 
 ROOT = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
-DEFAULT_IMAGE = "ghcr.io/neouks/fate:latest"
 
 
 def choose(title, options):
@@ -25,46 +22,6 @@ def choose(title, options):
         if value.isascii() and value.isdigit() and 1 <= int(value) <= len(options):
             return options[int(value) - 1][1]
         print("请输入菜单中的编号。")
-
-
-def ensure_postgres_password(env, home):
-    if env.get("POSTGRES_PASSWORD"):
-        dotenv = home / ".env"
-        if not dotenv.exists():
-            dotenv.touch(mode=0o600)
-        return
-    dotenv = home / ".env"
-    try:
-        with os.fdopen(os.open(dotenv, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as file:
-            file.write(f"POSTGRES_PASSWORD={secrets.token_hex(24)}\n")
-        print("已在 .env 保存随机 PostgreSQL 密码。", flush=True)
-        return
-    except FileExistsError:
-        pass
-
-    lines = dotenv.read_text(encoding="utf-8-sig").splitlines(keepends=True)
-    entries = [index for index, line in enumerate(lines) if line.strip().startswith("POSTGRES_PASSWORD=")]
-    if entries and lines[entries[-1]].partition("=")[2].strip().strip("\"'"):
-        return
-    value = f"POSTGRES_PASSWORD={secrets.token_hex(24)}\n"
-    if entries:
-        lines[entries[-1]] = value
-    else:
-        if lines and not lines[-1].endswith("\n"):
-            lines[-1] += "\n"
-        lines.append(value)
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=home,
-                                         prefix=".fate-env-", delete=False) as file:
-            temporary = Path(file.name)
-            os.chmod(temporary, 0o600)
-            file.writelines(lines)
-        os.replace(temporary, dotenv)
-    finally:
-        if temporary:
-            temporary.unlink(missing_ok=True)
-    print("已在现有 .env 中补充 PostgreSQL 密码。", flush=True)
 
 
 def main():
@@ -131,21 +88,10 @@ def main():
     if not shutil.which("docker"):
         raise ValueError("请先安装 Docker 和 Compose v2。")
     env["FATE_DATA_DIR"] = str(home / "data")
-    compose = ("docker", "compose", "--project-directory", ROOT, "--env-file", home / ".env", "-f", ROOT / "docker-compose.yml")
-    if (ROOT / "compose.platform.yaml").is_file():
-        compose += ("-f", ROOT / "compose.platform.yaml")
-    ensure_postgres_password(env, home)
-    run(*compose, "version")
-    run(*compose, "config", "--quiet")
-    print("正在拉取 Fate 和 PostgreSQL 镜像…", flush=True)
-    try:
-        run(*compose, "pull")
-    except subprocess.CalledProcessError as error:
-        image = env.get("FATE_IMAGE", DEFAULT_IMAGE)
-        raise RuntimeError(f"镜像拉取失败（{image}）。请确认镜像已发布且可访问，或设置 FATE_IMAGE。") from error
-    run(*compose, "up", "--no-build", "-d", "--wait")
-    endpoint = run(*compose, "port", "fate", "8787", capture_output=True, text=True).stdout.strip()
-    print(f"Fate 已启动：http://{endpoint}/")
+    sys.path.insert(0, str(ROOT / "packaging" / "docker"))
+    from deploy import deploy
+    deploy(ROOT, home / ".env", env)
+
 
 
 if __name__ == "__main__":
@@ -155,6 +101,6 @@ if __name__ == "__main__":
         print("\n已退出。")
     except KeyboardInterrupt:
         sys.exit(130)
-    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"执行失败：{error}", file=sys.stderr)
         sys.exit(error.returncode if isinstance(error, subprocess.CalledProcessError) else 1)

@@ -16,6 +16,7 @@ test('platform initialization defaults (isolated PostgreSQL schema)',{skip:proce
   t.after(async()=>{await db.close();await admin.query(`DROP SCHEMA ${schema} CASCADE`);await admin.end();});
   await db.query(await readFile(new URL('./sql/retire-approvals.sql',import.meta.url),'utf8'));
   await db.query(await readFile(new URL('./sql/schema.sql',import.meta.url),'utf8'));
+  await db.query(await readFile(new URL('./sql/dictionaries.sql',import.meta.url),'utf8'));
   const marker=async()=>(await db.query('SELECT value FROM settings WHERE key=$1',[INITIAL_DEFAULTS_KEY])).rows[0]?.value;
   const snapshot=async()=>({
     settings:(await db.query('SELECT key,value FROM settings ORDER BY key')).rows,
@@ -38,9 +39,17 @@ test('platform initialization defaults (isolated PostgreSQL schema)',{skip:proce
     assert.equal(skills.length,INITIAL_SKILL_AGENTS.length*2);
     assert.ok(skills.every(r=>r.enabled&&INITIAL_SKILL_AGENTS.includes(String(r.key))));
     assert.equal(settings.some(r=>r.key==='auth.password_hash'),false);
+    assert.equal((await db.query('SELECT count(*) FROM dictionary_entries')).rows[0]!.count,'8956');
+    const search=JSON.parse(String(settings.find(r=>r.key==='pi_web_access_config_v1')!.value));
+    assert.deepEqual(search.sources,['exa']);assert.equal(search.default_source,'auto');assert.deepEqual(search.keys,{});
+    const searchTools=(await db.query("SELECT key,enabled,agents FROM tools WHERE key=ANY($1::text[])",[['web_search','fetch_content','get_search_content']])).rows;
+    assert.equal(searchTools.length,3);
+    assert.ok(searchTools.every(tool=>tool.enabled&&['planner','worker','mainagent'].every(role=>(tool.agents as string[]).includes(role))));
   });
   await t.test('restart preserves edited settings, disabled services, deleted bindings and Skill revocation',async()=>{
     await db.query("UPDATE settings SET value='false' WHERE key='llm_record'");
+    await db.query("UPDATE settings SET value='{\"sources\":[\"duckduckgo\"],\"default_source\":\"duckduckgo\",\"keys\":{},\"proxy\":\"\",\"searxng_url\":\"\"}' WHERE key='pi_web_access_config_v1'");
+    await db.query("UPDATE tools SET enabled=false WHERE key='web_search'");
     await db.query("UPDATE mcp_servers SET enabled=false WHERE name='playwright'");
     await db.query("DELETE FROM agent_visibility WHERE agent_id=(SELECT id FROM agents WHERE key='worker')");
     await db.query("UPDATE agent_skill_visibility SET enabled=false WHERE skill_name='api-recon'");

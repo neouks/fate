@@ -17,11 +17,11 @@ TARGETS = (
 )
 
 SOURCE_FILES = (
-    "fate.py", "fate.sh", "fate.bat", "README.md", "CHANGELOG.md", "docs/releasing.md", "config.example.json",
-    "docker-compose.yml", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml",
+    "fate.py", "fate.sh", "fate.bat", "README.md", "CHANGELOG.md", "docs/releasing.md", "docs/docker.md", "config.example.json",
+    "docker-compose.yml", "docker-compose.all-in-one.yml", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml",
     "apps/server/package.json", "apps/server/tsconfig.json",
     "web/package.json", "web/package-lock.json", "web/next.config.mjs",
-    "web/next-env.d.ts", "web/postcss.config.mjs", "web/tsconfig.json",
+    "web/postcss.config.mjs", "web/tsconfig.json",
     "web/tsconfig.scripts.json", "web/biome.json", "web/components.json", "web/LICENSE",
 )
 SOURCE_DIRS = (
@@ -37,7 +37,7 @@ def regular_files(directory):
             getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
         ):
             raise ValueError(f"发布目录包含链接：{entry}")
-        if (entry.name.startswith(".") or entry.name == "__pycache__" or
+        if (entry.name.startswith(".") or entry.name in ("__pycache__", "node_modules") or
                 entry.name.endswith((".pyc", ".tsbuildinfo", ".test.ts", ".test.tsx",
                                      ".spec.ts", ".spec.tsx", ".test.mjs", ".spec.mjs"))):
             continue
@@ -79,11 +79,11 @@ def package_release(root, target, kind, destination):
     if kind == "docker":
         files = [
             (checked_file(root / "docker-compose.yml"), "docker-compose.yml"),
+            (checked_file(root / "docker-compose.all-in-one.yml"), "docker-compose.all-in-one.yml"),
+            (checked_file(root / "packaging/docker/deploy.py"), "deploy.py"),
             (checked_file(release_dir / "launch.py"), "launch.py"),
             (checked_file(release_dir / starter), starter),
         ]
-        files.extend((file, file.relative_to(root).as_posix())
-                     for file in regular_files(checked_directory(root / "skills")))
     else:
         files = [(checked_file(root / name), name) for name in SOURCE_FILES]
         files.extend((file, file.relative_to(root).as_posix())
@@ -99,15 +99,16 @@ def package_release(root, target, kind, destination):
     )
     docker_readme = (
         f"# Fate Docker Release：{label}\n\n"
-        "这是最小 Docker 部署包。应用和数据库镜像在启动时拉取；包内不含源码、"
-        "构建依赖或数据库数据，也不执行二进制编译。\n\n"
-        f"目标镜像平台：`{platform}`。需要 Docker Compose v2、Python 3.8+ 和镜像仓库访问。\n\n"
-        f"解压后运行 `{starter}`。脚本首次启动会在本地 `.env` 创建随机数据库密码，"
-        "拉取镜像并启动服务。默认访问 `http://127.0.0.1:8787/`。\n\n"
-        "如需指定镜像版本、端口或监听地址，启动前在 `.env` 中设置 "
-        "`FATE_IMAGE`、`FATE_PORT` 或 `FATE_BIND`。默认镜像为 "
-        "`ghcr.io/neouks/fate:latest`；该镜像可能与当前工作区源码版本不同，"
-        "正式交付时应指定已发布的对应镜像标签。发布包不上传 GitHub Release。\n"
+        "单个镜像内含 Fate 前后端、运行依赖、内置 Skill、Chromium、浏览器 MCP、默认字典和 PostgreSQL 16。"
+        "只需 Docker Compose v2、Python 3.8+ 和镜像仓库访问，不需要自行安装数据库。\n\n"
+        f"运行 `{starter}` 自动拉取 `{platform}` 镜像并等待服务就绪，"
+        "默认访问 `http://127.0.0.1:8787/`，首次访问设置登录密码和模型。\n\n"
+        "数据、数据库密码和 Skill 存放在持久卷 `fate_data`，重建容器仍会保留。"
+        "启动前可在 `.env` 设置 `FATE_IMAGE`、`FATE_PORT`、`FATE_BIND`。"
+        "默认镜像为 `ghcr.io/neouks/fate:latest`，需要仓库已公开发布；"
+        "离线部署先用 `docker load -i 镜像.tar.gz` 导入，再设置对应的 `FATE_IMAGE`。\n\n"
+        "旧安装若已有数据库密码配置和数据库卷，启动器继续使用原有双容器配置，"
+        "不会自动切换到新数据库。升级保留数据卷，不要执行 `down -v`。\n"
     )
     source_readme = (
         f"# Fate 源码 Release：{label}\n\n"
@@ -131,6 +132,7 @@ def package_release(root, target, kind, destination):
             for file, name in files:
                 archive.write(file, name)
             archive.writestr("compose.platform.yaml", platform_override)
+            archive.writestr("compose.all-in-one.platform.yaml", f"services:\n  fate:\n    platform: {platform}\n")
             archive.writestr("RELEASE.md" if kind == "source" else "README.md",
                              source_readme if kind == "source" else docker_readme)
         os.replace(temporary, output)

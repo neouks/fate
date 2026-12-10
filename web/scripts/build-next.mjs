@@ -25,7 +25,7 @@ export async function buildNext(staticExport) {
   });
   if(code===0) {
     publishBuildDirectory(root,name);
-    if(staticExport)publishStaticOutput(root);
+    if(staticExport&&!process.env.FATE_BUILD_STAGING)publishStaticOutput(root);
   }
   return code;
 }

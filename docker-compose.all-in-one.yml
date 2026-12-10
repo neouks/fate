@@ -1,0 +1,12 @@
+services:
+  fate:
+    image: ${FATE_IMAGE:-ghcr.io/neouks/fate:latest}
+    ports:
+      - "${FATE_BIND:-127.0.0.1}:${FATE_PORT:-8787}:8787"
+    volumes:
+      - fate_data:/data
+    restart: unless-stopped
+    stop_grace_period: 90s
+
+volumes:
+  fate_data:

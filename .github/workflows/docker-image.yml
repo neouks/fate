@@ -11,7 +11,28 @@ permissions:
   packages: write
 
 jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: packaging/docker/Dockerfile
+          load: true
+          tags: fate:smoke
+          cache-from: type=gha,scope=${{ matrix.runner }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.runner }}
+      - run: python3 packaging/docker/smoke.py fate:smoke
+      - run: python3 packaging/docker/deploy-smoke.py fate:smoke
+
   publish:
+    needs: smoke
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -35,5 +56,21 @@ jobs:
           file: packaging/docker/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
+          cache-from: |
+            type=gha,scope=ubuntu-latest
+            type=gha,scope=ubuntu-24.04-arm
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+      - name: Verify anonymous image access
+        env:
+          FATE_PUBLISHED_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          export DOCKER_CONFIG="$(mktemp -d)"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          while IFS= read -r image; do
+            [ -n "$image" ] || continue
+            docker manifest inspect "$image" >/dev/null || {
+              echo "::error::镜像无法匿名拉取。请在 GitHub Packages 的包设置中将可见性改为 Public，并确认标签已发布。"
+              exit 1
+            }
+          done <<< "$FATE_PUBLISHED_TAGS"

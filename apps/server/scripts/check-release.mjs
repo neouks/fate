@@ -1,5 +1,7 @@
 import {readFileSync} from 'node:fs';
-import {validateRelease} from '../dist/release-info.js';
+import path from 'node:path';
+import {pathToFileURL} from 'node:url';
+const {validateRelease}=await import(pathToFileURL(path.resolve(process.env.FATE_BUILD_DIR??process.env.SERIES_BUILD_DIR??'dist','release-info.js')).href);
 const json=url=>JSON.parse(readFileSync(new URL(url,import.meta.url),'utf8'));
 const release=validateRelease(readFileSync(new URL('../../../CHANGELOG.md',import.meta.url),'utf8'),
   json('../package.json').version,json('../../../web/package.json').version);

@@ -5,8 +5,11 @@ data
 artifacts
 .playwright-mcp
 **/node_modules
-**/.next
+**/.next*
 **/out
 **/dist
 **/__pycache__
 **/*.tsbuildinfo
+
+**/.env*
+**/jwt.key
