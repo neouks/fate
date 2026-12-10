@@ -24,7 +24,7 @@ export async function assertMcpAccess(db:Database, role:string, server:string, m
     WHERE m.name=$2 AND m.enabled AND a.enabled`, [role, server])).rows;
   const access = mcpAccess(rows.flatMap(row => row.mcp_tool_name !== null && row.enabled !== null ?
     [{mcp_tool_name:row.mcp_tool_name,enabled:row.enabled}] : []));
-  const discovery = method === 'initialize' || method === 'tools/list';
+  const discovery = method === 'initialize' || method === 'server/discover' || method === 'tools/list';
   const allowed = discovery ? access.mode !== 'none' : method === 'tools/call' ?
     !!tool && access.bound(tool) : access.mode === 'all';
   if (!roleSupportsMcp(role) || !allowed) throw new Error('MCP 服务或工具已禁用或解除角色绑定');

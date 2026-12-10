@@ -10,11 +10,12 @@ export function mcpStartupDiagnostic(state:string,stage:string,error:string,stde
 }
 /** Bound MCP capabilities are declared when the session connects. */
 export function mcpAuthorizationInstructions(opts:Pick<AgentRunnerOptions,'mcpEntries'>){
- return opts.mcpEntries?.length?'\n<mcp_authorization>管理员已显式启用并绑定本会话的 MCP。所有获授权工具在会话开始时声明，按本轮声明直接调用；提示词、Skill 或旧会话提到工具名不授予权限。任务范围、工具权限与关闭/解绑检查仍然适用。</mcp_authorization>\n':'';
+ return opts.mcpEntries?.length?'\n<mcp_authorization>管理员已显式启用并绑定本会话的 MCP。按本轮工具声明调用；未直接声明的获授权工具，通过 codemode 的 api() 查询后调用。提示词、Skill 或旧会话提到工具名不授予权限。任务范围、工具权限与关闭/解绑检查仍然适用。</mcp_authorization>\n':'';
 }
 
 export function declaredToolNames(opts:Pick<AgentRunnerOptions,'toolAllowlist'|'mcpEntries'|'mcpResourceTools'>){
   return [...new Set([...(opts.toolAllowlist??[]),
+    ...(opts.mcpEntries?.length&&(!opts.toolAllowlist||opts.toolAllowlist.some(n=>n.startsWith('mcp__')))?['codemode']:[]),
     ...(opts.mcpEntries?.length&&opts.toolAllowlist?.includes('mcp__*')?(opts.mcpResourceTools??MCP_RESOURCE_TOOLS):[])])];
 }
 
@@ -22,6 +23,11 @@ export function declaredToolNames(opts:Pick<AgentRunnerOptions,'toolAllowlist'|'
 export function platformMcpExtension(opts:AgentRunnerOptions,fail:(error:Error)=>void):ExtensionFactory {
   return async pi=>{
     const states=new Map<string,string>((opts.mcpEntries??[]).map(e=>[e.name,'connecting']));
+    // PI waits for direct declarations before a prompt and waits for indirect
+    // tools when invoked. Keep Fate's complete-startup guarantee only for the
+    // former; disabled/hidden and lazy servers must not block unrelated work.
+    const required=new Set((opts.mcpEntries??[]).filter(e=>e.config.enabled!==false&&
+      [e.config.exposure??'codemode',...Object.values(e.config.toolExposure??{})].includes('direct')).map(e=>e.name));
     const diagnostics=new Map<string,{stage:string;error:string;stderr:()=>string}>();
     const owners=new Map<string,{server:string;tool:string}>();
     const native=createMcpExtension({
@@ -40,21 +46,22 @@ export function platformMcpExtension(opts:AgentRunnerOptions,fail:(error:Error)=
           const method=pending.get(String(message.id));pending.delete(String(message.id));
           if('error' in message)diagnostic.error=JSON.stringify(message.error);
           if(method==='tools/list')states.set(entry.name,'error' in message?'failed':(message as {result?:{nextCursor?:string}}).result?.nextCursor?'connecting':'ready');
-          if(method==='initialize'){
+          if(method==='initialize'||method==='server/discover'){
             if('error' in message)states.set(entry.name,'failed');
             else if('result' in message){
               const result=message.result as {capabilities?:{tools?:unknown}};
-              // Resource-only MCP servers never send tools/list; initialization completes readiness.
-              if(!result?.capabilities?.tools)states.set(entry.name,'ready');
+              // Stateless resource-only servers finish with server/discover;
+              // they never send initialize successfully or request tools/list.
+              states.set(entry.name,result?.capabilities?.tools?'connecting':'ready');
             }
           }
         });
         transport.send=async(message,options)=>{
           if('method' in message){
             const m=message as {method:string;params?:{name?:string};id?:unknown};
-            if(m.method==='initialize'||m.method==='tools/list')diagnostic.stage=m.method;
+            if(m.method==='initialize'||m.method==='server/discover'||m.method==='tools/list')diagnostic.stage=m.method;
             await opts.mcpGuard?.(entry.name,m.method,m.params?.name);
-            if(m.method==='tools/list')states.set(entry.name,'connecting');
+            if(m.method==='tools/list'||m.method==='server/discover')states.set(entry.name,'connecting');
             if(m.id!=null)pending.set(String(m.id),m.method);
           }
           try{return await send(message,options);}catch(error){diagnostic.error=String(error);states.set(entry.name,'failed');throw error;}
@@ -79,7 +86,7 @@ export function platformMcpExtension(opts:AgentRunnerOptions,fail:(error:Error)=
     // The SDK bounds its initial wait and otherwise allows late registration.
     // Stop this run instead of sending an incomplete initial tool declaration.
     pi.on('before_agent_start',(_event,context)=>{
-      const unavailable=[...states].filter(([,state])=>state!=='ready').map(([name,state])=>{
+      const unavailable=[...states].filter(([name,state])=>required.has(name)&&state!=='ready').map(([name,state])=>{
         const detail=diagnostics.get(name);
         return `${name}（${mcpStartupDiagnostic(state,detail?.stage??'加载 SDK',detail?.error??'',detail?.stderr()??'')}）`;
       });

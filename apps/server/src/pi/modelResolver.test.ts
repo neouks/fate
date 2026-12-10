@@ -40,7 +40,7 @@ test('running PI sessions route the next request to the newly selected task mode
 
     const switched=await app.inject({method:'PUT',url:`/api/tasks/${task.id}/llm`,payload:{llm_profile_ids:[first,second],active_llm_profile_id:second}});
     assert.equal(switched.statusCode,200,switched.body);
-    assert.equal(await sessions.find(session=>session.role==='worker')!.source.modelPolicy!.retry?.(),true);
+    assert.equal(await sessions.find(session=>session.role==='worker')!.source.modelPolicy!.failover?.(),true);
     assert.equal((await db.query('SELECT active_llm_profile_id FROM tasks WHERE id=$1',[task.id])).rows[0]?.active_llm_profile_id,String(second));
     for(const session of sessions){
       assert.equal((await resolveModelProfiles(db,task.id,session.role,{sessionKey:session.role==='planner'?'plan':session.role==='worker'?'intent:1':'main:0'})).resolution.profile_id,second);
@@ -52,7 +52,7 @@ test('running PI sessions route the next request to the newly selected task mode
     for(const session of sessions)assert.equal(await chosen(session.source),'first-model',`${session.role} after pause`);
     const worker=sessions.find(session=>session.role==='worker')!.source;
     await worker.modelPolicy!.onResponse({provider:`fate-p${first}`,stopReason:'error',errorMessage:'HTTP 401 invalid API key'});
-    assert.equal(await worker.modelPolicy!.retry(),true);
+    assert.equal(await worker.modelPolicy!.failover(),true);
     assert.equal((await db.query('SELECT active_llm_profile_id FROM tasks WHERE id=$1',[task.id])).rows[0]?.active_llm_profile_id,String(second));
     assert.equal(await chosen(worker),'second-model');
   });

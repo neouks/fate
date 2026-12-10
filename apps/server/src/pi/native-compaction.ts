@@ -1,4 +1,5 @@
-import {createAssistantMessageEventStream} from '@earendil-works/pi-ai';
+import {createAssistantMessageEventStream,retryAssistantCall} from '@earendil-works/pi-ai';
+import {nativeRetrySettings} from './retry-policy.js';
 import {compact,estimateTokens,type ExtensionFactory,type SessionEntry} from '@earendil-works/pi-coding-agent';
 import type {AgentRunnerOptions} from './runner.js';
 import {TOKEN_LIMIT_REACHED,TOKEN_USAGE_UNCERTAIN} from '../db/worker-token-budget.js';
@@ -111,38 +112,29 @@ export function nativeCompactionExtension(opts:AgentRunnerOptions,health:Compact
         const request=async(context:Parameters<typeof opts.modelRuntime.completeSimple>[1],textBudget:number)=>{
           let shorten=false;
           for(let attempt=0;attempt<3;attempt++){
-            signal.throwIfAborted();
-            if(remaining()<=0)throw new Error('模型请求预算已用尽，保留原始会话等待恢复');
-            health.requests++;
-            health.lastOutputLimit=outputLimit;
-            const requestDeadline=AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-            const requestSignal=AbortSignal.any([signal,requestDeadline]);
-            const checkDeadline=()=>{
+            const retryContext=shorten?{...context,messages:[...context.messages,{role:'user' as const,content:`上次摘要过长。本次必须重新归并为不超过 ${textBudget} token 的完整检查点，只保留当前执行所必需的状态；不要重述历史。`,timestamp:0}]}:context;
+            // PI classifies and retries transient failures. Each actual attempt
+            // still crosses Fate's budget, timeout, recording and usage boundary.
+            const response=await retryAssistantCall(async()=>{
+              signal.throwIfAborted();
+              if(remaining()<=0)throw new Error('模型请求预算已用尽，保留原始会话等待恢复');
+              health.requests++;
+              health.lastOutputLimit=outputLimit;
+              const requestDeadline=AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+              const requestSignal=AbortSignal.any([signal,requestDeadline]);
+              const result=await opts.modelRuntime.completeSimple(model,retryContext,{signal:requestSignal,maxTokens:outputLimit,cacheRetention:'none',
+                onPayload:async payload=>{await opts.onRequestSize?.(requestSize(payload),'compaction');}});
+              await opts.modelPolicy?.onResponse(result);
+              const u=result.usage;
+              if(u)await opts.onActivity?.({kind:'usage',input:u.input,output:u.output,cacheRead:u.cacheRead,cacheWrite:u.cacheWrite});
+              if(result.stopReason==='error'&&[TOKEN_LIMIT_REACHED,TOKEN_USAGE_UNCERTAIN,USAGE_STORAGE_ERROR].some(code=>result.errorMessage?.startsWith(code)))
+                throw new Error(result.errorMessage);
               signal.throwIfAborted();
               if(requestDeadline.aborted)throw new CompactionTimeoutError(`摘要单次请求超过 ${REQUEST_TIMEOUT_MS/1000} 秒，原始会话已保留`);
-            };
-            let response;
-            try{
-              const retryContext=shorten?{...context,messages:[...context.messages,{role:'user' as const,content:`上次摘要过长。本次必须重新归并为不超过 ${textBudget} token 的完整检查点，只保留当前执行所必需的状态；不要重述历史。`,timestamp:0}]}:context;
-              response=await opts.modelRuntime.completeSimple(model,retryContext,{signal:requestSignal,maxTokens:outputLimit,cacheRetention:'none',
-                onPayload:async payload=>{await opts.onRequestSize?.(requestSize(payload),'compaction');}});
-            }catch(error){
-              await opts.modelPolicy?.onResponse({stopReason:requestSignal.aborted?'aborted':'error',errorMessage:error instanceof Error?error.message:'摘要模型请求失败'});
-              checkDeadline();
-              if(attempt<2&&await opts.modelPolicy?.retry(signal))continue;
-              throw error;
-            }
-            // Each attempt, including failed summaries, is audited and counted exactly once.
-            await opts.modelPolicy?.onResponse(response);
-            const u=response.usage;
-            if(u)await opts.onActivity?.({kind:'usage',input:u.input,output:u.output,cacheRead:u.cacheRead,cacheWrite:u.cacheWrite});
+              return result;
+            },{...nativeRetrySettings(),...opts.modelPolicy?.retrySettings?.()},signal);
             if(response.stopReason==='error'){
-              if([TOKEN_LIMIT_REACHED,TOKEN_USAGE_UNCERTAIN,USAGE_STORAGE_ERROR].some(code=>response.errorMessage?.startsWith(code)))
-                throw new Error(response.errorMessage);
-            }
-            checkDeadline();
-            if(response.stopReason==='error'){
-              if(attempt<2&&await opts.modelPolicy?.retry(signal))continue;
+              if(attempt<2&&await opts.modelPolicy?.failover(signal))continue;
               throw new Error('摘要模型请求失败');
             }
             if(response.content.some(b=>b.type==='toolCall'))

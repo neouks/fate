@@ -7,7 +7,7 @@ import {projectActivity} from '../db/activity-projection.js';
 import {plannerHistoryLines,readPlannerBytes} from '../db/planner-history.js';
 import {acquireNativeWriter} from '../agent/native-run-session.js';
 import {recoverPlannerActiveSession} from '../agent/planner-active-session.js';
-import {NATIVE_ACTIVITY_MARKER,nativeMessageActivities,nativeToolActivities,withNativeActivity,type NativeActivityIdentity} from '../pi/native-activity.js';
+import {NATIVE_ACTIVITY_MARKER,NATIVE_NESTED_TOOL_ACTIVITY,nativeNestedToolActivity,nativeMessageActivities,nativeToolActivities,withNativeActivity,type NativeActivityIdentity} from '../pi/native-activity.js';
 import {NATIVE_RESOURCE_CALL} from '../pi/resource-usage.js';
 import type {AgentRunner,RunnerActivity} from '../pi/runner.js';
 import {runnerActivityMetadata} from './live-stream.js';
@@ -88,6 +88,12 @@ export class NativeActivityRecovery {
       state={bound:true,sequence:0};
      }
      let activities:RunnerActivity[]=[];
+     if(state.bound&&entry?.type==='custom'&&entry.customType===NATIVE_NESTED_TOOL_ACTIVITY){
+      if(!state.assistant)throw new Error('Nested call lacks its original assistant');
+      const raw=await readPlannerBytes(handle,state.assistant.offset,state.assistant.length);
+      if(hash(raw)!==state.assistant.hash)throw new Error('Native nested call source changed');
+      activities=[nativeNestedToolActivity(entry.data,JSON.parse(raw.toString()).message,id,state.sequence)];
+     }
      if(state.bound&&entry?.type==='custom'&&entry.customType===NATIVE_RESOURCE_CALL){
       if(entry.data?.runtime_id!==id||!state.assistant)throw new Error('Resource call lacks its original runtime/assistant');
       const raw=await readPlannerBytes(handle,state.assistant.offset,state.assistant.length);

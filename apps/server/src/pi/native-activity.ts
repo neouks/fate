@@ -3,11 +3,26 @@ import type {ActivitySource} from '../db/activity-projection.js';
 import type {RunnerActivity} from './runner.js';
 
 export const NATIVE_ACTIVITY_MARKER='fate_native_activity_run_v1';
+export const NATIVE_NESTED_TOOL_ACTIVITY='fate_native_nested_tool_activity_v1';
 export interface NativeActivityIdentity {
  source:ActivitySource;worker:string;turn_id:string;node_id?:number;main_seg?:number;
 }
 export interface NativeActivityReference {runtime_id:string;key:string;source_hash:string;call_key?:string;}
 const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+/** PI nested calls emit original events, but are deliberately absent from model
+ * messages. Replay the persisted event against its original parent call. */
+export function nativeNestedToolActivity(data:unknown,assistant:any,runtime:string,sequence:number):RunnerActivity {
+ const saved=data as {runtime_id?:string;sequence?:number;parent_tool_call_id?:string;activity?:RunnerActivity}|null;
+ const activity=saved?.activity;
+ if(saved?.runtime_id!==runtime||saved?.sequence!==sequence||
+   !assistant?.content?.some((b:any)=>b.type==='toolCall'&&b.id===saved.parent_tool_call_id)||
+   !activity||!['tool_start','tool_end'].includes(activity.kind)||
+   !('toolCallId' in activity)||typeof activity.toolCallId!=='string'||
+   !('toolName' in activity)||typeof activity.toolName!=='string')throw new Error('Nested tool activity lacks its original runtime/parent');
+ const recovered=withNativeActivity({...activity,native_event:undefined},runtime,sequence);
+ if(JSON.stringify(recovered.native_event)!==JSON.stringify(activity.native_event))throw new Error('Nested tool activity identity changed');
+ return recovered;
+}
 export const nativeStreamID=(runtime:string,sequence:number)=>hash([runtime,sequence,'stream']);
 
 /** Keys describe original native events, not delivery attempts. Presentation

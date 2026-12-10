@@ -1,4 +1,5 @@
-import {classifyModelError,retryRule} from './retry-policy.js';
+import {isCredentialError,nativeRetrySettings} from './retry-policy.js';
+import {isRetryableAssistantError,isContextOverflow,type AssistantMessage} from '@earendil-works/pi-ai';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
@@ -91,7 +92,8 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
     let prepared=await Promise.all(profiles.map(p=>sourceFor(p,taskID,role,context?.conversationID)));
     let sources=prepared.map(item=>item.source);
     let selectionHash=createHash('sha256').update(JSON.stringify([resolved.revision,resolved.source,prepared.map(item=>item.key)])).digest('hex');
-    let index=0,retries=0,lastError='',lastResponseIndex=0,purpose:'conversation'|'compaction'='conversation';
+    let lastResponse:AssistantMessage|undefined;
+    let index=0,lastError='',lastResponseIndex=0,purpose:'conversation'|'compaction'='conversation';
     let runtimeID:string|undefined,scope:UsageScope={};
     const runtime=await ModelRuntime.create({refreshOnCreate:false});
     const registered=new Map<number,string>();
@@ -123,7 +125,7 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
       if(registrationChanged)await runtime.refresh({allowNetwork:false});
       signal?.throwIfAborted();
       resolved=nextResolved;profiles=nextProfiles;sources=nextPrepared.map(item=>item.source);
-      selectionHash=nextHash;index=0;retries=0;lastError='';lastResponseIndex=0;
+      selectionHash=nextHash;index=0;lastError='';lastResponse=undefined;lastResponseIndex=0;
     };
     const retryRaw=await db.platform().getSetting('llm_retry_policy');
     let retryPolicy:Record<string,{attempts?:number;interval_ms?:number}>={};
@@ -143,6 +145,7 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
       }});
     return {modelRuntime:runtime,model:runtime.getModel('fate-router',`task-${taskID}-${role}`)!,streaming:profiles[0]?.streaming!==false,modelPolicy:{
       isStreaming(){return profiles[index]?.streaming!==false;},
+      retrySettings(){return nativeRetrySettings(profiles[index]?.retry?.connect,retryPolicy.connect);},
       cacheEconomyModel(){
         const profile=profiles[index]!, model=sources[index]!.model;
         return isOfficialDeepSeekFlash(profile.model,profile.baseURL)?{id:model.id,provider:model.provider}:undefined;
@@ -155,7 +158,7 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
       // Each stream persists its own receipt; the process background timer drains history.
       async finish(){},
       async onResponse(message){
-        const m=message as {provider?:string;stopReason?:string;errorMessage?:string;content?:unknown[];usage?:{totalTokens?:number}};
+        const m=message as AssistantMessage;
         // pi may emit an aborted synthetic message after a host-completed tool turn.
         // It has no provider request and must not affect request retry state.
         if(m.stopReason==='aborted'&&!m.content?.length&&!m.usage?.totalTokens)return;
@@ -163,21 +166,19 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
         lastResponseIndex=physical>=0?physical:index;
         lastError=m.stopReason==='error'?cleanError(m.errorMessage??'模型调用失败',profiles):'';
         if(lastError.startsWith(USAGE_STORAGE_ERROR))return;
-        if(!lastError)retries=0;
+        lastResponse=m;
       },
-      async retry(signal){
+      async failover(signal){
         signal?.throwIfAborted();
         if(!lastError||lastError.startsWith(USAGE_STORAGE_ERROR))return false;
         const p=profiles[lastResponseIndex]!;
-        const classification=classifyModelError(lastError);
-        const hard=classification.credential;
-        const rule=retryRule(p.retry?.connect,retryPolicy.connect);
-        if(classification.transient && retries<rule.attempts){
-          retries++;await delay(rule.delay(retries),undefined,{signal});return true;
-        }
-        // Invalid payloads cannot be fixed by replaying or selecting another
-        // provider. Keep the original error.
-        if(!hard&&!classification.transient)return false;
+        // PI has already exhausted its native retry/overflow recovery before
+        // the settlement hook reaches here. Only select the next model; never
+        // run a second retry loop or append failed output to the next request.
+        const hard=isCredentialError(lastError);
+        const transient=!!lastResponse&&isRetryableAssistantError(lastResponse)&&
+          !isContextOverflow(lastResponse,sources[lastResponseIndex]!.model.contextWindow);
+        if(!hard&&!transient)return false;
         const next=Math.max(index,lastResponseIndex+1);
         if(resolved.source==='task_chain'){
           const current=await db.transaction(async tx=>{
@@ -191,7 +192,7 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
           if(!current)return true; // A user saved a newer chain; the next route loads it.
         }
         if(next>=sources.length)return false;
-        index=next;retries=0;
+        index=next;
         return true;
       },
     }};

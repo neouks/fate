@@ -12,7 +12,7 @@ import {classifyResourceCall,NATIVE_RESOURCE_CALL,type ResourceCall,type McpOwne
 import {loadBoundSkills} from '../agent/skill-files.js';
 import {ActivityDelivery} from './activity-delivery.js';
 import type {WorkerTokenBudget} from '../db/worker-token-budget.js';
-import {nativeStreamID,withNativeActivity,type NativeActivityIdentity,type NativeActivityReference} from './native-activity.js';
+import {NATIVE_NESTED_TOOL_ACTIVITY,nativeStreamID,withNativeActivity,type NativeActivityIdentity,type NativeActivityReference} from './native-activity.js';
 import {compactToolDeclaration,compactWireToolDeclarations} from '../agent/compact-tool-declarations.js';
 import { platformMcpExtension,declaredToolNames,mcpAuthorizationInstructions } from './platform-mcp.js';
 import {nativeCompactionExtension,type CompactionHealth} from './native-compaction.js';
@@ -44,6 +44,7 @@ import { nativeWorkspaceFileTools } from './workspace-file-changes.js';
 
 import {
 	createAgentSession,
+	createCodemodeExtension,
 	DefaultResourceLoader,
 	ModelRuntime,
 	SessionManager,
@@ -67,7 +68,8 @@ export interface RunnerModelPolicy {
   isStreaming?(): boolean;
   cacheEconomyModel?(): {id: string; provider: string} | undefined;
   onResponse(message: unknown): Promise<void>;
-  retry(signal?: AbortSignal): Promise<boolean>;
+  retrySettings?(): import('@earendil-works/pi-coding-agent').RetrySettings;
+  failover(signal?: AbortSignal): Promise<boolean>;
   setPurpose?(purpose: 'conversation' | 'compaction'): void;
   setRuntimeID?(id: string): void;
   setScope?(scope: import('../db/usage-ledger.js').UsageScope): void;
@@ -524,15 +526,16 @@ export class AgentRunner {
       cacheWarming: 'off',
       // Corrections received during cancellation all belong to the next request.
       steeringMode: 'all',
-      ...(opts.toolAllowlist?{defaultTools:declared.filter(n=>!n.includes('*'))}:{}),
+      ...(opts.toolAllowlist?{defaultTools:declared.filter(n=>!n.includes('*')&&(n!=='codemode'||opts.toolAllowlist!.includes(n)))}:{}),
 			// pi owns conversation compaction; graph compaction remains a separate domain projection.
-			retry: { enabled: false },
+			retry: opts.modelPolicy?.retrySettings?.()??{enabled:true},
 			compaction: { enabled: true,...opts.compactionSettings },
 		});
 		const modelPolicyExtension: ExtensionFactory = (pi) => {
 			pi.on('message_end', async (event,context) => {
 				if(event.message.role === 'assistant') {
           await opts.modelPolicy?.onResponse(event.message);
+          if(opts.modelPolicy?.retrySettings)settings.applyOverrides({retry:opts.modelPolicy.retrySettings()});
           // Meter receipts are durable before this hook; close before tool dispatch.
           if(event.message.stopReason!=='error' && event.message.stopReason!=='aborted') {
             try { await refreshTokenBudget(true); }
@@ -542,9 +545,9 @@ export class AgentRunner {
 			});
 			pi.on('agent_before_settle', async (event,context) => {
         const signal=opts.signal&&context.signal?AbortSignal.any([opts.signal,context.signal]):opts.signal??context.signal;
-				if(event.outcome === 'error' && !signal?.aborted && await opts.modelPolicy?.retry(signal)) return {
+				if(event.outcome === 'error' && !signal?.aborted && await opts.modelPolicy?.failover(signal)) return {
 					continue:true, entries:[{type:'custom_message' as const,customType:'model_failover',display:false,
-					content:'模型请求失败后已由宿主切换或重试。依据已有消息和工具结果继续；已完成的工具操作无需重复。'}],
+					content:'原模型请求失败后已切换到候补模型。依据已有消息和工具结果继续；已完成的工具操作无需重复。'}],
 				};
 			});
 		};
@@ -732,11 +735,16 @@ export class AgentRunner {
 			agentDir: opts.agentDir,
 			settingsManager: settings,
 			noExtensions: true,
-			extensionFactories: [webAccessLifecycle(opts.customTools),activityExtension, diagnosticsExtension, modelPolicyExtension, compactionExtension, guardExtension, wrapupExtension, budgetExtension, mcpFactory,...(opts.extensionFactories??[])].filter(
+			extensionFactories: [webAccessLifecycle(opts.customTools),activityExtension, diagnosticsExtension, modelPolicyExtension, compactionExtension, guardExtension, wrapupExtension, budgetExtension, mcpFactory,
+        // Native scripts use the normal nested-tool pipeline, including Fate's
+        // authorization, operation journal and activity hooks. Model calls stay
+        // in Fate's metered model router, not in the script model catalog.
+        opts.mcpEntries?.length&&permitted('codemode')?createCodemodeExtension({models:false,mode:'on'}):undefined,
+        ...(opts.extensionFactories??[])].filter(
 				(e): e is ExtensionFactory => typeof e === 'function',
 			).map(factory=>wrapRegisteredTools(opts.toolAllowlist||opts.platform?.role==='planner'?restrictRegisteredTools(factory,permitted):factory,tool=>{
         const wrapped=opts.wrapExecutionTool?.(tool)??tool;
-        return {...wrapped,exposure:tool.exposure==='hidden'?'hidden':'direct'};
+        return {...wrapped,exposure:tool.exposure??'direct'};
       })),
 			noSkills: true, // Only the explicitly bound platform Skills below; no cwd/global discovery.
 			skillsOverride: opts.skillsDir
@@ -808,7 +816,10 @@ export class AgentRunner {
       if(opts.toolAllowlist){
         // Old sessions may persist an incomplete or settlement-only loadout.
         // Rebuild from current registrations; hidden/revoked tools stay unavailable.
-        session.setActiveToolsByName(session.getAllTools().filter(tool=>tool.exposure!=='hidden'&&permitted(tool.name)).map(tool=>tool.name));
+        const active=new Set(session.getActiveToolNames());
+        session.setActiveToolsByName(session.getAllTools().filter(tool=>
+          (tool.exposure==='direct'||tool.exposure==='model-only')&&permitted(tool.name)&&
+          (tool.name!=='codemode'||active.has(tool.name))).map(tool=>tool.name));
       }
 			return runner;
 		} catch (err) { await runner.dispose(); throw err; }
@@ -822,15 +833,19 @@ export class AgentRunner {
   private nativeActivity(activity:RunnerActivity):RunnerActivity {
     return this.opts.nativeActivityRuntime?withNativeActivity(activity,this.opts.nativeActivityRuntime,this.nativeActivitySequence):activity;
   }
-  private emitActivity(activity:RunnerActivity):void {
+  private emitActivity(activity:RunnerActivity,parentToolCallId?:string):void {
     if(activity.kind==='tool_start')activity={...activity,custom_tool_calls:classifyCustomToolCalls(activity.toolName,activity.args,this.opts.customUsageCatalog??[],this.opts.cwd),resource_call:classifyResourceCall(activity.toolName,activity.args,this.opts,this.opts.resourceOwners??new Map(),this.opts.resourceServers??new Map())};
     this.nativeActivityRevision++;
     const delivered=this.nativeActivity(activity);
+    const sequence=this.nativeActivitySequence;
     this.activityDelivery.emit(() => {
       // PI custom entries are host metadata, excluded from model context. Keep
       // the exact registration identity before delivery, so recovery does not
       // guess server names or consult bindings/files that may have changed.
-      if(delivered.kind==='tool_start'&&(delivered.resource_call||delivered.custom_tool_calls?.length)&&delivered.native_event){
+      if(parentToolCallId&&delivered.native_event&&(delivered.kind==='tool_start'||delivered.kind==='tool_end')){
+        this.appendSessionEntry(NATIVE_NESTED_TOOL_ACTIVITY,{runtime_id:delivered.native_event.runtime_id,
+          sequence,parent_tool_call_id:parentToolCallId,activity:delivered});
+      }else if(delivered.kind==='tool_start'&&(delivered.resource_call||delivered.custom_tool_calls?.length)&&delivered.native_event){
         this.appendSessionEntry(NATIVE_RESOURCE_CALL,{runtime_id:delivered.native_event.runtime_id,
           call_key:delivered.native_event.call_key,tool_call_id:delivered.toolCallId,resource_call:delivered.resource_call,custom_tool_calls:delivered.custom_tool_calls});
       }
@@ -932,7 +947,7 @@ export class AgentRunner {
 					toolCallId: event.toolCallId,
 					toolName: event.toolName,
 					args: event.args,
-				});
+				},event.parentToolCallId);
 				break;
 			case 'tool_execution_end':
         if(this.opts.nativeActivityRuntime&& !('parentToolCallId' in event&&event.parentToolCallId)){this.nativeToolDurations.set(event.toolCallId,event.durationMs);break;}
@@ -943,7 +958,7 @@ export class AgentRunner {
 					isError: event.isError,
 					durationMs: event.durationMs,
 					text: closingToolError(event.toolName,toolResultText(event.result),this.closing,this.opts.settlementTools),
-				});
+				},event.parentToolCallId);
 				break;
 			case 'queue_update':
 				this.emitActivity({ kind: 'queue_update', steering: event.steering, followUp: event.followUp });

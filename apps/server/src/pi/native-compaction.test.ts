@@ -58,6 +58,20 @@ test('cancellation and request budget exhaustion stop retries and preserve origi
  assert.equal((await limited.run()).cancel,true);assert.equal(limited.requests.length,1);assert.equal(limited.health.failed,1);
 });
 
+test('summary transport retries use PI classification and count each physical attempt',async()=>{
+ const failed={...answer('', 'error'),errorMessage:'upstream_error: upstream SSE stream failed'};
+ const seen:any[]=[];
+ const policy={retrySettings:()=>({enabled:true,maxRetries:1,baseDelayMs:1,maxAgentDelayMs:1}),
+   onResponse:async(m:any)=>{seen.push(m);},failover:async()=>{throw new Error('native retry should recover before failover');}};
+ const h=harness([failed,answer()],{modelPolicy:policy});
+ assert.ok((await h.run()).compaction);
+ assert.equal(h.health.requests,2);assert.equal(seen.length,2);
+ assert.deepEqual(h.requests[0].context,h.requests[1].context);
+ const limited=harness([failed,answer()],{modelPolicy:policy},1);
+ assert.equal((await limited.run()).cancel,true);
+ assert.equal(limited.health.requests,1,'retry cannot escape the task request budget');
+});
+
 test('visible output stays bounded without counting hidden reasoning as summary prose',()=>{
  const response=answer('small','stop',10000);response.content.unshift({type:'thinking',thinking:'hidden reasoning'});
  assert.equal(summaryTooLarge(response,4096),false);

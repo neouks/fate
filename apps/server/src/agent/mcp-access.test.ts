@@ -19,3 +19,14 @@ test('MCP grants deny by default, preserve exclusions, and distinguish future to
  assert.equal(blocked.scope,'none');
  assert.equal(blocked.bound('chosen'),false);
 });
+
+test('native stateless discovery keeps selected-tool grants without granting resources',async()=>{
+ const {assertMcpAccess}=await import('./mcp-access.js');
+ const db={query:async()=>({rows:[{mcp_tool_name:'chosen',enabled:true}]})} as any;
+ await assertMcpAccess(db,'worker','fixture','server/discover');
+ await assertMcpAccess(db,'worker','fixture','tools/call','chosen');
+ await assert.rejects(assertMcpAccess(db,'worker','fixture','tools/call','other'),/解除角色绑定/);
+ await assert.rejects(assertMcpAccess(db,'worker','fixture','resources/list'),/解除角色绑定/);
+ const revoked={query:async()=>({rows:[]})} as any;
+ await assert.rejects(assertMcpAccess(revoked,'worker','fixture','server/discover'),/解除角色绑定/);
+});

@@ -138,8 +138,8 @@ function configuredStreams(module:unknown,profile:ProfileLike,api:string,transpo
       };
       return (base as (model:unknown,context:unknown,options:Record<string,unknown>)=>unknown)(model,context,{
         ...original,headers,...(fetcher?{fetch:fetcher}:{}),onPayload,
-        // pi's host model policy owns retries/failover; provider clients must not
-        // replay a request after the session has committed tool work.
+        // PI retries at the session boundary so each physical attempt crosses
+        // Fate's usage recorder. Avoid a second, invisible provider retry loop.
         maxRetries:0,
       });
     };
