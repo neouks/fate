@@ -40,35 +40,39 @@ const USAGE_TOKEN_COLUMNS=`GREATEST(0,COALESCE((usage->>'input')::bigint,0)) i,
  GREATEST(0,COALESCE((usage->>'cacheRead')::bigint,0)) cr,
  GREATEST(0,COALESCE((usage->>'cacheWrite')::bigint,0)) cw`;
 const USAGE_RESOLUTION_CTE=`physical AS MATERIALIZED (
- SELECT * FROM ledger WHERE source IN ('provider','request_audit')
+ SELECT request_id,domain_key,scope_key,role,created_at FROM ledger WHERE source IN ('provider','request_audit')
 ), scope_counts AS MATERIALIZED (
  SELECT domain_key,scope_key,count(*) FILTER(WHERE source IN ('provider','request_audit')) physicals,
   count(*) FILTER(WHERE source='native_response') natives,count(*) FILTER(WHERE source='legacy_results') legacies
  FROM ledger GROUP BY domain_key,scope_key
 ), legacy_intervals AS MATERIALIZED (
- SELECT *,COALESCE(lag(created_at) OVER(PARTITION BY domain_key,role,main_seg ORDER BY created_at,request_id),'-infinity'::timestamptz) previous_end
+ SELECT request_id,domain_key,scope_key,role,main_seg,runtime_id,turn_id,created_at,COALESCE(lag(created_at) OVER(PARTITION BY domain_key,role,main_seg ORDER BY created_at,request_id),'-infinity'::timestamptz) previous_end
  FROM ledger WHERE source='legacy_results'
+), legacy_physical_overlap AS MATERIALIZED (
+ SELECT DISTINCT l.request_id,p.domain_key,p.scope_key FROM legacy_intervals l JOIN physical p
+ ON p.domain_key=l.domain_key AND p.role=l.role AND p.created_at<=l.created_at AND p.created_at>l.previous_end
+ WHERE l.runtime_id IS NULL AND l.turn_id IS NULL
 ), legacy_coverage AS MATERIALIZED (
- SELECT l.request_id,bool_or(p.request_id IS NOT NULL) covered
- FROM legacy_intervals l LEFT JOIN physical p ON p.domain_key=l.domain_key AND (
-  p.scope_key=l.scope_key OR (l.runtime_id IS NULL AND l.turn_id IS NULL AND p.role=l.role
-    AND p.created_at<=l.created_at AND p.created_at>l.previous_end)) GROUP BY l.request_id
+ SELECT l.request_id,(s.physicals>0 OR o.request_id IS NOT NULL) covered
+ FROM legacy_intervals l JOIN scope_counts s USING(domain_key,scope_key)
+ LEFT JOIN (SELECT DISTINCT request_id FROM legacy_physical_overlap) o USING(request_id)
 ), ambiguous_scopes AS MATERIALIZED (
- SELECT DISTINCT p.domain_key,p.scope_key FROM physical p JOIN legacy_intervals l ON p.domain_key=l.domain_key AND p.role=l.role
-  AND l.runtime_id IS NULL AND l.turn_id IS NULL AND p.created_at<=l.created_at AND p.created_at>l.previous_end
-), canonical AS (
- SELECT l.*, (s.natives>s.physicals OR a.scope_key IS NOT NULL) history_gap FROM physical l
+ SELECT DISTINCT domain_key,scope_key FROM legacy_physical_overlap
+), canonical_keys AS (
+ SELECT l.request_id, (s.natives>s.physicals OR a.scope_key IS NOT NULL) history_gap FROM physical l
  JOIN scope_counts s USING(domain_key,scope_key) LEFT JOIN ambiguous_scopes a USING(domain_key,scope_key)
  UNION ALL
- SELECT l.*,false history_gap FROM ledger l JOIN legacy_coverage c USING(request_id) WHERE l.source='legacy_results' AND NOT c.covered
+ SELECT l.request_id,false history_gap FROM ledger l JOIN legacy_coverage c USING(request_id) WHERE l.source='legacy_results' AND NOT c.covered
  UNION ALL
- SELECT l.*,false history_gap FROM ledger l JOIN scope_counts s USING(domain_key,scope_key)
+ SELECT l.request_id,false history_gap FROM ledger l JOIN scope_counts s USING(domain_key,scope_key)
  WHERE l.source='native_response' AND s.physicals=0 AND s.legacies=0
+), canonical AS (
+ SELECT l.*,k.history_gap FROM ledger l JOIN canonical_keys k USING(request_id)
 ), measured AS (
  SELECT *,${USAGE_TOKEN_COLUMNS} FROM canonical
 )`;
 
-export const CANONICAL_USAGE_CTE=`ledger AS MATERIALIZED (
+export const CANONICAL_USAGE_CTE=`ledger AS NOT MATERIALIZED (
  SELECT *,${USAGE_DOMAIN} domain_key FROM llm_usage_ledger /* usage_scope */
 ), ${USAGE_RESOLUTION_CTE}`;
 
@@ -148,6 +152,8 @@ export async function aggregateRecordedRequestUsage(db:Database,filter:string,ar
  return {...totals,cache_hit_rate:rate,not_sent_attempts:Number(row?.not_sent_attempts??0),length_stops:Number(row?.length_stops??0)};
 }
 
+const USAGE_GROUP_COLUMNS=`CASE WHEN count(DISTINCT model)=1 THEN max(model) END model,array_agg(DISTINCT model) models,CASE WHEN count(DISTINCT COALESCE(profile_id::text,'unknown'))=1 THEN max(profile_name) END profile_name,CASE WHEN count(DISTINCT COALESCE(profile_id::text,'unknown'))=1 THEN max(profile_id) END profile_id,array_agg(DISTINCT profile_id) profile_ids,CASE WHEN count(DISTINCT COALESCE(task_id::text,'unknown'))=1 THEN max(task_id) END task_id,CASE WHEN count(DISTINCT role)=1 THEN max(role) END role,min(to_char(created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD')) date, min(created_at) created_at`;
+
 export async function aggregateUsage(db:Database,scope:UsageScope&{days?:number;since?:string;until?:string;timeKnown?:boolean}={},group?:'model'|'profile'|'day'|'profile_day'|'worker'|'session'|'conversation'|'role'|'task'|'turn'):Promise<Array<Record<string,any>&ReturnType<typeof usageDTO>>>{
  const params:unknown[]=[];const where:string[]=[];
  for(const [key,col] of [['taskID','task_id'],['conversationID','conversation_id'],['runtimeID','runtime_id'],['turnID','turn_id'],['intentID','intent_id'],['mainSegment','main_seg']] as const)
@@ -172,12 +178,53 @@ export async function aggregateUsage(db:Database,scope:UsageScope&{days?:number;
   conversation:'conversation_id::text',role:'role',task:'task_id::text',turn:'turn_id'};
  if(group==='conversation')where.push('conversation_id IS NOT NULL');
  if(group==='task')where.push('task_id IS NOT NULL');
- const rows=(await db.query(`WITH ${cte} SELECT ${group?`${expression[group]} bucket, CASE WHEN count(DISTINCT model)=1 THEN max(model) END model,array_agg(DISTINCT model) models,CASE WHEN count(DISTINCT COALESCE(profile_id::text,'unknown'))=1 THEN max(profile_name) END profile_name,CASE WHEN count(DISTINCT COALESCE(profile_id::text,'unknown'))=1 THEN max(profile_id) END profile_id,array_agg(DISTINCT profile_id) profile_ids,CASE WHEN count(DISTINCT COALESCE(task_id::text,'unknown'))=1 THEN max(task_id) END task_id,CASE WHEN count(DISTINCT role)=1 THEN max(role) END role,min(to_char(created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD')) date, min(created_at) created_at,`:''}${USAGE_SUM_SQL}, ${CACHE_SAMPLE_SQL}
+ const rows=(await db.query(`WITH ${cte} SELECT ${group?`${expression[group]} bucket, ${USAGE_GROUP_COLUMNS},`:''}${USAGE_SUM_SQL}, ${CACHE_SAMPLE_SQL}
   FROM measured ${where.length?'WHERE '+where.join(' AND '):''} ${group?'GROUP BY 1 ORDER BY 1':''}`,params)).rows;
  return rows.map(r=>({...r,...usageDTO(r)}));
 }
 
 type UsageRow=Awaited<ReturnType<typeof aggregateUsage>>[number];
+
+/** Resolve provider/native/legacy precedence once for the entire dashboard.
+ * All panels share one PostgreSQL snapshot, including uncertain history. */
+export async function dashboardUsage(db:Database,days:number){
+ const totals=`${USAGE_SUM_SQL},${CACHE_SAMPLE_SQL}`.replaceAll(CACHE_SAMPLE_FILTER,"cache_known").replaceAll(TOTAL_INPUT_SQL,"total_input");
+ const groupColumns=USAGE_GROUP_COLUMNS.replace('max(profile_id) END','max(profile_id)::text END')
+  .replace('array_agg(DISTINCT profile_id)','array_agg(DISTINCT profile_id::text)')
+  .replace('max(task_id) END','max(task_id)::text END');
+ const rows=(await db.query(`WITH ${CANONICAL_USAGE_CTE}, dashboard_values AS MATERIALIZED (
+   SELECT task_id,source,model,profile_id,profile_name,role,created_at,quality,status,purpose,history_gap,input_semantics,
+    i,o,cr,cw,${TOTAL_INPUT_SQL} total_input,(${CACHE_SAMPLE_FILTER}) cache_known FROM measured
+  )
+  SELECT 'total' section,to_jsonb(x) payload FROM (SELECT ${totals} FROM dashboard_values) x
+  UNION ALL SELECT 'profile',to_jsonb(x) FROM (
+   SELECT COALESCE(profile_id::text,'unknown') bucket,${groupColumns},${totals} FROM dashboard_values GROUP BY 1
+  ) x
+  UNION ALL SELECT 'daily',to_jsonb(x) FROM (
+   SELECT COALESCE(profile_id::text,'unknown')||':'||to_char(created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD') bucket,
+    ${groupColumns},${totals} FROM dashboard_values
+   WHERE source IN ('provider','request_audit') AND created_at>=((now() AT TIME ZONE 'Asia/Shanghai')::date-($1::int-1)) AT TIME ZONE 'Asia/Shanghai' GROUP BY 1
+  ) x
+  UNION ALL SELECT 'undated',to_jsonb(x) FROM (SELECT ${totals} FROM dashboard_values WHERE source NOT IN ('provider','request_audit')) x
+  UNION ALL SELECT 'history',to_jsonb(x) FROM (
+   SELECT l.request_id,l.task_id::text task_id,l.conversation_id::text conversation_id,l.role,l.source,l.usage,l.input_semantics,l.created_at
+   FROM ledger l LEFT JOIN legacy_coverage c USING(request_id) JOIN scope_counts s USING(domain_key,scope_key)
+   WHERE l.source='legacy_results' AND c.covered AND l.runtime_id IS NULL AND l.turn_id IS NULL
+    OR l.source='native_response' AND s.physicals>0 AND s.natives>s.physicals
+  ) x`,[days])).rows;
+ const sections=(section:string)=>rows.filter(r=>r.section===section).map(r=>{
+  const p=r.payload as Record<string,any>;
+  return {...p,...(p.created_at?{created_at:new Date(p.created_at).toISOString()}:{}),...usageDTO(p)} as Record<string,any>&ReturnType<typeof usageDTO>;
+ }).sort((a,b)=>String(a.bucket??'').localeCompare(String(b.bucket??''),'en'));
+ const total=sections('total')[0]!;
+ const history=rows.filter(r=>r.section==='history').map(r=>r.payload as Record<string,any>)
+  .sort((a,b)=>new Date(a.created_at).getTime()-new Date(b.created_at).getTime()||String(a.request_id).localeCompare(String(b.request_id)))
+  .map(r=>({...r,created_at:new Date(r.created_at).toISOString(),reason:'历史覆盖或重叠范围未核定；未计入请求汇总',usage:undefined,
+   input_tokens:Number(r.usage?.input??0),output_tokens:Number(r.usage?.output??0),cache_read_tokens:Number(r.usage?.cacheRead??0)}));
+ return {version:USAGE_VERSION,timezone:'Asia/Shanghai',total_scope:'retained_all_time',daily_days:days,
+  daily_complete:total.time_unknown_records===0,unassigned_time:sections('undated')[0],total,
+  by_profile:sections('profile'),daily:sections('daily'),unverified_history:history};
+}
 const taskListUsageCaches=new WeakMap<object,{
  rows:Map<number,{version:string;row?:UsageRow}>;
  pending:Map<string,Promise<void>>;

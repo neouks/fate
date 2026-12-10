@@ -1,6 +1,6 @@
 "use client";
 
-import { TOKEN_SUMMARY_LABELS, cacheSample, formatTokenCount, tokenBreakdown, tokenChartParts, tokenSummaryMetrics } from "@/lib/token-usage";
+import { cacheSample, formatTokenCount, tokenBreakdown, tokenChartParts, tokenSummaryMetrics } from "@/lib/token-usage";
 import { CacheHitValue } from "@/components/token-summary";
 
 
@@ -18,26 +18,27 @@ import {
   TargetIcon,
   ZapIcon,
 } from "lucide-react";
-import { Bar, BarChart, CartesianGrid, Tooltip as RechartsTooltip, XAxis, YAxis } from "recharts";
+import dynamic from 'next/dynamic';
+import {Skeleton} from '@/components/ui/skeleton';
+import {usePollingResource} from '@/hooks/use-polling-resource';
+import {dailyTrendConfig} from './token-chart-config';
+const TokenTrend=dynamic(()=>import('./token-trend'),{loading:()=> <Skeleton className="h-[200px] w-full" />});
+interface DashboardOverview {
+ findings:{total:number;by_severity:Record<'critical'|'high'|'medium'|'low',number>;items:Finding[]};
+ asset_counts:Record<string,number>;profiles:Array<{id:number;model:string;is_default:boolean}>;
+ traffic_capture:boolean;llm_configured:boolean;
+}
 
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
+
 import { Progress } from "@/components/ui/progress";
-import { api } from "@/lib/api";
+
 import type {
   Activity,
-  Agent,
-  ConvTokenSummary,
   Finding,
-  LLMProfile,
-  MCPServer,
-  Settings,
-  SkillItem,
-  Stats,
   Task,
-  Tool,
   TrafficExchange,
   UsageStats,
 } from "@/lib/types";
@@ -45,11 +46,7 @@ import { cn } from "@/lib/utils";
 
 // ── chart constants ───────────────────────────────────────────────────────────
 
-const dailyTrendConfig = {
-  input: { label: TOKEN_SUMMARY_LABELS.input, color: "hsl(217 91% 60%)" },
-  cacheRead: { label: TOKEN_SUMMARY_LABELS.cacheRead, color: "hsl(160 60% 45%)" },
-  output: { label: TOKEN_SUMMARY_LABELS.output, color: "hsl(263 70% 60%)" },
-} satisfies ChartConfig;
+
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -126,148 +123,26 @@ function SectionTitle({
 // ── page ─────────────────────────────────────────────────────────────────────
 
 export default function DashboardPage() {
-  // data state
-  const [tasks, setTasks] = React.useState<Task[]>([]);
-  const [taskSummary,setTaskSummary]=React.useState({total:0,by_status:{} as Record<string,number>});
-  const [findings, setFindings] = React.useState<Finding[]>([]);
-  const [stats, setStats] = React.useState<Stats | null>(null);
-  const [settings, setSettings] = React.useState<Settings | null>(null);
-  const [activity, setActivity] = React.useState<Activity[]>([]);
-  const [tokenDays, setTokenDays] = React.useState<7 | 30 | 90 | 180 | 365>(30);
-  const [usageStats, setUsageStats] = React.useState<UsageStats | null>(null);
-  const [usageError,setUsageError]=React.useState(false);
-  const tasksRef=React.useRef(tasks);tasksRef.current=tasks;
-  const [assetCounts, setAssetCounts] = React.useState<Record<string, number>>({});
-  const [traffic, setTraffic] = React.useState<TrafficExchange[]>([]);
-  const [agents, setAgents] = React.useState<Agent[]>([]);
-  const [mcpServers, setMcpServers] = React.useState<MCPServer[]>([]);
-  const [skills, setSkills] = React.useState<SkillItem[]>([]);
-  const [tools, setTools] = React.useState<Tool[]>([]);
-  const [llmProfiles, setLLMProfiles] = React.useState<LLMProfile[]>([]);
-
-  // The task list is the most expensive dashboard source. Poll it independently
-  // so a large history cannot hold back every other dashboard panel.
-  React.useEffect(() => {
-    let alive = true;
-    let loading = false;
-    let signature = "";
-    const load = async () => {
-      if (loading||document.hidden) return;
-      loading = true;
-      try {
-        const [tr,summary] = await Promise.all([api.tasks({page:1,page_size:5,recent:true,sort:"activity"}),api.taskSummary()]);
-        if (!alive) return;
-        setTaskSummary(summary);
-        const nextSignature = JSON.stringify(tr.tasks);
-        if (nextSignature !== signature) {
-          signature = nextSignature;
-          setTasks(tr.tasks);
-        }
-      } catch {
-        /* transient errors — next poll retries */
-      } finally {
-        loading = false;
-      }
-    };
-    void load();
-    document.addEventListener("visibilitychange",load);
-    const t = setInterval(load, 5000);
-    return () => {
-      alive = false;
-      document.removeEventListener("visibilitychange",load);
-      clearInterval(t);
-    };
-  }, []);
-
-  // The remaining fast sources stay batched so one poll causes a single render.
-  React.useEffect(() => {
-    let alive = true;
-    setUsageStats(null);
-    let loading = false;
-    const load = async () => {
-      if (loading||document.hidden) return;
-      loading = true;
-      try {
-        const [findings, stats, settings, activity, usage] = await Promise.allSettled([
-          api.findings(),
-          api.stats(),
-          api.settings(),
-          tasksRef.current[0]?api.activity(tasksRef.current[0].id,{limit:30}):Promise.resolve({items:[]}),
-          api.usageStats(tokenDays),
-        ]);
-        if (!alive) return;
-        if(findings.status==='fulfilled')setFindings(findings.value);
-        if(stats.status==='fulfilled')setStats(stats.value);
-        if(settings.status==='fulfilled')setSettings(settings.value);
-        if(activity.status==='fulfilled')setActivity(activity.value.items);
-        setUsageError(usage.status==='rejected');
-        if(usage.status==='fulfilled')setUsageStats(usage.value);
-      } catch {
-        // Preserve stale data and retry on the next interval.
-      } finally {
-        loading = false;
-      }
-    };
-    void load();
-    document.addEventListener("visibilitychange",load);
-    const timer = setInterval(load, 5000);
-    return () => {
-      alive = false;
-      document.removeEventListener("visibilitychange",load);
-      clearInterval(timer);
-    };
-  }, [tokenDays]);
-
-  // slow poll: traffic, assets, system-static (every 15s)
-  React.useEffect(() => {
-    let alive = true;
-    let loading = false;
-    const load = async () => {
-      if (loading||document.hidden) return;
-      loading = true;
-      try {
-        const [traf, counts, agentList, mcpList, skillList, toolList, profileList] = await Promise.all([
-          api.traffic(0, 50),
-          api.assetCounts(),
-          api.agents(),
-          api.mcpServers(),
-          api.skills(),
-          api.tools(),
-          api.llmProfiles(),
-        ]);
-        if (!alive) return;
-        setTraffic(traf.exchanges ?? []);
-        setAssetCounts(counts ?? {});
-        setAgents(agentList);
-        setMcpServers(mcpList);
-        setSkills(skillList);
-        setTools(toolList);
-        setLLMProfiles(profileList);
-      } catch {
-        /* transient errors */
-      } finally { loading=false; }
-    };
-    void load();
-    document.addEventListener("visibilitychange",load);
-    const t = setInterval(load, 15000);
-    return () => {
-      alive = false;
-      document.removeEventListener("visibilitychange",load);
-      clearInterval(t);
-    };
-  }, []);
-
-  // ── derived ───────────────────────────────────────────────────────────────
-
+  const [tokenDays,setTokenDays]=React.useState<7|30|90|180|365>(30);
+  const taskRead=usePollingResource<{tasks:Task[]}>('/tasks?page=1&page_size=5&recent=true&sort=activity',5_000);
+  const summaryRead=usePollingResource<{total:number;by_status:Record<string,number>}>('/tasks/summary',5_000);
+  const overviewRead=usePollingResource<DashboardOverview>('/dashboard/overview');
+  const usageRead=usePollingResource<UsageStats>(`/tokens/usage?days=${tokenDays}`);
+  const trafficRead=usePollingResource<{exchanges:TrafficExchange[]}>('/traffic/recent');
+  const tasks=taskRead.data?.tasks??[];
+  const taskSummary=summaryRead.data??{total:0,by_status:{}};
+  const overview=overviewRead.data;
+  const findings=overview?.findings.items??[];
+  const findingsBySev=overview?.findings.by_severity??{critical:0,high:0,medium:0,low:0};
+  const assetCounts=overview?.asset_counts??{};
+  const llmProfiles=overview?.profiles??[];
+  const usageStats=usageRead.data;
+  const usageError=!!usageRead.error;
+  const traffic=trafficRead.data?.exchanges??[];
+  const activityRead=usePollingResource<{items:Activity[]}>(tasks[0]?`/dashboard/activity?task=${encodeURIComponent(tasks[0].id)}`:null,5_000);
+  const activity=activityRead.data?.items??[];
   const tasksByStatus=taskSummary.by_status;
-
-  const findingsBySev = React.useMemo(() => {
-    const m = { critical: 0, high: 0, medium: 0, low: 0 };
-    for (const f of findings) {
-      if (f.severity in m) m[f.severity as keyof typeof m]++;
-    }
-    return m;
-  }, [findings]);
+  const panelError=[taskRead,summaryRead,overviewRead,trafficRead,activityRead].some(r=>r.error);
 
   const sortedTasks = React.useMemo(
     () =>
@@ -320,7 +195,7 @@ export default function DashboardPage() {
 
   // system
   const activeProfile = llmProfiles.find((p) => p.is_default);
-  const enabledTools = tools.filter((t) => t.enabled);
+
 
   // A single server aggregation supplies every profile, including deleted configs.
   const [tokenTab,setTokenTab]=React.useState<number|null|'all'>('all');
@@ -368,6 +243,7 @@ export default function DashboardPage() {
 
   return (
     <div className="flex flex-1 flex-col gap-4 pb-6">
+      {panelError && <p role="status" className="text-xs text-muted-foreground">部分数据读取失败，已保留最近结果，稍后自动重试。</p>}
       {/* ── Row 1: 5 stat cards ── */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
         {/* 活跃任务 */}
@@ -389,13 +265,13 @@ export default function DashboardPage() {
           </CardContent>
         </Card>
 
-        {/* 确认发现 */}
+        {/* 发现总数 */}
         <Card className="gap-1">
           <CardHeader className="pb-0">
             <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-              <BugIcon className="size-3" /> 确认发现
+              <BugIcon className="size-3" /> 发现总数
             </div>
-            <div className="text-2xl font-semibold tabular-nums">{findings.length}</div>
+            <div className="text-2xl font-semibold tabular-nums">{overview?.findings.total ?? "—"}</div>
           </CardHeader>
           <CardContent className="flex flex-wrap gap-2.5 text-[10px]">
             <span className="text-rose-500">严重 {findingsBySev.critical}</span>
@@ -411,7 +287,7 @@ export default function DashboardPage() {
             <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
               <NetworkIcon className="size-3" /> 资产节点
             </div>
-            <div className="text-2xl font-semibold tabular-nums">{totalAssets}</div>
+            <div className="text-2xl font-semibold tabular-nums">{overview ? totalAssets : "—"}</div>
           </CardHeader>
           <CardContent className="text-[10px] text-muted-foreground">跨任务共享</CardContent>
         </Card>
@@ -420,12 +296,12 @@ export default function DashboardPage() {
         <Card className="gap-1">
           <CardHeader className="pb-0">
             <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-              <ActivityIcon className="size-3" /> 流量交互
+              <ActivityIcon className="size-3" /> 最近 50 次流量交互
             </div>
-            <div className="text-2xl font-semibold tabular-nums">{traffic.length}</div>
+            <div className="text-2xl font-semibold tabular-nums">{trafficRead.data ? traffic.length : "—"}</div>
           </CardHeader>
           <CardContent className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-            {settings?.traffic_capture ? (
+            {overview?.traffic_capture ? (
               <>
                 <LiveDot />
                 <span>录制中</span>
@@ -482,7 +358,7 @@ export default function DashboardPage() {
             </button>
             {(usageStats?.by_profile??[]).map(p=>{
               const key=p.profile_id==null?null:Number(p.profile_id);
-              const deleted=key!=null&&!llmProfiles.some(current=>Number(current.id)===key);
+              const deleted=!!overview&&key!=null&&!llmProfiles.some(current=>Number(current.id)===key);
               return <button type="button" key={key??'unknown'} onClick={()=>setTokenTab(key)}
                 className={cn('rounded-md border px-2.5 py-1 text-[10px] font-medium',tokenTab===key?'border-foreground':'border-transparent text-muted-foreground')}>
                 {p.profile_name||(p.profile_id==null?'未记录配置':`配置 #${p.profile_id}（历史名称未记录）`)}{deleted?'（已删除）':''}
@@ -576,52 +452,10 @@ export default function DashboardPage() {
                 className="flex flex-1 items-center justify-center rounded-lg border bg-muted/10 text-xs text-muted-foreground"
                 style={{ minHeight: 180 }}
               >
-                暂无数据
+                {usageRead.loading ? "正在加载用量…" : usageRead.error ? "用量读取失败，稍后自动重试" : "暂无数据"}
               </div>
             ) : (
-              <ChartContainer config={dailyTrendConfig} className="h-[200px] w-full">
-                <BarChart data={dailyTokenData} margin={{ top: 4, right: 4, bottom: 0, left: 0 }} maxBarSize={40}>
-                  <CartesianGrid vertical={false} />
-                  <XAxis
-                    dataKey="date"
-                    tickLine={false}
-                    axisLine={false}
-                    tick={{ fontSize: 10 }}
-                    tickMargin={6}
-                    interval="preserveStartEnd"
-                  />
-                  <YAxis
-                    tickFormatter={(v) => formatTokenCount(Number(v))}
-                    tickLine={false}
-                    axisLine={false}
-                    tick={{ fontSize: 10 }}
-                    width={44}
-                  />
-                  <ChartTooltip
-                    cursor={false}
-                    content={
-                      <ChartTooltipContent
-                        indicator="line"
-                        labelFormatter={(date, payload) => (
-                          <>{date}{payload[0]?.payload?.incomplete ? " · 已记录用量" : ""}</>
-                        )}
-                        formatter={(value, name) => (
-                          <div className="flex w-full items-center justify-between gap-4">
-                            <span>
-                              {(dailyTrendConfig as Record<string, { label: string }>)[String(name)]?.label ??
-                                String(name)}
-                            </span>
-                            <span className="font-mono font-semibold tabular-nums">{formatTokenCount(Number(value))}</span>
-                          </div>
-                        )}
-                      />
-                    }
-                  />
-                  {summaryMetrics.map(({ key }) => (
-                    <Bar key={key} dataKey={key} fill={`var(--color-${key})`} radius={[4, 4, 0, 0]} />
-                  ))}
-                </BarChart>
-              </ChartContainer>
+              <TokenTrend data={dailyTokenData} />
             )}
           </div>
         </div>
@@ -919,12 +753,12 @@ export default function DashboardPage() {
                 variant="outline"
                 className={cn(
                   "text-[10px]",
-                  stats?.llm_configured
+                  overview?.llm_configured
                     ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
                     : "border-red-500/30 bg-red-500/10 text-red-400",
                 )}
               >
-                {stats?.llm_configured ? "已配置" : "未配置"}
+                {overview?.llm_configured ? "已配置" : "未配置"}
               </Badge>
             </div>
 
@@ -934,12 +768,12 @@ export default function DashboardPage() {
                 variant="outline"
                 className={cn(
                   "text-[10px]",
-                  settings?.traffic_capture
+                  overview?.traffic_capture
                     ? "border-violet-500/30 bg-violet-500/10 text-violet-400"
                     : "text-muted-foreground",
                 )}
               >
-                {settings?.traffic_capture ? "开启" : "关闭"}
+                {overview?.traffic_capture ? "开启" : "关闭"}
               </Badge>
             </div>
 

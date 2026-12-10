@@ -3,7 +3,8 @@ import {systemAuditWhere} from '../../engine/system-audit.js';
 import {readCoverageGraphPage} from '../../db/coverage-graph.js';
 import {activityControlFields} from '../../engine/activity-presentation.js';
 import {readActivityPage,readActivityContent,readSnapshotContent} from '../../db/activity-content.js';
-import {aggregateUsage,unverifiedUsageHistory} from '../../db/usage-ledger.js';
+import {aggregateUsage,dashboardUsage} from '../../db/usage-ledger.js';
+import {createReadCache} from '../read-cache.js';
 import {READABLE_FINDINGS} from "./finding-projection.js";
 import {modelTokenUsage} from '../model-token-usage.js';
 import {executionSnapshot} from '../../engine/coordinator.js';
@@ -93,6 +94,7 @@ function mapFinding(row: Record<string, unknown>, task?: Record<string, unknown>
 
 export function registerCompatRoutes(app: FastifyInstance): void {
   const db = () => app.db;
+  const usageCache=createReadCache<Awaited<ReturnType<typeof dashboardUsage>>>(10_000);
 
   /** task id → exploration id（含存在性）。 */
   async function expOf(taskID: number): Promise<number> {
@@ -377,8 +379,9 @@ export function registerCompatRoutes(app: FastifyInstance): void {
       }
     }
     const total = await db().query<{ n: string }>(`SELECT count(*) AS n FROM ${READABLE_FINDINGS} f${where}`, params);
+    const columns=q.summary_only==='1'?'f.id,f.node_id,f.task_id,f.name,f.vulnclass,f.severity,f.status,f.summary,f.asset_ids,f.created_at,f.evidence_version,f.report_evidence_version':'f.*';
     const rows = await db().query(
-      `SELECT f.*,(SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=f.id) AS traffic_count,(SELECT count(*) FROM finding_step_images im WHERE im.finding_id=f.id) AS image_count FROM ${READABLE_FINDINGS} f${where} ORDER BY f.created_at ${q.direction==='asc'?'ASC':'DESC'},f.id ${q.direction==='asc'?'ASC':'DESC'} LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      `SELECT ${columns},(SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=f.id) AS traffic_count,(SELECT count(*) FROM finding_step_images im WHERE im.finding_id=f.id) AS image_count FROM ${READABLE_FINDINGS} f${where} ORDER BY f.created_at ${q.direction==='asc'?'ASC':'DESC'},f.id ${q.direction==='asc'?'ASC':'DESC'} LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
       [...params, limit, (page - 1) * limit],
     );
     const taskCache = new Map<number, Record<string, unknown>>();
@@ -844,8 +847,9 @@ export function registerCompatRoutes(app: FastifyInstance): void {
   const usageWindow=(q:Record<string,string>,defaultDays:number)=>({days:Math.min(Math.max(q2n(q.days,defaultDays),1),3650)});
   app.get('/api/tokens/usage',async req=>{
     const scope=usageWindow(req.query as Record<string,string>,365);
-    const [total,profiles,daily,undated]=await Promise.all([aggregateUsage(db()),aggregateUsage(db(),{},'profile'),aggregateUsage(db(),scope,'profile_day'),aggregateUsage(db(),{timeKnown:false})]);
-    return {version:'usage-v2',timezone:'Asia/Shanghai',total_scope:'retained_all_time',daily_days:scope.days,daily_complete:total[0]!.time_unknown_records===0,unassigned_time:undated[0],total:total[0],by_profile:profiles,daily,unverified_history:await unverifiedUsageHistory(db())};
+    // A ten-second freshness window prevents every open tab repeating the same
+    // global ledger scan. Failed refreshes propagate instead of returning old totals.
+    return usageCache(String(scope.days),()=>dashboardUsage(db(),scope.days));
   });
   app.get('/api/tokens/daily',async req=>(await aggregateUsage(db(),usageWindow(req.query as Record<string,string>,30),'day')).map(r=>({...r,day:r.bucket,date:r.bucket})));
   app.get('/api/tokens/conversations',async()=>{

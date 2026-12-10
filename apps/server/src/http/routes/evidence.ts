@@ -1,4 +1,5 @@
 import {authorizedEvidenceIDs} from '../../evidence/authorization.js';
+import {recentTraffic} from '../../evidence/recent.js';
 import type {FastifyInstance} from 'fastify';
 import {evidenceBody,evidenceSnapshot} from '../../evidence/store.js';
 import {packetHead,packetMetadata} from '../../evidence/packets.js';
@@ -6,6 +7,7 @@ import {blobContains} from '../../evidence/blobs.js';
 import {loadToolOutput,outputPage} from '../../evidence/tool-outputs.js';
 export function registerEvidenceRoutes(app:FastifyInstance){
  const db=app.db;
+ app.get('/api/traffic/recent',async()=>recentTraffic(db));
  app.get('/api/tool-outputs/:id',async(req,reply)=>{
   const id=(req.params as {id:string}).id,q=req.query as {offset?:string;download?:string};
   const body=await loadToolOutput(db,id);

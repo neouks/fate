@@ -1,4 +1,5 @@
 import {registerLogRoutes} from './routes/logs.js';
+import {registerDashboardRoutes} from './routes/dashboard.js';
 import {aboutInfo} from '../release-info.js';
 import {registerFrontendProxy} from './frontend-proxy.js';
 import {loadConfig} from '../config/index.js';
@@ -163,6 +164,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   registerLLMManagementRoutes(app);
   registerRemovedRoutes(app);
   registerCompatRoutes(app);
+  registerDashboardRoutes(app);
   registerAssetManagementRoutes(app);
   registerCategoryRoutes(app);
   registerSkillMgmtRoutes(app);

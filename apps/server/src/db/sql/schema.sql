@@ -1678,6 +1678,7 @@ ALTER TABLE traffic_evidence_snapshots ADD COLUMN IF NOT EXISTS capture_source T
 ALTER TABLE traffic_evidence_snapshots ADD COLUMN IF NOT EXISTS request_state TEXT NOT NULL DEFAULT 'unverified';
 ALTER TABLE traffic_evidence_snapshots ADD COLUMN IF NOT EXISTS response_state TEXT NOT NULL DEFAULT 'unverified';
 CREATE INDEX IF NOT EXISTS idx_traffic_snapshot_task_time ON traffic_evidence_snapshots(task_id,captured_at DESC,id DESC);
+CREATE INDEX IF NOT EXISTS idx_traffic_snapshot_time ON traffic_evidence_snapshots(captured_at DESC,id DESC);
 UPDATE traffic_evidence_snapshots s SET task_id=e.task_id,intent_id=e.intent_id
 FROM traffic_exchanges e WHERE e.id=s.id AND s.task_id IS NULL;
 UPDATE traffic_evidence_snapshots s SET task_id=owners.task_id

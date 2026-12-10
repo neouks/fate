@@ -10,13 +10,27 @@ export async function authorizeEvidence(db:Database,owner:EvidenceOwner,taskID?:
 }
 
 export async function authorizedEvidenceIDs(db:Database,rows:Array<EvidenceOwner&{id:unknown}>){
- const decisions=new Map<string,boolean>(),ids:string[]=[];
+ // URL validity is unchanged, but permission depends only on the owner pair,
+ // not on each URL origin. Resolve all distinct owners in one database read.
+ const owners=new Map<string,{task_id:string;intent_id:string|null}>();
+ const candidates:Array<{id:string;key:string}>=[];
  for(const row of rows){
-  let origin:string;try{origin=new URL(String(row.url)).origin;}catch{continue;}
-  const key=JSON.stringify([row.task_id,row.intent_id,origin]);
-  let allowed=decisions.get(key);
-  if(allowed===undefined){try{await authorizeEvidence(db,row);allowed=true;}catch{allowed=false;}decisions.set(key,allowed);}
-  if(allowed)ids.push(String(row.id));
+  if(!URL.canParse(String(row.url)))continue;
+  if(!Number(row.task_id))continue;
+  const owner={task_id:String(row.task_id),intent_id:row.intent_id==null?null:String(row.intent_id)};
+  const key=JSON.stringify(owner);owners.set(key,owner);candidates.push({id:String(row.id),key});
  }
- return ids;
+ if(!owners.size)return [];
+ const allowed=new Set<string>();
+ const entries=[...owners];
+ // Bound parameter size for full-history searches; no per-row network round trips.
+ for(let i=0;i<entries.length;i+=1000){
+  const batch=entries.slice(i,i+1000);
+  const result=await db.query(`SELECT o.key FROM jsonb_to_recordset($1::jsonb) o(key text,task_id bigint,intent_id bigint)
+   JOIN tasks t ON t.id=o.task_id AND t.deleted_at IS NULL
+   WHERE o.intent_id IS NULL OR exploration_node_readable(t.exploration_id,o.intent_id)`,
+   [JSON.stringify(batch.map(([key,owner])=>({key,...owner})))]);
+  for(const row of result.rows)allowed.add(String(row.key));
+ }
+ return candidates.filter(row=>allowed.has(row.key)).map(row=>row.id);
 }
