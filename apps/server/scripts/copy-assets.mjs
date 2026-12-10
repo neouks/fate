@@ -2,6 +2,8 @@
 import { cpSync, existsSync } from "node:fs";
 import path from "node:path";
 
+cpSync(new URL('../../../CHANGELOG.md',import.meta.url),path.resolve(process.env.FATE_BUILD_DIR ?? process.env.SERIES_BUILD_DIR ?? 'dist','CHANGELOG.md'));
+
 const src = path.resolve("src/db/sql");
 const dest = path.resolve(process.env.FATE_BUILD_DIR ?? process.env.SERIES_BUILD_DIR ?? "dist", "db/sql");
 if (existsSync(src)) {

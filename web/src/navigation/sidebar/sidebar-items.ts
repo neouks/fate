@@ -4,6 +4,7 @@ import {
   BookOpen,
   Bug,
   Globe,
+  Info,
   LayoutDashboard,
   type LucideIcon,
   MessageSquare,
@@ -70,4 +71,5 @@ export const systemSettingsItems: { key: SystemSettingKey; label: string; icon: 
   { key: "logs", label: "系统日志", icon: ScrollText },
   { key: "settings", label: "系统配置", icon: Settings2 },
   { key: "appearance", label: "外观与布局", icon: Palette },
+  { key: "about", label: "关于", icon: Info },
 ];

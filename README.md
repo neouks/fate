@@ -82,3 +82,7 @@ web (Next.js) ── REST/JWT/SSE ── Fastify ── Engine（事件驱动：
 ```
 
 仅供授权测试与研究使用。
+
+## 版本与更新日志
+
+在「设置 → 关于」查看当前 Fate 版本及历次更新。版本使用 `MAJOR.MINOR.PATCH`，更新日志统一按 Features、Changed、Fixed 编写，描述用户能感知的变化。开发和发布时请同步维护 [CHANGELOG.md](CHANGELOG.md)，完整流程与模板见 [版本发布说明](docs/releasing.md)。

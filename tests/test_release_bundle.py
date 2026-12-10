@@ -48,7 +48,7 @@ class ReleaseBundleTests(unittest.TestCase):
                     self.assertTrue({"fate.py", "fate.sh", "fate.bat", "RELEASE.md",
                                      "packaging/local/launcher.mjs", "apps/server/src/index.ts",
                                      "web/src/app/(external)/page.tsx", "web/package-lock.json",
-                                     "pnpm-lock.yaml", "compose.platform.yaml"} <= names)
+                                     "pnpm-lock.yaml", "CHANGELOG.md", "compose.platform.yaml"} <= names)
                     self.assertIn(f"platform: {platform}", bundle.read("compose.platform.yaml").decode())
                     self.assertFalse(any("node_modules/" in name or name.endswith("jwt.key") or
                                          name.startswith(("data/", "artifacts/")) or name == ".env"

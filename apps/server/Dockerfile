@@ -11,6 +11,7 @@ COPY patches ./patches
 COPY apps/server/package.json apps/server/pnpm-lock.yaml* ./apps/server/
 RUN pnpm install --frozen-lockfile=false --filter @fate/server... || pnpm install --filter @fate/server...
 COPY apps/server ./apps/server
+COPY CHANGELOG.md ./
 COPY web/package.json web/package-lock.json* ./web/
 RUN cd web && npm install --no-audit --no-fund
 COPY web ./web

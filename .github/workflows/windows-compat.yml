@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   push:
     paths:
+      - CHANGELOG.md
       - .github/workflows/windows-compat.yml
       - apps/server/**
       - web/**
@@ -16,6 +17,7 @@ on:
       - pnpm-workspace.yaml
   pull_request:
     paths:
+      - CHANGELOG.md
       - .github/workflows/windows-compat.yml
       - apps/server/**
       - web/**

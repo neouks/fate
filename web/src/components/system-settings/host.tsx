@@ -13,6 +13,7 @@ const loading = () => (
   </p>
 );
 const panels = {
+  about: dynamic(() => import("@/app/(main)/system/about/panel"), { loading }),
   llm: dynamic(() => import("@/app/(main)/system/llm/panel"), { loading }),
   agents: dynamic(() => import("@/app/(main)/system/agents/panel"), { loading }),
   "tool-access": dynamic(() => import("@/app/(main)/system/tool-access/panel"), { loading }),
@@ -50,13 +51,13 @@ function SettingsHost() {
       }}
       className="system-settings-dialog"
       title="系统设置"
-      description="统一管理平台配置与个人界面偏好。"
+      description={section === "about" ? "查看当前版本与更新记录。" : "统一管理平台配置与个人界面偏好。"}
       sections={systemSettingsItems}
       section={section}
       onSectionChange={(value) => openSystemSettings(settingsSection(value))}
       footer={
         <>
-          <p className="mr-auto text-xs text-muted-foreground">{section === "tool-access" ? "工具、MCP 和 Skill 授权统一管理，修改自动保存。" : "请使用各项保存按钮提交修改，开关按说明即时生效。"}</p>
+          <p className="mr-auto text-xs text-muted-foreground">{section === "about" ? "版本信息由当前运行的服务提供。" : section === "tool-access" ? "工具、MCP 和 Skill 授权统一管理，修改自动保存。" : "请使用各项保存按钮提交修改，开关按说明即时生效。"}</p>
           <Button variant="outline" onClick={closeSystemSettings}>
             关闭
           </Button>

@@ -17,7 +17,7 @@ TARGETS = (
 )
 
 SOURCE_FILES = (
-    "fate.py", "fate.sh", "fate.bat", "README.md", "config.example.json",
+    "fate.py", "fate.sh", "fate.bat", "README.md", "CHANGELOG.md", "docs/releasing.md", "config.example.json",
     "docker-compose.yml", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml",
     "apps/server/package.json", "apps/server/tsconfig.json",
     "web/package.json", "web/package-lock.json", "web/next.config.mjs",

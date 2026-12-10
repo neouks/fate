@@ -1,4 +1,5 @@
 import {captureConsole} from './http/routes/logs.js';
+import {normalizeVersion} from './release-info.js';
 import {configureUsageOutbox,replayUsageOutbox,closeUsageOutbox} from './pi/usage-meter.js';
 import { makeModelResolver } from "./pi/modelResolver.js";
 // FATE TS 后端入口：解析启动参数，打开数据库（含幂等迁移），构造引擎（模型源 =
@@ -19,7 +20,7 @@ import type { ModelSource } from "./agent/roles.js";
 
 // Source and compiled entry points both sit one level below the package manifest.
 // Keep the product version separate from deployment dates and Git commit IDs.
-const VERSION: string = (process.env.FATE_VERSION ?? process.env.SERIES_VERSION) ?? JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+const VERSION = normalizeVersion((process.env.FATE_VERSION ?? process.env.SERIES_VERSION) ?? JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
 
 interface Flags {
   addr: string;

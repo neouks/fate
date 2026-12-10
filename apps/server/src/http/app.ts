@@ -1,4 +1,5 @@
 import {registerLogRoutes} from './routes/logs.js';
+import {aboutInfo} from '../release-info.js';
 import {registerFrontendProxy} from './frontend-proxy.js';
 import {loadConfig} from '../config/index.js';
 import {usageOutboxMetrics} from '../pi/usage-outbox.js';
@@ -114,6 +115,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   }));
 
   const loopDelay=monitorEventLoopDelay({resolution:20});loopDelay.enable();
+  app.get('/api/about',async()=>aboutInfo(deps.version));
   app.addHook('onClose',async()=>loopDelay.disable());
   app.get('/api/runtime/metrics',async()=>({database:deps.db.runtimeMetrics(),scheduler:deps.engine.runtimeMetrics(),
     streams:activityStreamMetrics(),live_producers:liveStreamMetrics(),usage_outbox:usageOutboxMetrics(deps.db),memory:process.memoryUsage(),event_loop_ms:{p50:loopDelay.percentile(50)/1e6,p95:loopDelay.percentile(95)/1e6,p99:loopDelay.percentile(99)/1e6,max:loopDelay.max/1e6}}));

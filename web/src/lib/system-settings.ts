@@ -6,6 +6,7 @@ export const SYSTEM_SETTING_KEYS = [
   "logs",
   "settings",
   "appearance",
+  "about",
 ] as const;
 export type SystemSettingKey = (typeof SYSTEM_SETTING_KEYS)[number];
 
