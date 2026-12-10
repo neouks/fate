@@ -425,9 +425,9 @@ function TaskDetailInner() {
         </Tabs>
         <div className="task-header-actions flex shrink-0 items-center justify-end gap-1">
           <ExecutionModeControl task={task} onUpdated={load} />
-          <PlannerTodos key={id} todos={plannerState?.taskId===id?plannerState.todos:null} connected={plannerState?.taskId===id&&plannerState.connected} />
+          <PlannerTodos key={`planner-todos:${id}`} todos={plannerState?.taskId===id?plannerState.todos:null} connected={plannerState?.taskId===id&&plannerState.connected} />
           <TaskHeaderModel task={task} profiles={profiles} onUpdated={load} />
-          <TaskStatusControl key={id} task={task} disabled={controlling} onUpdated={load} />
+          <TaskStatusControl key={`task-status:${id}`} task={task} disabled={controlling} onUpdated={load} />
           {!terminal && <Button
             data-task-pause-control
             size="sm"
