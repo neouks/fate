@@ -19,4 +19,5 @@ jobs:
       - name: Check deployment archives and atomic build rejection
         run: |
           python -m unittest discover -s tests -p test_release_bundle.py
+          python -m unittest discover -s tests -p test_online_update.py
           node --test packaging/local/server-build.test.mjs

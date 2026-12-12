@@ -87,6 +87,24 @@ class OnlineUpdateTests(unittest.TestCase):
                 online_update.extract_source(archive, Path(temp) / "target", "0.12.0")
             self.assertFalse((Path(temp) / "outside").exists())
 
+    def test_build_source_loads_workspace_from_new_install(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            local = root / "packaging/local"
+            local.mkdir(parents=True)
+            (local / "workspace.py").write_text(
+                "def prepare_workspace(root, env):\n    env['FATE_WORKSPACE_VERSION'] = 'new'\n")
+            (local / "node_runtime.py").write_text(
+                "from pathlib import Path\n"
+                "def user_cache_dir(env):\n    return Path('/tmp')\n"
+                "def ensure_node(path, env):\n    return 'node'\n")
+            with patch.dict(sys.modules, {"workspace": type("OldWorkspace", (), {
+                    "prepare_workspace": staticmethod(lambda *_args: (_ for _ in ()).throw(
+                        RuntimeError("old workspace used")))})}), \
+                    patch.object(online_update.subprocess, "run") as run:
+                online_update.build_source(root, root / "home")
+            self.assertEqual(run.call_args.kwargs["env"]["FATE_WORKSPACE_VERSION"], "new")
+
     def test_docker_update_persists_tag_only_after_success(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(online_update, "latest_release", return_value="v0.12.0"):
             root = Path(temp)

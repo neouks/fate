@@ -2,6 +2,7 @@
 
 import hashlib
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -170,14 +171,22 @@ def install_source(root, home, archive, version, build):
 
 
 def build_source(root, home):
-    sys.path.insert(0, str(root / "packaging/local"))
-    from node_runtime import ensure_node, user_cache_dir
-    from workspace import prepare_workspace
+    def load_updated_module(name):
+        path = root / "packaging/local" / f"{name}.py"
+        spec = importlib.util.spec_from_file_location(f"fate_updated_{name}", path)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"无法加载新版本部署模块：{path}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    runtime = load_updated_module("node_runtime")
+    workspace = load_updated_module("workspace")
 
     env = os.environ.copy()
     env["FATE_HOME"] = str(home)
-    prepare_workspace(root, env)
-    node = ensure_node(user_cache_dir(env) / "node-runtime", env)
+    workspace.prepare_workspace(root, env)
+    node = runtime.ensure_node(runtime.user_cache_dir(env) / "node-runtime", env)
     env["FATE_ROOT"] = str(root)
     subprocess.run([node, str(root / "packaging/local/launcher.mjs"), "build"],
                    cwd=root, env=env, check=True)
