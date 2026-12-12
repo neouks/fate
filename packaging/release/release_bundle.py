@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 import os
+import re
 from pathlib import Path
 import stat
 import tempfile
@@ -17,13 +18,37 @@ TARGETS = (
 )
 
 SOURCE_FILES = (
-    "fate.py", "fate.sh", "fate.bat", "README.md", "CHANGELOG.md", "docs/releasing.md", "docs/docker.md", "config.example.json",
+    "fate.py", "fate.sh", "fate.bat", "README.md", "CHANGELOG.md", "docs/releasing.md", "docs/updating.md", "docs/docker.md", "config.example.json", ".dockerignore",
     "docker-compose.yml", "docker-compose.all-in-one.yml", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml",
     "apps/server/package.json", "apps/server/tsconfig.json",
     "web/package.json", "web/package-lock.json", "web/next.config.mjs",
     "web/postcss.config.mjs", "web/tsconfig.json",
     "web/tsconfig.scripts.json", "web/biome.json", "web/components.json", "web/LICENSE",
 )
+
+# Only build/runtime scripts belong in a deployable source archive. Keep review,
+# live-model verification and one-off maintenance programs in the developer tree.
+SERVER_SCRIPTS = frozenset((
+    "build.mjs", "check-release.mjs", "copy-assets.mjs", "prepare-pty.mjs",
+    "check-artifact.mjs",
+))
+EXCLUDED_DIRS = frozenset((
+    "__pycache__", "node_modules", "__tests__", "tests", "test", "coverage",
+    "test-results", "playwright-report", "isolated-inventory",
+))
+
+
+def delivery_file(name):
+    """Reject development/generated files without rejecting runtime fixtures."""
+    parts = Path(name).parts
+    base = parts[-1]
+    if any(part in EXCLUDED_DIRS or part.startswith(".") for part in parts):
+        return False
+    if (Path(base).suffix in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".py", ".sh") and
+            re.search(r"(?:^|[._-])(?:test|spec|smoke)(?:[._-]|$)", base)):
+        return False
+    return not (base.startswith(("verify-", "review-", "long-chain-")) or
+                base.endswith((".pyc", ".tsbuildinfo", ".log", ".tmp", ".temp", ".bak", ".swp", "~")))
 SOURCE_DIRS = (
     "packaging", "patches", "skills", "apps/server/src", "apps/server/scripts",
     "web/src", "web/scripts", "web/public", "web/media",
@@ -37,9 +62,7 @@ def regular_files(directory):
             getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
         ):
             raise ValueError(f"发布目录包含链接：{entry}")
-        if (entry.name.startswith(".") or entry.name in ("__pycache__", "node_modules") or
-                entry.name.endswith((".pyc", ".tsbuildinfo", ".test.ts", ".test.tsx",
-                                     ".spec.ts", ".spec.tsx", ".test.mjs", ".spec.mjs"))):
+        if not delivery_file(entry.name):
             continue
         if stat.S_ISDIR(info.st_mode):
             yield from regular_files(entry)
@@ -67,7 +90,7 @@ def checked_directory(path):
     return path
 
 
-def package_release(root, target, kind, destination):
+def package_release(root, target, kind, destination, version=None):
     root = Path(root)
     selected = next((item for item in TARGETS if item[0] == target), None)
     if selected is None:
@@ -82,13 +105,15 @@ def package_release(root, target, kind, destination):
             (checked_file(root / "docker-compose.all-in-one.yml"), "docker-compose.all-in-one.yml"),
             (checked_file(root / "packaging/docker/deploy.py"), "deploy.py"),
             (checked_file(release_dir / "launch.py"), "launch.py"),
+            (checked_file(release_dir / "online_update.py"), "online_update.py"),
             (checked_file(release_dir / starter), starter),
         ]
     else:
         files = [(checked_file(root / name), name) for name in SOURCE_FILES]
         files.extend((file, file.relative_to(root).as_posix())
                      for name in SOURCE_DIRS
-                     for file in regular_files(checked_directory(root / name)))
+                     for file in regular_files(checked_directory(root / name))
+                     if name != "apps/server/scripts" or file.name in SERVER_SCRIPTS)
 
     platform_override = (
         "services:\n"
@@ -124,7 +149,8 @@ def package_release(root, target, kind, destination):
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    output = destination / f"fate-{kind}-{target}-{timestamp}.zip"
+    output = destination / (f"fate-{kind}-{target}.zip" if version else
+                            f"fate-{kind}-{target}-{timestamp}.zip")
     descriptor, temporary = tempfile.mkstemp(prefix=".fate-release-", suffix=".tmp", dir=destination)
     os.close(descriptor)
     try:

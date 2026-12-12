@@ -23,19 +23,19 @@ test('new task workspaces isolate roles and workers and survive archive/restore'
  assert.equal((await readFile(file,'utf8')).length,320_000);
 });
 
-test('existing task cwd and references remain unchanged, even for later workers',async t=>{
+test('existing task roots use the current layout without moving unrelated files',async t=>{
  const root=await mkdtemp(path.join(os.tmpdir(),'fate-layout-old-'));t.after(()=>rm(root,{recursive:true,force:true}));
  const old=path.join(root,'tasks','2');await mkdir(path.join(old,'i20'),{recursive:true});
  await writeFile(path.join(old,'i20','result.txt'),'keep');
- assert.equal(ensureTaskWorkspace(root,2,{role:'planner'}),old);
- assert.equal(ensureTaskWorkspace(root,2,{role:'worker',intentID:20}),path.join(old,'i20'));
- assert.equal(ensureTaskWorkspace(root,2,{role:'worker',intentID:21}),path.join(old,'i21'));
+ assert.equal(ensureTaskWorkspace(root,2,{role:'planner'}),path.join(old,'workspaces','planner'));
+ assert.equal(ensureTaskWorkspace(root,2,{role:'worker',intentID:20}),path.join(old,'workspaces','workers','20'));
+ assert.equal(ensureTaskWorkspace(root,2,{role:'worker',intentID:21}),path.join(old,'workspaces','workers','21'));
  assert.equal(await readFile(path.join(old,'i20','result.txt'),'utf8'),'keep');
- assert.equal(JSON.parse(await readFile(path.join(old,'.fate-workspace.json'),'utf8')).version,1);
 });
 
 test('scope parsing preserves worker ownership and confines temporary cleanup to designated directories',()=>{
- for(const file of ['i20/tmp/file','workspaces/workers/20/tmp/file'])assert.deepEqual(taskFileScope(file),{intentID:'20',temporary:true,valid:true});
+ assert.deepEqual(taskFileScope('workspaces/workers/20/tmp/file'),{intentID:'20',temporary:true,valid:true});
+ assert.equal(taskFileScope('i20/tmp/file').valid,false);
  assert.equal(taskFileScope('workspaces/workers/20/outputs/tmp/file').temporary,false);
  assert.equal(taskFileScope('workspaces/planner/tmp/file').temporary,true);
  assert.equal(taskFileScope('workspaces/goals/description/tmp/file').temporary,true);
@@ -44,7 +44,7 @@ test('scope parsing preserves worker ownership and confines temporary cleanup to
  assert.equal(canContainTaskTemporary('workspaces/workers'),true);
  assert.equal(canContainTaskTemporary('workspaces/workers/20/tmp/nested'),true);
  assert.equal(canContainTaskTemporary('workspaces/workers/20/outputs'),false);
- assert.equal(canContainTaskTemporary('i20/scripts'),false);
+ assert.equal(canContainTaskTemporary('i20'),false);
 });
 
 test('workspace initialization rejects links, invalid IDs and invalid phases',{skip:process.platform==='win32'},async t=>{

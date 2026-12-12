@@ -1,13 +1,13 @@
-import {cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync} from 'node:fs';
+import {cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
-import {userConfigDir} from './dependency-cache.mjs';
+import {userCacheDir,userConfigDir} from './dependency-cache.mjs';
 
 function move(source,target) {
   try {renameSync(source,target);}
   catch(error) {
     if(error.code!=='EXDEV')throw error;
-    const staging=`${target}.migrating-${process.pid}`;
-    if(existsSync(staging))throw new Error(`迁移临时目录已存在：${staging}`);
+    const staging=`${target}.copying-${process.pid}`;
+    if(existsSync(staging))throw new Error(`构建复制临时目录已存在：${staging}`);
     try {
       cpSync(source,staging,{recursive:true,errorOnExist:true,force:false});
       renameSync(staging,target);
@@ -23,54 +23,42 @@ function realpathIfExists(file) {
   try {return realpathSync(file);} catch(error) {if(error.code==='ENOENT')return undefined;throw error;}
 }
 
-function migrate(source,target,directory) {
-  mkdirSync(path.dirname(source),{recursive:true});
-  mkdirSync(path.dirname(target),{recursive:true});
+function ensureLink(source,target,directory) {
+  if(directory)mkdirSync(target,{recursive:true});
   let linked=false;
   try {linked=lstatSync(source).isSymbolicLink();}
   catch(error) {if(error.code!=='ENOENT')throw error;}
   if(linked) {
-    const previous=realpathIfExists(source);
-    if(previous && previous===realpathIfExists(target))return;
-    if(!previous&&!existsSync(target))throw new Error(`旧链接目标不存在，请恢复数据后重试：${source}`);
-    if(previous && existsSync(target))throw new Error(`迁移目标与旧链接均有内容：${source} -> ${target}`);
-    if(previous)move(previous,target);
-    unlinkSync(source);
-  } else if(existsSync(source)) {
-    if(existsSync(target))throw new Error(`迁移目标已有内容：${source} -> ${target}`);
-    move(source,target);
-  } else if(directory&&!existsSync(target))mkdirSync(target,{recursive:true});
-  if(existsSync(target) && (directory||process.platform!=='win32'))
+    const direct=path.resolve(path.dirname(source),readlinkSync(source));
+    const resolvedSource=realpathIfExists(source),resolvedTarget=realpathIfExists(target);
+    if(direct!==target && (!resolvedSource||resolvedSource!==resolvedTarget))
+      throw new Error(`项目路径不是当前用户目录的链接，请手动检查：${source}`);
+    return;
+  }
+  if(existsSync(source))throw new Error(`项目路径已有独立内容，请手动检查：${source}`);
+  if(directory||process.platform!=='win32') {
+    mkdirSync(path.dirname(source),{recursive:true});
     symlinkSync(target,source,process.platform==='win32'?'junction':directory?'dir':'file');
-}
-
-function recoverGeneratedOutput(source,target) {
-  if(!existsSync(source)||!existsSync(target)||lstatSync(source).isSymbolicLink())return;
-  const abandoned=`${target}.incomplete-${Date.now()}-${process.pid}`;
-  move(source,abandoned);
-  symlinkSync(target,source,process.platform==='win32'?'junction':'dir');
-  console.warn(`已保留中断构建产物：${abandoned}`);
+  }
 }
 
 export function prepareWorkspace(root,env=process.env) {
   const home=userConfigDir(env);
   mkdirSync(home,{recursive:true,mode:0o700});
   env.FATE_HOME=home;
+  const cache=userCacheDir(env);
+  mkdirSync(cache,{recursive:true});
+  env.FATE_CACHE_DIR=cache;
   const entries=[
     ['config.json','config.json',false],['.env','.env',false],
     ['data','data',true],['artifacts','artifacts',true],
     ['.playwright-mcp','tools/playwright-mcp',true],
-    ['apps/server/data','legacy/server-data',true],
     ['apps/server/dist','build/server/dist',true],
     ['web/out','build/web/out',true],['web/.next','build/web/.next',true],
     ['web/tsconfig.tsbuildinfo','build/web/tsconfig.tsbuildinfo',false],
   ];
-  for(const name of readdirSync(path.join(root,'web')))
-    if(name.startsWith('.next-'))entries.push([`web/${name}`,`build/web/${name}`,true]);
   for(const [source,target,directory] of entries) {
-    const oldPath=path.join(root,source),newPath=path.join(home,target);
-    if(source==='web/out'||source.startsWith('web/.next'))recoverGeneratedOutput(oldPath,newPath);
-    migrate(oldPath,newPath,directory);
+    ensureLink(path.join(root,source),path.join(home,target),directory);
   }
   return home;
 }
@@ -108,7 +96,7 @@ function linkModules(source,target) {
 export function ensureBuildDirectory(root,name,env=process.env) {
   if(!name.startsWith('.next')||path.basename(name)!==name)
     throw new Error(`不支持的 Next 构建目录：${name}`);
-  migrate(path.join(root,'web',name),path.join(userConfigDir(env),'build','web',name),true);
+  ensureLink(path.join(root,'web',name),path.join(userConfigDir(env),'build','web',name),true);
 }
 
 function publishOutput(root,name,env) {

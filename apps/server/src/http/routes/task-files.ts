@@ -176,8 +176,10 @@ export function registerTaskFileRoutes(app: FastifyInstance) {
       const parsed=taskFileScope(relative),intent=parsed.intentID;
       if(!parsed.valid)continue;
       if (intent && !intents.has(intent)) continue;
-      if(onlyIntent&&!([`i${onlyIntent}`,`workspaces/workers/${onlyIntent}`].some(root=>
-        relative===root||root.startsWith(relative+'/')||relative.startsWith(root+'/'))))continue;
+      if(onlyIntent){
+        const workerRoot=`workspaces/workers/${onlyIntent}`;
+        if(relative!==workerRoot&&!workerRoot.startsWith(relative+'/')&&!relative.startsWith(workerRoot+'/'))continue;
+      }
       try { fileParts(relative); } catch (error) { allowedEntry(error); continue; }
       if (item.isDirectory()) {
         if(tempOnly&&!canContainTaskTemporary(relative))continue;

@@ -17,6 +17,7 @@ SPEC = importlib.util.spec_from_file_location(
 release_bundle = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(release_bundle)
 sys.path.insert(0, str(ROOT / "packaging/docker"))
+sys.path.insert(0, str(ROOT / "packaging/release"))
 import deploy
 LAUNCH_SPEC = importlib.util.spec_from_file_location(
     "release_launch", ROOT / "packaging" / "release" / "launch.py"
@@ -42,6 +43,7 @@ class ReleaseBundleTests(unittest.TestCase):
                                      "launch.py", starter, "README.md"} <= names)
                     self.assertIn(f"platform: {platform}", bundle.read("compose.platform.yaml").decode())
                     self.assertIn("deploy.py", names)
+                    self.assertIn("online_update.py", names)
                     self.assertIn("docker-compose.all-in-one.yml", names)
                     self.assertFalse(any(name.startswith("skills/") for name in names))
                     self.assertFalse(any(name.startswith(("apps/server/src/", "web/src/")) for name in names))
@@ -61,6 +63,35 @@ class ReleaseBundleTests(unittest.TestCase):
                     self.assertFalse(any("node_modules/" in name or name.endswith("jwt.key") or
                                          name.startswith(("data/", "artifacts/")) or name == ".env"
                                          for name in names))
+                    self.assertIn(".dockerignore", names)
+                    self.assertTrue(any("agent/fixtures/" in name and name.endswith(".json") for name in names))
+                    self.assertTrue(any(name.endswith("playwright-tests.md") for name in names))
+                    self.assertTrue(all(release_bundle.delivery_file(name) for name in names if name != ".dockerignore"))
+                    self.assertEqual({Path(name).name for name in names if name.startswith("apps/server/scripts/")},
+                                     release_bundle.SERVER_SCRIPTS)
+
+    def test_filters_generated_files_but_keeps_runtime_data(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name in ("tool.test.js", "test_helper.py", "smoke.py", "output.log", "scratch.tmp", "old.bak",
+                         "nested/__tests__/fixture.json", "isolated-inventory/session.ts", "fixtures/prompts.json",
+                         "runtime.ts", "playwright-tests.md"):
+                file = root / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text("fixture", encoding="utf-8")
+            self.assertEqual({file.relative_to(root).as_posix() for file in release_bundle.regular_files(root)},
+                             {"fixtures/prompts.json", "runtime.ts", "playwright-tests.md"})
+
+    def test_rejects_links_in_source_tree(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "runtime.ts").write_text("fixture", encoding="utf-8")
+            try:
+                (root / "linked.ts").symlink_to(root / "runtime.ts")
+            except OSError:
+                self.skipTest("symbolic links unavailable")
+            with self.assertRaisesRegex(ValueError, "链接"):
+                list(release_bundle.regular_files(root))
 
     def test_unknown_target_does_not_publish(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -86,7 +117,8 @@ class ReleaseBundleTests(unittest.TestCase):
 
             with patch.object(release_launch, "ROOT", root), \
                  patch.object(release_launch.shutil, "which", return_value="docker"), \
-                 patch.object(deploy.subprocess, "run", side_effect=fake_run):
+                 patch.object(deploy.subprocess, "run", side_effect=fake_run), \
+                 patch.object(sys, "argv", ["launch.py"]):
                 release_launch.main()
 
             self.assertFalse((root / ".env").exists())

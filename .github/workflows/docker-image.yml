@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   packages: write
 
 jobs:
@@ -74,3 +74,20 @@ jobs:
               exit 1
             }
           done <<< "$FATE_PUBLISHED_TAGS"
+
+  release-assets:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package release archives
+        run: python3 packaging/release/publish_assets.py "${GITHUB_REF_NAME#v}" "$RUNNER_TEMP/fate-release"
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "Fate $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/fate-release/release-notes.md"
+          fi
+          gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP"/fate-release/*.zip "$RUNNER_TEMP"/fate-release/*.sha256 "$RUNNER_TEMP"/fate-release/fate-updater.py --clobber

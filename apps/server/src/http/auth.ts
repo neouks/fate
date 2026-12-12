@@ -5,7 +5,7 @@
 // - 口令哈希存 settings 键 auth.password_hash（bcrypt，cost 10）。
 
 import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import bcrypt from "bcryptjs";
 import type { FastifyReply, FastifyRequest } from "fastify";
@@ -17,18 +17,9 @@ const KEY_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012345678
 const MIN_PASSWORD_RUNES = 8;
 const MAX_PASSWORD_BYTES = 72;
 
-/** 与 Go 版 loadOrCreateJWTKey 同构：keyDir/jwt.key；旧位置（dataDir 内）存在则迁移。 */
-export function loadOrCreateJWTKey(keyDir: string, dataDir: string): string {
+/** Load or create the HMAC key in the current runtime directory. */
+export function loadOrCreateJWTKey(keyDir: string): string {
   const keyPath = path.join(keyDir, JWT_KEY_FILENAME);
-  const legacy = path.join(dataDir, JWT_KEY_FILENAME);
-  if (legacy !== keyPath && !existsSync(keyPath) && existsSync(legacy)) {
-    try {
-      const data = readFileSync(legacy, "utf8");
-      writeFileSync(keyPath, data, { mode: 0o600 });
-    } catch {
-      /* best-effort 迁移 */
-    }
-  }
   try {
     const existing = readFileSync(keyPath, "utf8").trim();
     if (existing.length >= 32) return existing;

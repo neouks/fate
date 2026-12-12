@@ -13,3 +13,29 @@ artifacts
 
 **/.env*
 **/jwt.key
+
+# Developer-only files must not enter any build stage.
+.github
+tests
+docs/reviews
+**/__tests__
+**/*.test.*
+**/*.spec.*
+**/test_*.py
+**/smoke.py
+**/*-smoke.py
+**/*-smoke.mjs
+**/*.log
+**/*.tmp
+**/*.temp
+**/*.bak
+**/*.swp
+**/*~
+**/.DS_Store
+apps/server/src/pi/isolated-inventory
+apps/server/scripts/*
+!apps/server/scripts/build.mjs
+!apps/server/scripts/check-release.mjs
+!apps/server/scripts/check-artifact.mjs
+!apps/server/scripts/copy-assets.mjs
+!apps/server/scripts/prepare-pty.mjs

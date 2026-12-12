@@ -36,7 +36,7 @@ docker run -d --name fate --restart unless-stopped --stop-timeout 90 -p 8787:878
 
 停止时先等待 Fate 保存会话和用量，再停止 PostgreSQL。数据库异常退出时整个容器退出，交由 Docker 的重启策略恢复。不要只复制数据库目录而丢失密码文件。备份卷前先执行 `docker stop fate`；不要在数据库写入时直接复制目录。
 
-升级拉取新镜像，停止并删除旧容器，再用原命令和同一个卷名创建容器。不要删除数据卷，也不要运行 `docker compose down -v`。镜像固定 PostgreSQL 16，后续跨数据库主版本升级需要专门的数据迁移，不会自动用新版本覆盖现有目录。
+Compose 部署可在主机运行源码启动菜单的“在线更新 → Docker 部署”，或在 Docker 交付包目录运行 `./start.sh --update`（Windows 使用 `start.bat --update`）。启动器拉取最新正式版本镜像，通过就绪检查后保存固定版本标签，沿用原数据卷。直接用 `docker run` 创建的容器仍需按原命令和同一个卷名重建。不要删除数据卷，也不要运行 `docker compose down -v`。镜像固定 PostgreSQL 16，后续跨数据库主版本升级需要专门的数据迁移，不会自动用新版本覆盖现有目录。
 
 ## 已有双容器部署
 

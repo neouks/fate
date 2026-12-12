@@ -28,7 +28,8 @@ def main():
     if len(sys.argv) > 1:
         raise ValueError("请直接运行 fate.sh 或 fate.bat，通过菜单选择，无需命令行参数。")
     print("Fate")
-    operation = choose("请选择操作", [("部署", "deploy"), ("发布 Release", "release")])
+    operation = choose("请选择操作", [("部署", "deploy"), ("在线更新", "online_update"),
+                                       ("发布 Release", "release")])
     sys.path.insert(0, str(ROOT / "packaging" / "local"))
     from workspace import prepare_workspace
 
@@ -48,6 +49,26 @@ def main():
             print("解压后运行 fate 脚本，目标机器按需安装 Node.js 和项目依赖。")
         return
 
+    if operation == "online_update":
+        sys.path.insert(0, str(ROOT / "packaging" / "release"))
+        from online_update import update_docker, update_source
+
+        mode = choose("更新部署方式", [("本地源码部署", "local"), ("Docker 部署", "docker")])
+        if mode == "local":
+            if update_source(ROOT, home):
+                from node_runtime import ensure_node, user_cache_dir
+                node = ensure_node(user_cache_dir(env) / "node-runtime", env)
+                env["FATE_ROOT"] = str(ROOT)
+                subprocess.run([node, str(ROOT / "packaging/local/launcher.mjs"), "run"],
+                               cwd=ROOT, env=env, check=True)
+        else:
+            if not shutil.which("docker"):
+                raise ValueError("请先安装 Docker 和 Compose v2。")
+            sys.path.insert(0, str(ROOT / "packaging" / "docker"))
+            from deploy import deploy
+            update_docker(ROOT, home / ".env", deploy, env)
+        return
+
     mode = choose("部署方式", [("本地部署", "local"), ("Docker 部署", "docker")])
     def run(*command, **options):
         return subprocess.run([str(part) for part in command], cwd=ROOT, env=env, check=True, **options)
@@ -58,8 +79,7 @@ def main():
         from node_runtime import ensure_node, user_cache_dir
 
         env = configure_database(ROOT, env)
-        node = ensure_node(user_cache_dir(env) / "node-runtime", env,
-                           legacy_cache=ROOT / "artifacts" / "node-runtime")
+        node = ensure_node(user_cache_dir(env) / "node-runtime", env)
         env["FATE_ROOT"] = str(ROOT)
         launcher = ROOT / "packaging/local/launcher.mjs"
         status = subprocess.run([node, str(launcher), "check"], cwd=ROOT, env=env, check=False)

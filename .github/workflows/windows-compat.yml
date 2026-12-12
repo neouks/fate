@@ -58,8 +58,9 @@ jobs:
         run: |
           node packaging/local/launcher.mjs check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m py_compile fate.py packaging/local/database.py packaging/local/node_runtime.py packaging/release/launch.py packaging/release/release_bundle.py
+          python -m py_compile fate.py packaging/local/database.py packaging/local/node_runtime.py packaging/release/launch.py packaging/release/release_bundle.py packaging/release/online_update.py packaging/release/publish_assets.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p test_release_bundle.py
+          python -m unittest discover -s tests -p test_online_update.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -c "import subprocess; subprocess.run(['cmd', '/d', '/c', 'fate.bat'], input=b'0\r\n\r\n', check=True, timeout=20)"

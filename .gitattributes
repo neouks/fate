@@ -1,0 +1,22 @@
+# GitHub-generated source archives omit development-only files. Clone the
+# repository (instead of downloading an archive) to run the full test suite.
+/.github export-ignore
+/tests export-ignore
+/docs/reviews export-ignore
+/AGENTS.md export-ignore
+/web/AGENTS.md export-ignore
+**/*.test.* export-ignore
+**/*.spec.* export-ignore
+**/__tests__ export-ignore
+**/test_*.py export-ignore
+**/*-smoke.py export-ignore
+**/*-smoke.mjs export-ignore
+**/smoke.py export-ignore
+/apps/server/src/pi/isolated-inventory export-ignore
+/apps/server/scripts/verify-* export-ignore
+/apps/server/scripts/review-* export-ignore
+/apps/server/scripts/long-chain-* export-ignore
+/apps/server/scripts/import-series-prompts.py export-ignore
+/apps/server/scripts/generate-web-access-schemas.mjs export-ignore
+/apps/server/scripts/apply-constraint-correction.mts export-ignore
+/apps/server/scripts/repair-*.mts export-ignore

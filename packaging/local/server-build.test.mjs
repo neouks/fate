@@ -34,7 +34,7 @@ test('backend build validates the staged release and preserves old output on com
   const server=path.join(temp,'apps/server');
   mkdirSync(path.join(server,'scripts'),{recursive:true});mkdirSync(path.join(temp,'web'));
   const put=(name,text)=>{const file=path.join(temp,name);mkdirSync(path.dirname(file),{recursive:true});writeFileSync(file,text);};
-  for(const name of ['build.mjs','check-release.mjs'])cpSync(new URL(`../../apps/server/scripts/${name}`,import.meta.url),path.join(server,'scripts',name));
+  for(const name of ['build.mjs','check-release.mjs','check-artifact.mjs'])cpSync(new URL(`../../apps/server/scripts/${name}`,import.meta.url),path.join(server,'scripts',name));
   put('apps/server/package.json','{"type":"module","version":"1.0.0"}');put('web/package.json','{"version":"1.0.0"}');
   put('web/package-lock.json','{"version":"1.0.0","packages":{"":{"version":"1.0.0"}}}');put('CHANGELOG.md','fixture');
   put('apps/server/scripts/prepare-pty.mjs','');put('apps/server/scripts/copy-assets.mjs','');
@@ -44,12 +44,14 @@ test('backend build validates the staged release and preserves old output on com
    fs.mkdirSync(path.dirname(path.join(out,name)),{recursive:true});fs.writeFileSync(path.join(out,name),'new');
   }
   fs.writeFileSync(path.join(out,'release-info.js'),\"export function validateRelease(){return {version:'1.0.0'}}\");
+  if(process.env.FIXTURE_DIRTY)fs.writeFileSync(path.join(out,'leaked.test.js'),'test');
   if(process.env.FIXTURE_FAIL)process.exit(1);`;
   put('apps/server/node_modules/typescript/bin/tsc',compiler);
   put('apps/server/dist/index.js','old');put('apps/server/dist/obsolete.js','obsolete');
   put('apps/server/dist/release-info.js','throw new Error("must not validate stale build");');
   const run=extra=>spawnSync(process.execPath,['scripts/build.mjs'],{cwd:server,env:{...process.env,FATE_BUILD_DIR:path.join(server,'dist'),...extra},encoding:'utf8'});
   const failed=run({FIXTURE_FAIL:'1'});assert.notEqual(failed.status,0);assert.equal(readFileSync(path.join(server,'dist/index.js'),'utf8'),'old');
+  const dirty=run({FIXTURE_DIRTY:'1'});assert.notEqual(dirty.status,0);assert.match(dirty.stderr,/leaked.test.js/);assert.equal(readFileSync(path.join(server,'dist/index.js'),'utf8'),'old');
   const passed=run({FIXTURE_FAIL:''});assert.equal(passed.status,0,passed.stderr);assert.equal(readFileSync(path.join(server,'dist/index.js'),'utf8'),'new');
   assert.ok(!existsSync(path.join(server,'dist/obsolete.js')));
   assert.ok(!readdirSync(server).some(name=>name.includes('.building-')||name.endsWith('.previous-build')));

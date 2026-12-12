@@ -49,6 +49,7 @@ FROM node:22-alpine3.22 AS node-runtime
 
 # One image contains the official PostgreSQL runtime and Fate. Both use the same musl release.
 FROM postgres:16-alpine3.22
+LABEL org.opencontainers.image.source="https://github.com/neouks/fate"
 RUN apk add --no-cache bash curl ripgrep fd vim jq nmap libstdc++ tini python3 py3-pip chromium font-noto font-noto-cjk \
     && mkdir -p /app/data /data
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node

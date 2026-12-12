@@ -90,7 +90,7 @@ def user_cache_dir(env):
     return config_home(env) / "cache"
 
 
-def ensure_node(cache, env, legacy_cache=None):
+def ensure_node(cache, env):
     def supported(binary):
         try:
             version = subprocess.check_output([str(binary), "-p", "process.versions.node"], text=True,
@@ -113,11 +113,6 @@ def ensure_node(cache, env, legacy_cache=None):
     runtime_name = f"node-v{NODE_VERSION}-{host}-{arch}"
     destination = cache / runtime_name
     node = destination / bin_dir / binary
-    if legacy_cache is not None and not supported(node):
-        legacy_node = legacy_cache / runtime_name / bin_dir / binary
-        if supported(legacy_node):
-            env["PATH"] = str(legacy_node.parent) + os.pathsep + env.get("PATH", "")
-            return str(legacy_node)
     if not supported(node):
         cache.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".node-download-", dir=cache) as work:

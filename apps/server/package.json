@@ -1,6 +1,6 @@
 {
   "name": "@fate/server",
-  "version": "0.11.2",
+  "version": "0.12.0",
   "private": true,
   "description": "FATE TypeScript 后端（pi SDK 重构版）",
   "type": "module",

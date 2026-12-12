@@ -86,8 +86,7 @@ async function main(): Promise<void> {
     gateway?.addr,
   );
 
-  // JWT 密钥与 Go 版共用：keyDir=进程基目录（CWD），旧位置 dataDir 内存在则迁移。
-  const jwtKey = loadOrCreateJWTKey(process.cwd(), flags.dataDir);
+  const jwtKey = loadOrCreateJWTKey(process.cwd());
   const app = buildApp({
     version: VERSION,
     startedAt: Date.now(),

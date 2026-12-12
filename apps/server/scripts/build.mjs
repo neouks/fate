@@ -23,6 +23,7 @@ try{
  run(require.resolve('typescript/bin/tsc'),['-p','tsconfig.json','--outDir',stage,'--noEmitOnError']);
  run('scripts/check-release.mjs',[],{FATE_BUILD_DIR:stage});
  run('scripts/copy-assets.mjs',[],{FATE_BUILD_DIR:stage});
+ run('scripts/check-artifact.mjs',[],{FATE_BUILD_DIR:stage});
  for(const file of ['index.js','db/sql/schema.sql','db/defaults/dictionaries.json','pi/mcp-fetch-proxy.mjs','search/web-access-worker.mjs'])
   if(!existsSync(path.join(stage,file)))throw new Error('后端构建缺少文件：'+file);
  let moved=false;

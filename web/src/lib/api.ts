@@ -204,9 +204,12 @@ export const api = {
   // 后端应用版本号（release 时由 ldflags 注入，默认 "dev"）。
   health: () => get<{ ok: boolean; service: string; version: string }>("/health"),
   about: (signal?: AbortSignal) => get<{
-    name: string; version: string; releaseDate: string | null;
+    name: string; version: string; releaseDate: string | null; deployment: "docker" | "local";
     releases: { version: string; date: string; body: string }[];
   }>("/about", { signal }),
+  checkUpdates: (signal?: AbortSignal) => get<{
+    currentVersion: string; latestVersion: string; updateAvailable: boolean; currentAhead: boolean; releaseUrl: string;
+  }>("/about/check-updates", { signal }),
 
   // ---- auth ----
   authStatus: () => get<{ initialized: boolean }>("/auth/status"),

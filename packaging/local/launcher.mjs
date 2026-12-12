@@ -232,7 +232,7 @@ async function start(config, command) {
 
 try {
   if (!nodeSupported()) throw new Error('Node.js 22.19.0 or newer is required');
-  // A check must not migrate directories used by another service.
+  // A check must not alter directories used by another service.
   if(process.argv[2]!=='check'){
     releaseDeployment=acquireDeploymentLock(home);
     recoverBuild(home);recoverWebOutput(root,home);prepareWorkspace(root);
@@ -240,15 +240,12 @@ try {
   const command = process.argv[2] || 'rebuild';
   if (command === 'check') {
     process.exitCode = readyToRun() ? 0 : 1;
-  } else if (command === 'cache-deps') {
-    linkCachedModules(root,['.','apps/server','web']);
-    console.log('项目依赖已迁入用户缓存目录。');
   } else if (command === 'build') {
     await build(false);
   } else if (['run', 'update', 'rebuild'].includes(command)) {
     await start(readConfig(), command);
   } else {
-    throw new Error('Usage: node launcher.mjs [check|cache-deps|build|run|update|rebuild]');
+    throw new Error('Usage: node launcher.mjs [check|build|run|update|rebuild]');
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);

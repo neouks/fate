@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import {createHmac} from 'node:crypto';
+import {mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import type {FastifyRequest} from 'fastify';
-import {currentUser,extractToken,signJWT,verifyJWT} from './auth.js';
+import {currentUser,extractToken,loadOrCreateJWTKey,signJWT,verifyJWT} from './auth.js';
 
 const key='synthetic-key-for-auth-rename-tests';
 
@@ -34,4 +37,14 @@ test('FATE authentication transports take precedence over legacy aliases',()=>{
  assert.equal(extractToken(request({cookie:'series_token=old'})),'old');
  assert.equal(extractToken(request({cookie:'fate_token=cookie'},{token:'event-stream'})),'event-stream');
  assert.equal(extractToken(request({authorization:'Bearer bearer','x-fate-token':'header'})),'bearer');
+});
+
+test('JWT key uses only the current runtime directory',t=>{
+ const root=mkdtempSync(path.join(tmpdir(),'fate-auth-key-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const current=path.join(root,'current'),old=path.join(root,'old');
+ mkdirSync(current);mkdirSync(old);
+ writeFileSync(path.join(old,'jwt.key'),'old-key-that-must-not-be-imported-1234');
+ const key=loadOrCreateJWTKey(current);
+ assert.notEqual(key,readFileSync(path.join(old,'jwt.key'),'utf8'));
+ assert.equal(loadOrCreateJWTKey(current),key);
 });

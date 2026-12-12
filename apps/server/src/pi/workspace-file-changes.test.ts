@@ -7,7 +7,7 @@ import type {Database} from '../db/index.js';
 import {ensureTaskWorkspace} from '../task-workspace.js';
 import {trackWorkspaceFileWrites} from './workspace-file-changes.js';
 
-test('file changes retain correct paths and intent ownership for structured and legacy workspaces',async t=>{
+test('file changes retain current workspace paths and intent ownership',async t=>{
  const root=await mkdtemp(path.join(os.tmpdir(),'fate-write-layout-'));t.after(()=>rm(root,{recursive:true,force:true}));
  const writes:unknown[][]=[];
  const tx={async query(sql:string,args?:unknown[]){
@@ -15,13 +15,12 @@ test('file changes retain correct paths and intent ownership for structured and 
   return {rows:[]};
  }};
  const db={transaction:async(fn:(value:typeof tx)=>Promise<unknown>)=>fn(tx)} as unknown as Database;
- await mkdir(path.join(root,'tasks','2','i21'),{recursive:true});
  for(const [taskID,role,intentID,phase,expected] of [
   [1,'worker',20,undefined,'workspaces/workers/20/outputs/result.txt'],
   [1,'planner',undefined,undefined,'workspaces/planner/outputs/result.txt'],
   [1,'mainagent',undefined,undefined,'workspaces/main/outputs/result.txt'],
   [1,'goals',undefined,'combined','workspaces/goals/combined/outputs/result.txt'],
-  [2,'worker',21,undefined,'outputs/result.txt'],
+  [2,'worker',21,undefined,'workspaces/workers/21/outputs/result.txt'],
  ] as const){
   const cwd=ensureTaskWorkspace(root,taskID,{role,intentID,phase});await mkdir(path.join(cwd,'outputs'),{recursive:true});
   const write=trackWorkspaceFileWrites(db,{scope:{kind:'task',id:taskID,turnID:`fixture-${role}`},taskID,intentID,cwd,dataDir:root});

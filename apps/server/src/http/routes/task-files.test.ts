@@ -8,7 +8,7 @@ import type {Database} from '../../db/index.js';
 import {ensureTaskWorkspace} from '../../task-workspace.js';
 import {registerTaskFileRoutes} from './task-files.js';
 
-test('file routes browse both layouts and keep intent authorization and temporary cleanup',async t=>{
+test('file routes browse the current layout and keep intent authorization and temporary cleanup',async t=>{
  const root=await mkdtemp(path.join(os.tmpdir(),'fate-files-'));
  const worker=ensureTaskWorkspace(root,1,{role:'worker',intentID:20});
  const hidden=ensureTaskWorkspace(root,1,{role:'worker',intentID:99});
@@ -39,7 +39,8 @@ test('file routes browse both layouts and keep intent authorization and temporar
  const tree=await get('/api/tasks/1/files');assert.ok(tree.items.some((f:any)=>f.ref==='work:workspaces'));
  const denied=await app.inject('/api/tasks/1/files/content?ref=work:workspaces/workers/99/outputs/private.txt');assert.equal(denied.statusCode,403);
  assert.equal((await app.inject('/api/tasks/1/files/content?ref=work:.fate-workspace.json')).statusCode,403);
- const legacy=await get('/api/tasks/2/files?view=flat&intent=20&category=temporary');assert.equal(legacy.items.length,1);
+ const old=await get('/api/tasks/2/files?view=flat&intent=20&category=temporary');assert.equal(old.items.length,0);
+ assert.equal((await app.inject('/api/tasks/2/files/content?ref=work:i20/tmp/legacy.txt')).statusCode,403);
  const preview=await app.inject({method:'POST',url:'/api/tasks/1/files/cleanup/preview'});assert.equal(preview.statusCode,200,preview.body);
  assert.equal(preview.json().count,1);assert.ok(preview.json().snapshot);
 });
