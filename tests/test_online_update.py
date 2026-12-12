@@ -22,8 +22,20 @@ class OnlineUpdateTests(unittest.TestCase):
         <entry><link rel="alternate" href="https://github.com/neouks/fate/releases/tag/v0.12.0-rc.1"/></entry>
         <entry><link rel="alternate" href="https://github.com/neouks/fate/releases/tag/v0.11.2"/></entry>
         </feed>'''
-        self.assertEqual(online_update.latest_release(lambda *_args, **_kwargs: io.BytesIO(feed)),
+        self.assertEqual(online_update.latest_release(lambda request, **_kwargs:
+                         io.BytesIO(feed if request.full_url.endswith("releases.atom") else b"")),
                          "v0.11.2")
+
+    def test_unpublished_tag_is_not_offered(self):
+        feed = b'''<feed xmlns="http://www.w3.org/2005/Atom"><entry>
+        <link rel="alternate" href="https://github.com/neouks/fate/releases/tag/v0.12.0"/>
+        </entry></feed>'''
+        def open_url(request, **_kwargs):
+            if request.full_url.endswith("releases.atom"):
+                return io.BytesIO(feed)
+            raise OSError("404")
+        with self.assertRaisesRegex(RuntimeError, "尚未就绪"):
+            online_update.latest_release(open_url)
 
     def test_download_verifies_asset_checksum(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -55,7 +55,7 @@ export function latestStableReleaseTag(feed:string):string {
   return tags.reduce((latest,tag)=>compareVersions(tag,latest)>0?tag:latest);
 }
 
-export async function checkForUpdates(currentVersion:string,fetcher:(url:string,init?:{signal?:AbortSignal;headers?:Record<string,string>})=>Promise<FeedResponse>=
+export async function checkForUpdates(currentVersion:string,fetcher:(url:string,init?:{signal?:AbortSignal;headers?:Record<string,string>;method?:string})=>Promise<FeedResponse>=
   (url,init)=>undiciFetch(url,{...init,dispatcher:feedDispatcher})) {
   let response:FeedResponse;
   try {
@@ -67,6 +67,13 @@ export async function checkForUpdates(currentVersion:string,fetcher:(url:string,
   let tag:string;
   try {tag=latestStableReleaseTag(await response.text());}
   catch {throw Object.assign(new Error('无法读取发布版本，请稍后重试。'),{statusCode:502});}
+  try {
+    const asset=await fetcher(`https://github.com/neouks/fate/releases/download/${encodeURIComponent(tag)}/fate-updater.py`,
+      {method:'HEAD',signal:AbortSignal.timeout(8000)});
+    if(!asset.ok)throw new Error('release asset unavailable');
+  } catch {
+    throw Object.assign(new Error('最新版本的发布文件尚未就绪，请稍后重试。'),{statusCode:502});
+  }
   const latestVersion=normalizeVersion(tag);
   const comparison=compareVersions(latestVersion,currentVersion);
   return {

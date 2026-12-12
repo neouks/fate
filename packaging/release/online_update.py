@@ -45,7 +45,14 @@ def latest_release(open_url=urllib.request.urlopen):
             releases.append(match.group(1))
     if not releases:
         raise RuntimeError("发布源没有可用的正式版本，请稍后重试。")
-    return max(releases, key=version_tuple)
+    tag = max(releases, key=version_tuple)
+    asset = f"{REPOSITORY}/releases/download/{tag}/fate-updater.py"
+    try:
+        with open_url(urllib.request.Request(asset, method="HEAD"), timeout=15):
+            pass
+    except OSError as error:
+        raise RuntimeError("最新版本的发布文件尚未就绪，请稍后重试。") from error
+    return tag
 
 
 def host_target():

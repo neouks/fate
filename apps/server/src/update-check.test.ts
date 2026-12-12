@@ -21,13 +21,24 @@ test('selects the highest stable release and ignores prereleases',()=>{
 });
 
 test('checks published tags without suggesting a downgrade',async()=>{
-  const fetcher=async()=>new Response(feed,{status:200});
+  const fetcher=async(url:string,init?:{method?:string})=>{
+    if(url.endsWith('releases.atom'))return new Response(feed,{status:200});
+    assert.equal(init?.method,'HEAD');
+    assert.match(url,/fate-updater\.py$/);
+    return new Response(null,{status:200});
+  };
   const older=await checkForUpdates('0.10.0',fetcher);
   assert.equal(older.updateAvailable,true);
   assert.equal(older.releaseUrl,'https://github.com/neouks/fate/releases/tag/v0.11.1');
   const newer=await checkForUpdates('0.11.2',fetcher);
   assert.equal(newer.updateAvailable,false);
   assert.equal(newer.currentAhead,true);
+});
+
+test('does not offer a tag before its release asset is available',async()=>{
+  await assert.rejects(checkForUpdates('0.10.0',async(url:string)=>
+    url.endsWith('releases.atom')?new Response(feed,{status:200}):new Response(null,{status:404})),
+    /发布文件尚未就绪/);
 });
 
 test('reports an unavailable release feed instead of claiming the app is current',async()=>{
