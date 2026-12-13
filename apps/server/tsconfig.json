@@ -17,13 +17,7 @@
     "types": ["node"]
   },
   "files": [
-    "src/index.ts",
-    "src/agent/planner-capabilities.ts",
-    "src/db/asset-repair.ts",
-    "src/db/constraint-correction.ts",
-    "src/evidence/repair-history-placeholder.ts",
-    "src/tools/graph_read.ts",
-    "src/tools/output.ts"
+    "src/index.ts"
   ],
   "include": []
 }
