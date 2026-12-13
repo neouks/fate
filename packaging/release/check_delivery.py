@@ -31,6 +31,7 @@ def check_archive(archive, kind, starter, version):
                 'apps/server/src/db/defaults/dictionaries.json',
                 'apps/server/src/agent/fixtures/series-exact/upstream.json',
                 'packaging/local/launcher.mjs', 'packaging/docker/Dockerfile',
+                'packaging/release/local_update_supervisor.py',
                 'packaging/docker/bundle/mcp.json', 'packaging/docker/browser/package-lock.json',
                 'skills/playwright-cli/SKILL.md', 'skills/api-recon/SKILL.md',
                 'skills/api-recon/scripts/runtime_harvest.js',

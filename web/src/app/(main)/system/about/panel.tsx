@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ExternalLinkIcon, RefreshCwIcon } from "lucide-react";
+import { DownloadIcon, ExternalLinkIcon, RefreshCwIcon } from "lucide-react";
 import { api } from "@/lib/api";
 import { Markdown } from "@/components/markdown";
 import { useSettingsPanelActive } from "@/components/system-settings/panel-scope";
@@ -20,6 +20,48 @@ export default function AboutPanel() {
   const [checking, setChecking] = useState(false);
   const [update, setUpdate] = useState<Awaited<ReturnType<typeof api.checkUpdates>>>();
   const [checkError, setCheckError] = useState("");
+  const [updateJob, setUpdateJob] = useState("");
+  const [updateMessage, setUpdateMessage] = useState("");
+  const [installError, setInstallError] = useState("");
+  useEffect(() => {
+    if (active) setUpdateJob(sessionStorage.getItem("fate-update-job") ?? "");
+  }, [active]);
+  useEffect(() => {
+    if (!active || !updateJob) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const { status } = await api.updateStatus();
+        if (cancelled || status?.jobId !== updateJob) return;
+        setUpdateMessage(status.message);
+        if (status.phase === "completed") {
+          sessionStorage.removeItem("fate-update-job");
+          window.location.reload();
+        } else if (status.phase === "failed") {
+          sessionStorage.removeItem("fate-update-job");
+          setInstallError(status.message);
+          setUpdateJob("");
+        }
+      } catch {
+        // The API is briefly unavailable while the service restarts.
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 2000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [active, updateJob]);
+  const installUpdate = async () => {
+    setInstallError("");
+    setUpdateMessage("正在准备更新…");
+    try {
+      const { jobId } = await api.installUpdate();
+      sessionStorage.setItem("fate-update-job", jobId);
+      setUpdateJob(jobId);
+    } catch (reason) {
+      setUpdateMessage("");
+      setInstallError(reason instanceof Error ? reason.message : "无法启动更新");
+    }
+  };
   // biome-ignore lint/correctness/useExhaustiveDependencies: Retrying must run the request again.
   useEffect(() => {
     if (!active) return;
@@ -78,12 +120,16 @@ export default function AboutPanel() {
                   查看版本 <ExternalLinkIcon data-icon="inline-end" />
                 </a>
               </Button>}
+              {update?.updateAvailable && data.deployment === "local" && <Button size="sm" disabled={!!updateJob} onClick={() => void installUpdate()}>
+                <DownloadIcon data-icon="inline-start" />
+                {updateJob ? "正在更新" : "更新并重启"}
+              </Button>}
               {checkError && <span role="alert" className="text-destructive text-sm">{checkError}</span>}
             </div>
-            {update?.updateAvailable && <p className="mt-3 text-muted-foreground text-sm">
-              {data.deployment === "docker"
-                ? "在部署主机运行交付包的 start.sh --update（Windows 使用 start.bat --update），或从源码启动菜单选择“在线更新 → Docker 部署”。"
-                : "停止本地服务后，在 Release 安装目录运行 fate.sh（Windows 使用 fate.bat），选择“在线更新 → 本地源码部署”。"}
+            {updateJob && <p role="status" className="mt-3 text-sm text-muted-foreground">{updateMessage || "正在更新服务…"}</p>}
+            {installError && <p role="alert" className="mt-3 text-sm text-destructive">更新失败：{installError}</p>}
+            {update?.updateAvailable && data.deployment === "docker" && <p className="mt-3 text-muted-foreground text-sm">
+              Docker 部署请在主机运行交付包的 start.sh --update（Windows 使用 start.bat --update）。
             </p>}
           </CardContent>
         </Card>

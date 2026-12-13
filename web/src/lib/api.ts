@@ -210,6 +210,8 @@ export const api = {
   checkUpdates: (signal?: AbortSignal) => get<{
     currentVersion: string; latestVersion: string; updateAvailable: boolean; currentAhead: boolean; releaseUrl: string;
   }>("/about/check-updates", { signal }),
+  installUpdate: () => post<{jobId:string}>("/about/install-update"),
+  updateStatus: () => get<{status:{jobId:string;phase:string;message:string;version:string|null}|null}>("/about/update-status"),
 
   // ---- auth ----
   authStatus: () => get<{ initialized: boolean }>("/auth/status"),
