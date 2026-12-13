@@ -86,6 +86,7 @@ jobs:
           import {runCommand} from './packaging/local/process-runner.mjs';
           const root=process.cwd(), home=process.env.FATE_HOME;
           await prepareLocalDefaults({root,home,skills:path.join(home,'skills'),run:runCommand,
+            findBrowser:()=>undefined,
             install:async(name,args,cwd,env)=>{
               if(process.platform==='win32') {
                 const cli=path.join(path.dirname(process.execPath),'node_modules/npm/bin/npm-cli.js');
