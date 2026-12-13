@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync, mkdtempSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -150,16 +150,14 @@ function readyToRun() {
     'web/out/_next',
   ];
   if (!required.every(file => existsSync(path.join(root, file)))) return false;
-  const manifest = path.join(server, 'package.json');
   if (!hasDependencies(server)) {
     return false;
   }
   try {
     // A copied or interrupted install can have a manifest but no usable native binding.
-    createRequire(manifest)('node-pty');
-    if (!existsSync(path.join(home, 'build', 'server', 'node_modules', '@earendil-works', 'pi-ai', 'package.json'))) {
-      throw new Error('构建目录无法访问 @earendil-works/pi-ai');
-    }
+    const runtimeRequire=createRequire(realpathSync(path.join(server,'dist/index.js')));
+    runtimeRequire('node-pty');
+    runtimeRequire.resolve('@earendil-works/pi-ai');
     return true;
   } catch (error) {
     console.error(`无法加载后端运行依赖：${error.message}`);
