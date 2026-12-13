@@ -120,7 +120,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   }));
 
   const loopDelay=monitorEventLoopDelay({resolution:20});loopDelay.enable();
-  app.get('/api/about',async()=>({...aboutInfo(deps.version),deployment:process.env.FATE_BUNDLE_DIR?'docker':'local'}));
+  app.get('/api/about',async()=>({...aboutInfo(deps.version),deployment:process.env.FATE_DEPLOYMENT==='docker'?'docker':'local'}));
   app.get('/api/about/check-updates',async()=>checkForUpdates(deps.version));
   registerLocalUpdateRoutes(app,deps.version);
   app.addHook('onClose',async()=>loopDelay.disable());

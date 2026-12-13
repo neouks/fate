@@ -220,6 +220,7 @@ async function start(config, command) {
   const entry = path.join(root, 'apps/server/dist/index.js');
   process.chdir(data);
   process.env.FATE_CONFIG = configPath;
+  process.env.FATE_DEPLOYMENT = 'local';
   process.env.FATE_STATIC_DIR = path.join(root, 'web/out');
   process.env.FATE_SKILL_DIR = config.skillDir;
   process.argv = [process.execPath, entry,

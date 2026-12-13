@@ -58,6 +58,7 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 WORKDIR /app/data
 ENV NODE_ENV=production \
+    FATE_DEPLOYMENT=docker \
     PYTHONUTF8=1 \
     FATE_PYTHON_EXECUTABLE=/usr/bin/python3 \
     FATE_STATIC_DIR=/app/web-dist \

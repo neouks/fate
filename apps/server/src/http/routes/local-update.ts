@@ -26,7 +26,7 @@ export function registerLocalUpdateRoutes(app:FastifyInstance,version:string){
     return {status:home?readStatus(home):null};
   });
   app.post('/api/about/install-update',async(req,reply)=>{
-    if(process.env.FATE_BUNDLE_DIR)return reply.code(409).send({error:'Docker 部署需要由主机的 Compose 启动器更新'});
+    if(process.env.FATE_DEPLOYMENT!=='local')return reply.code(409).send({error:'自动更新仅支持受管理的本地部署'});
     if(!req.headers['x-fate-token']&&!req.headers.authorization)
       return reply.code(403).send({error:'更新需要显式登录令牌'});
     if(req.headers.origin){
