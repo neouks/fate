@@ -88,3 +88,6 @@ jobs:
       - name: Exercise bundled MCP and Skill browsers
         timeout-minutes: 10
         run: node packaging/local/defaults-smoke.mjs --install-browser-deps
+        env:
+          # Ephemeral CI VM: Ubuntu AppArmor blocks the downloaded browser's user namespace.
+          PLAYWRIGHT_MCP_SANDBOX: ${{ runner.os == 'Linux' && 'false' || 'true' }}

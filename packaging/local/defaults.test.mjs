@@ -55,7 +55,7 @@ test('native startup installs once, repairs missing dependencies and publishes o
  rmSync(path.join(lastDirectory,'node_modules','puppeteer-core'),{recursive:true});
  await prepareLocalDefaults(options);assert.equal(installs,2);
  const failedHome=path.join(root,'failed');
- await assert.rejects(prepareLocalDefaults({...options,home:failedHome,run:async()=>{throw new Error('missing library');}}),/missing library/);
+ await assert.rejects(prepareLocalDefaults({...options,home:failedHome,run:async()=>{throw new Error('missing library');}}),/默认浏览器启动检查失败/);
  assert.ok(!existsSync(path.join(failedHome,'runtime/defaults/mcp.json')));
 });
 

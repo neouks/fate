@@ -88,13 +88,14 @@ export async function prepareLocalDefaults({root,home,skills,install,run,env=pro
   }
   // Chrome on Windows does not reliably exit for --version. A real headless
   // launch checks all platforms, including missing Linux shared libraries.
-  const noSandbox=process.platform==='linux'&&process.getuid?.()===0;
+  const noSandbox=env.PLAYWRIGHT_MCP_SANDBOX==='false'||(process.platform==='linux'&&process.getuid?.()===0);
   const probe=path.join(directory,'verify-browser.mjs');
   writeFileSync(probe,`import {chromium} from 'playwright';
-const browser=await chromium.launch({executablePath:process.argv[2],headless:true,timeout:20000,args:process.argv[3]==='1'?['--no-sandbox']:[]});
+const browser=await chromium.launch({executablePath:process.argv[2],headless:true,timeout:20000,chromiumSandbox:process.argv[3]!=='1'});
 try {console.log('默认浏览器已就绪：'+browser.version());} finally {await browser.close();}
 `);
-  await run(process.execPath,[probe,executable,noSandbox?'1':'0'],directory,{},'浏览器检查进行中');
+  try {await run(process.execPath,[probe,executable,noSandbox?'1':'0'],directory,{},'浏览器检查进行中');}
+  catch(error){throw new Error('默认浏览器启动检查失败，请检查系统共享库与 Chromium 沙箱权限；Linux 受限环境可配置可用的沙箱，或在已隔离环境显式设置 PLAYWRIGHT_MCP_SANDBOX=false。',{cause:error});}
   const servers=localMcpDefaults(directory,executable,{noSandbox});
   const bundle=path.join(home,'runtime','defaults');mkdirSync(bundle,{recursive:true});
   save(path.join(bundle,'mcp.json'),JSON.stringify(servers,null,2)+'\n');

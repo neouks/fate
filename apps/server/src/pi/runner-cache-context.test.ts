@@ -47,7 +47,10 @@ test('production Runner keeps the HTTP prefix on state updates and shares system
  const common=first.messages.findIndex((m:any)=>JSON.stringify(m).includes('shared inventory assignment'));
  const own=first.messages.findIndex((m:any)=>JSON.stringify(m).includes('worker 1'));
  assert.ok(common>=0&&own>common);
- assert.ok(JSON.stringify(first.messages).includes(cwdFragment(root,1)));
+ // cwd is JSON inside message text; inspect that text, not a second JSON encoding.
+ const messageTexts=first.messages.flatMap((message:any)=>typeof message.content==='string'
+  ?[message.content]:(message.content??[]).map((block:any)=>block.text??''));
+ assert.ok(messageTexts.some((text:string)=>text.includes(JSON.stringify(path.join(root,'worker-1')))));
  const raceStart=requests.length;let reads=0;
  const racing=await AgentRunner.create({...source,cwd:root,agentDir:path.join(root,'race-agent'),inMemory:true,
   systemPrompt:'Return JSON.',toolAllowlist:[],customTools:[],contextLayout:'stable-prefix-v8',persistBoundaryContext:true,
@@ -59,4 +62,3 @@ test('production Runner keeps the HTTP prefix on state updates and shares system
  }finally{await racing.dispose();}
 
 });
-const cwdFragment=(root:string,id:number)=>path.join(root,`worker-${id}`).replaceAll('\\','\\\\');

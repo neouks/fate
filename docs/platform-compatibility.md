@@ -18,6 +18,8 @@
 
 Windows PowerShell/cmd 调用 Playwright CLI 时使用 `playwright-cli.cmd`，避免命中受执行策略限制的 npm `.ps1` 启动文件；Bash 中使用 `playwright-cli`。无需修改用户的 PowerShell 执行策略。
 
+Linux 本地默认使用 Chromium 沙箱。系统禁止用户命名空间时，启动检查会提前提示；可配置系统允许该浏览器使用沙箱，或在已隔离的环境显式设置 `PLAYWRIGHT_MCP_SANDBOX=false`。该选项同时作用于启动检查和两个内置浏览器 MCP。
+
 ## Docker 部署
 
 唯一构建入口为 `packaging/docker/Dockerfile`，镜像平台为 `linux/amd64` 和 `linux/arm64`。Windows/macOS 通过 Docker Desktop 的 Linux 容器运行同一镜像，不提供 Windows Server 容器镜像。离线镜像必须与 Docker 引擎架构一致。
