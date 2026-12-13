@@ -736,7 +736,6 @@ function ChatWorkspace() {
             <PanelLeft />
           </Button>
           <nav className="fate-chat-toolbar" aria-label="会话工具">
-            <MessageSearch current={selected ? {conversation: String(selected)} : undefined} />
             <ConversationToolCalls conversationId={selected} revision={toolCallRevision(conversation.records, running)} />
             <Button variant="ghost" size="sm" onClick={() => showPanel("outline")}>
               <History />
@@ -765,9 +764,12 @@ function ChatWorkspace() {
               </Link>
             </Button>
           </nav>
-          <h1 className="fate-chat-session-title" title={current?.title}>
-            {current?.title || "独立会话"}
-          </h1>
+          <div className="fate-chat-session-heading">
+            <h1 className="fate-chat-session-title" title={current?.title}>
+              {current?.title || "独立会话"}
+            </h1>
+            <MessageSearch current={selected ? {conversation: String(selected)} : undefined} />
+          </div>
           <Button
             variant="ghost"
             size="icon-sm"

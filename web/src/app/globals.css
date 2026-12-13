@@ -1046,7 +1046,8 @@ html.dark[data-theme-preset="default"] {
 .fate-chat-topbar { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 4px 8px; border-bottom: 1px solid var(--border); background: var(--muted); }
 .fate-chat-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; }
 .fate-chat-toolbar button { color: var(--muted-foreground); }
-.fate-chat-session-title { min-width: 0; max-width: 24ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-inline-start: 8px; color: var(--conversation-muted); font-size: 12px; font-weight: 500; }
+.fate-chat-session-heading { display: flex; min-width: 0; align-items: center; gap: 4px; margin-inline-start: 8px; }
+.fate-chat-session-title { min-width: 0; max-width: 24ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--conversation-muted); font-size: 12px; font-weight: 500; }
 .fate-chat-message-content { width: 100%; max-width: 852px; margin-inline: auto; padding: 16px; gap: 0; }
 .fate-chat-chat > .conversation-composer { max-width: 852px; background: var(--conversation-bg); }
 .fate-chat-inspector { display: flex; flex-direction: column; min-height: 0; overflow: hidden; border-left: 1px solid var(--border); background: var(--muted); }
@@ -1056,7 +1057,7 @@ html.dark[data-theme-preset="default"] {
   .fate-chat-shell.has-session-list { grid-template-columns: minmax(0,1fr); }
   .fate-chat-message-content { padding: 16px; }
   .fate-chat-toolbar button { padding-inline: 6px; font-size: 12px; }
-  .fate-chat-session-title { order: 1; flex-basis: 100%; padding-block: 3px; }
+  .fate-chat-session-heading { order: 1; flex-basis: 100%; justify-content: space-between; margin-inline-start: 0; padding-block: 3px; }
   .workbench-content { padding: 16px; }
 }
 

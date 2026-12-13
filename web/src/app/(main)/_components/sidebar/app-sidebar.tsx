@@ -5,10 +5,9 @@ import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-import { PlusIcon, Settings2, Search } from "lucide-react";
+import { PlusIcon, Settings2 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 
-import { MessageSearch } from "@/components/message-search";
 import { FateBrand } from "@/components/fate-brand";
 import { Button } from "@/components/ui/button";
 import { Sidebar, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
@@ -52,9 +51,6 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
       <NavMain items={sidebarItems} onNavigate={closeMobile} />
       <SidebarFooter className="workbench-footer">
         <SidebarMenu>
-          <SidebarMenuItem>
-            <MessageSearch defaultScope="all" onNavigate={closeMobile} trigger={<SidebarMenuButton tooltip="搜索消息" aria-label="搜索对话消息"><Search /><span className="workbench-nav-label">搜索消息</span></SidebarMenuButton>} />
-          </SidebarMenuItem>
           <SidebarMenuItem>
             <SidebarMenuButton tooltip="系统设置" aria-label="系统设置" onClick={() => {
               closeMobile();
