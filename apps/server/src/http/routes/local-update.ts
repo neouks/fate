@@ -3,6 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {closeSync,copyFileSync,existsSync,mkdirSync,openSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import path from 'node:path';
 import type {FastifyInstance} from 'fastify';
+import {targetProxy} from '../../egress/upstream.js';
 
 type UpdatePhase='preparing'|'ready'|'installing'|'starting'|'completed'|'failed';
 type UpdateStatus={jobId:string;phase:UpdatePhase;message:string;version:string|null;updatedAt:number};
@@ -58,11 +59,13 @@ export function registerLocalUpdateRoutes(app:FastifyInstance,version:string){
     const log=openSync(path.join(logs,`update-${jobId}.log`),'a',0o600);
     let child;
     try{
+      const proxy=await targetProxy(app.db);
+      const proxyEnv=/^https?:\/\//i.test(proxy)?{HTTPS_PROXY:proxy,https_proxy:proxy}:{};
       child=spawn(process.env.FATE_PYTHON_EXECUTABLE|| (process.platform==='win32'?'python':'python3'),[
         path.join(runtime,'local_update_supervisor.py'),'--root',root,'--home',home,
         '--job',jobId,'--parent',String(process.pid),'--current',version,
         '--node',process.execPath,'--host',host,'--port',String(address.port),
-      ],{cwd:runtime,env:{...process.env,PYTHONUTF8:'1',PYTHONDONTWRITEBYTECODE:'1'},
+      ],{cwd:runtime,env:{...process.env,...proxyEnv,PYTHONUTF8:'1',PYTHONDONTWRITEBYTECODE:'1'},
         stdio:['ignore',log,log],detached:true,windowsHide:true});
       await new Promise<void>((resolve,reject)=>{child!.once('spawn',resolve);child!.once('error',reject);});
       child.unref();

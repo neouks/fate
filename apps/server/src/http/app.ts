@@ -2,6 +2,7 @@ import {registerLogRoutes} from './routes/logs.js';
 import {registerDashboardRoutes} from './routes/dashboard.js';
 import {aboutInfo} from '../release-info.js';
 import {checkForUpdates} from '../update-check.js';
+import {targetProxy} from '../egress/upstream.js';
 import {registerLocalUpdateRoutes} from './routes/local-update.js';
 import {registerFrontendProxy} from './frontend-proxy.js';
 import {loadConfig} from '../config/index.js';
@@ -121,7 +122,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   const loopDelay=monitorEventLoopDelay({resolution:20});loopDelay.enable();
   app.get('/api/about',async()=>({...aboutInfo(deps.version),deployment:process.env.FATE_DEPLOYMENT==='docker'?'docker':'local'}));
-  app.get('/api/about/check-updates',async()=>checkForUpdates(deps.version));
+  app.get('/api/about/check-updates',async()=>checkForUpdates(deps.version,await targetProxy(deps.db)));
   registerLocalUpdateRoutes(app,deps.version);
   app.addHook('onClose',async()=>loopDelay.disable());
   app.get('/api/runtime/metrics',async()=>({database:deps.db.runtimeMetrics(),scheduler:deps.engine.runtimeMetrics(),

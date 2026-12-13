@@ -1,10 +1,12 @@
 import {load} from 'cheerio';
-import {EnvHttpProxyAgent,fetch as undiciFetch} from 'undici';
+import {EnvHttpProxyAgent,ProxyAgent,Socks5ProxyAgent,fetch as undiciFetch,type Dispatcher} from 'undici';
 import {normalizeVersion} from './release-info.js';
 
 const releasesURL='https://github.com/neouks/fate/releases.atom';
+const tagIndexURL='https://data.jsdelivr.com/v1/package/gh/neouks/fate';
 const feedDispatcher=new EnvHttpProxyAgent();
 type FeedResponse={ok:boolean;text():Promise<string>};
+type Fetcher=(url:string,init?:{signal?:AbortSignal;headers?:Record<string,string>;method?:string})=>Promise<FeedResponse>;
 
 export function compareVersions(left:string,right:string):number {
   const parts=(value:string)=>{
@@ -55,30 +57,60 @@ export function latestStableReleaseTag(feed:string):string {
   return tags.reduce((latest,tag)=>compareVersions(tag,latest)>0?tag:latest);
 }
 
-export async function checkForUpdates(currentVersion:string,fetcher:(url:string,init?:{signal?:AbortSignal;headers?:Record<string,string>;method?:string})=>Promise<FeedResponse>=
-  (url,init)=>undiciFetch(url,{...init,dispatcher:feedDispatcher})) {
-  let response:FeedResponse;
+export function latestStableTagFromIndex(index:string):string {
+  const versions=(JSON.parse(index) as {versions?:unknown}).versions;
+  if(!Array.isArray(versions))throw new Error('版本索引格式无效');
+  const tags=versions.flatMap((value:unknown)=>{
+    if(typeof value!=='string')return [];
+    try {
+      const version=normalizeVersion(value);
+      return version.includes('-')?[]:[`v${version}`];
+    }catch{return [];}
+  });
+  if(!tags.length)throw new Error('版本索引尚无正式版本');
+  return tags.reduce((latest,tag)=>compareVersions(tag,latest)>0?tag:latest);
+}
+
+function configuredDispatcher(proxy:string):Dispatcher {
+  return proxy.startsWith('socks5:')||proxy.startsWith('socks5h:')
+    ?new Socks5ProxyAgent(proxy.replace(/^socks5h:/,'socks5:'))
+    :new ProxyAgent(proxy);
+}
+
+export async function checkForUpdates(currentVersion:string,proxy='',fetcher?:Fetcher) {
+  const dispatcher=!fetcher&&proxy?configuredDispatcher(proxy):undefined;
+  const request=fetcher??((url,init)=>undiciFetch(url,{...init,dispatcher:dispatcher??feedDispatcher}));
   try {
-    response=await fetcher(releasesURL,{signal:AbortSignal.timeout(8000),headers:{Accept:'application/atom+xml'}});
-  } catch {
-    throw Object.assign(new Error('无法连接版本发布源，请稍后重试。'),{statusCode:502});
-  }
-  if(!response.ok)throw Object.assign(new Error('版本发布源暂时不可用，请稍后重试。'),{statusCode:502});
-  let tag:string;
-  try {tag=latestStableReleaseTag(await response.text());}
-  catch {throw Object.assign(new Error('无法读取发布版本，请稍后重试。'),{statusCode:502});}
-  try {
-    const asset=await fetcher(`https://github.com/neouks/fate/releases/download/${encodeURIComponent(tag)}/fate-updater.py`,
-      {method:'HEAD',signal:AbortSignal.timeout(8000)});
-    if(!asset.ok)throw new Error('release asset unavailable');
-  } catch {
-    throw Object.assign(new Error('最新版本的发布文件尚未就绪，请稍后重试。'),{statusCode:502});
-  }
-  const latestVersion=normalizeVersion(tag);
-  const comparison=compareVersions(latestVersion,currentVersion);
-  return {
-    currentVersion:normalizeVersion(currentVersion),latestVersion,
-    updateAvailable:comparison>0,currentAhead:comparison<0,
-    releaseUrl:`https://github.com/neouks/fate/releases/tag/${encodeURIComponent(tag)}`,
-  };
+    let tag:string|undefined;
+    let fromReleaseFeed=false;
+    try {
+      const response=await request(releasesURL,{signal:AbortSignal.timeout(10000),headers:{Accept:'application/atom+xml'}});
+      if(response.ok){tag=latestStableReleaseTag(await response.text());fromReleaseFeed=true;}
+    }catch { /* The tag index remains available when GitHub is unreachable. */ }
+    if(!tag){
+      try {
+        const response=await request(tagIndexURL,{signal:AbortSignal.timeout(10000),headers:{Accept:'application/json'}});
+        if(!response.ok)throw new Error('version index unavailable');
+        tag=latestStableTagFromIndex(await response.text());
+      }catch {
+        throw Object.assign(new Error('无法连接版本发布源，请检查网络或代理设置后重试。'),{statusCode:502});
+      }
+    }
+    const latestVersion=normalizeVersion(tag);
+    const comparison=compareVersions(latestVersion,currentVersion);
+    if(fromReleaseFeed&&comparison>0){
+      try {
+        const asset=await request(`https://github.com/neouks/fate/releases/download/${encodeURIComponent(tag)}/fate-updater.py`,
+          {method:'HEAD',signal:AbortSignal.timeout(10000)});
+        if(!asset.ok)throw new Error('release asset unavailable');
+      }catch {
+        throw Object.assign(new Error('最新版本的发布文件尚未就绪，请稍后重试。'),{statusCode:502});
+      }
+    }
+    return {
+      currentVersion:normalizeVersion(currentVersion),latestVersion,
+      updateAvailable:comparison>0,currentAhead:comparison<0,
+      releaseUrl:`https://github.com/neouks/fate/releases/tag/${encodeURIComponent(tag)}`,
+    };
+  }finally{await dispatcher?.close();}
 }
