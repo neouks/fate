@@ -327,10 +327,12 @@ export class SshSessions {
     return key;
   }
 
-  redeem(key: string, scope: Ticket['scope'], id: string, login: string) {
+  redeem(key: string, scope: Ticket['scope'], id: string, login?: string) {
     const ticket = this.tickets.get(key);
-    const session = this.get(id, login);
-    if (!ticket || ticket.scope !== scope || ticket.session !== id || ticket.expiresAt <= Date.now() || session.status !== 'ready') {
+    const session = this.sessions.get(id);
+    if (!ticket || ticket.scope !== scope || ticket.session !== id || ticket.expiresAt <= Date.now() ||
+        (scope === 'download' && login === undefined) ||
+        !session || (login !== undefined && session.owner.login !== login) || session.status !== 'ready') {
       throw sshError(403, '会话访问凭证无效或已过期');
     }
     this.tickets.delete(key);

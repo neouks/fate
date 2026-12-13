@@ -17,6 +17,11 @@ const loginFor = (req: FastifyRequest) => createHash('sha256').update(extractTok
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const validOriginProtocols = new Set(['http:', 'https:']);
 
+export function isSshTerminalUpgrade(url: string, upgrade: string | undefined) {
+  const match = /^\/api\/ssh\/sessions\/([^/]+)\/terminal$/.exec(url.split('?')[0] ?? '');
+  return upgrade?.toLowerCase() === 'websocket' && !!match && uuid.test(match[1]!);
+}
+
 function browserOrigin(req: FastifyRequest) {
   const origin = req.headers.origin;
   if (!origin) return false;
@@ -127,7 +132,7 @@ export async function registerSshRoutes(app: FastifyInstance) {
       const protocol = (req.headers['sec-websocket-protocol'] ?? '').split(',').map(value => value.trim());
       const key = protocol.find(value => value.startsWith('ticket.'))?.slice(7) ?? '';
       if (!protocol.includes('fate-ssh')) throw sshError(403, '会话访问凭证无效');
-      manager.redeem(key, 'terminal', idOf(req), loginFor(req)).session.attach(socket);
+      manager.redeem(key, 'terminal', idOf(req)).session.attach(socket);
     } catch { socket.close(1008, 'Session unavailable'); }
   });
 

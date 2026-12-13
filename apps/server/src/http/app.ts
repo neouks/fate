@@ -45,7 +45,7 @@ import { registerAgentConfigRoutes } from "./routes/agents-config.js";
 import { registerMcpMgmtRoutes } from "./routes/mcp-mgmt.js";
 import { registerCustomToolRoutes } from "./routes/custom-tools.js";
 import { registerFindingsExtraRoutes } from "./routes/findings-extra.js";
-import { registerSshRoutes } from "./routes/ssh.js";
+import { isSshTerminalUpgrade, registerSshRoutes } from "./routes/ssh.js";
 import { registerDictionaryRoutes } from './routes/dictionaries.js';
 
 declare module "fastify" {
@@ -106,6 +106,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     if (!p.startsWith("/api")) return;
     if (p === "/api/health") return;
     if (p.startsWith("/api/auth/") && p !== "/api/auth/me") return;
+    // The terminal upgrade authenticates with a short-lived single-use ticket.
+    if (isSshTerminalUpgrade(req.url, req.headers.upgrade)) return;
     await guard(req, reply);
   });
 
