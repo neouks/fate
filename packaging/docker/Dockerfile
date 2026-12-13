@@ -8,7 +8,7 @@ COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY patches ./patches
 COPY apps/server/package.json ./apps/server/package.json
 COPY apps/server/scripts/prepare-pty.mjs ./apps/server/scripts/prepare-pty.mjs
-RUN npm_config_build_from_source=true pnpm install --frozen-lockfile --filter @fate/server...
+RUN npm_config_build_from_source=true npm_config_nodedir=/usr/local pnpm install --frozen-lockfile --filter @fate/server...
 
 COPY apps/server/scripts ./apps/server/scripts
 COPY apps/server/src ./apps/server/src
@@ -38,7 +38,7 @@ COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY patches ./patches
 COPY apps/server/package.json ./apps/server/package.json
 COPY apps/server/scripts/prepare-pty.mjs ./apps/server/scripts/prepare-pty.mjs
-RUN npm_config_build_from_source=true pnpm install --prod --frozen-lockfile --filter @fate/server...
+RUN npm_config_build_from_source=true npm_config_nodedir=/usr/local pnpm install --prod --frozen-lockfile --filter @fate/server...
 
 FROM node:22-alpine3.22 AS browser-deps
 WORKDIR /opt/fate-browser
@@ -78,6 +78,8 @@ COPY --from=web-build /repo/web/out /app/web-dist
 COPY --from=browser-deps /opt/fate-browser /opt/fate-browser
 RUN ln -s /opt/fate-browser/node_modules/.bin/playwright-cli /usr/local/bin/playwright-cli
 COPY packaging/docker/bundle /app/bundle
+COPY THIRD_PARTY_NOTICES.md /app/THIRD_PARTY_NOTICES.md
+COPY web/LICENSE /app/licenses/web-LICENSE
 COPY skills /app/bundled-skills
 COPY packaging/docker/entrypoint.mjs /app/entrypoint.mjs
 VOLUME ["/data"]
