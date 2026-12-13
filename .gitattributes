@@ -1,5 +1,4 @@
-# GitHub-generated source archives omit development-only files. Clone the
-# repository (instead of downloading an archive) to run the full test suite.
+# GitHub source archives contain application source and deployment documentation.
 /.github export-ignore
 /tests export-ignore
 /docs/reviews export-ignore
@@ -13,13 +12,14 @@
 **/*-smoke.mjs export-ignore
 **/smoke.py export-ignore
 /apps/server/src/pi/isolated-inventory export-ignore
-/apps/server/scripts/verify-* export-ignore
-/apps/server/scripts/review-* export-ignore
-/apps/server/scripts/long-chain-* export-ignore
-/apps/server/scripts/import-series-prompts.py export-ignore
-/apps/server/scripts/generate-web-access-schemas.mjs export-ignore
-/apps/server/scripts/apply-constraint-correction.mts export-ignore
-/apps/server/scripts/repair-*.mts export-ignore
+/web/.husky export-ignore
+**/*.log export-ignore
+**/*.log.* export-ignore
+**/*.tmp export-ignore
+**/*.bak export-ignore
+**/__pycache__ export-ignore
+**/*.pyc export-ignore
+**/*.tsbuildinfo export-ignore
 # Shell scripts also run inside Linux containers built from Windows checkouts.
 *.sh text eol=lf
 *.bat text eol=crlf

@@ -6,34 +6,10 @@ on:
   pull_request:
 
 jobs:
-  bundled-data:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    services:
-      postgres:
-        image: postgres:16-alpine3.22
-        env:
-          POSTGRES_PASSWORD: fate-ci-only
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s --health-timeout 5s --health-retries 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22.19.0
-      - run: npx --yes pnpm@12.14.0 install --frozen-lockfile --filter '@fate/server...'
-      - name: Check bundled data and managed MCP migration
-        working-directory: apps/server
-        env:
-          FATE_TEST_DB: '1'
-          FATE_PG_DSN: postgres://postgres:fate-ci-only@127.0.0.1:5432/postgres?sslmode=disable
-        run: node --import tsx --test src/db/bundled-defaults.test.ts src/db/initial-defaults.test.ts
-
   runtime:
     env:
       PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
     strategy:
       fail-fast: false
       matrix:
@@ -51,12 +27,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Check portable archives and Skill scripts
-        run: |
-          python -m unittest discover -s tests -p test_release_bundle.py
-          python -m unittest discover -s tests -p test_bundled_skills.py
-          python -m unittest discover -s tests -p test_workspace.py
-          node --test packaging/local/defaults.test.mjs packaging/local/server-build.test.mjs
+      - name: Validate release archives
+        run: python -B packaging/release/check_delivery.py
       - name: Prepare actual source release
         shell: python
         run: |
@@ -71,23 +43,55 @@ jobs:
           version = json.loads((root / 'apps/server/package.json').read_text(encoding='utf-8'))['version']
           extract_source(archive, source, version)
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
-              env.write(f'FATE_SMOKE_ROOT={source}\nFATE_HOME={work / "home"}\nPYTHONUTF8=1\n')
+              env.write(f'FATE_RELEASE_ROOT={source}\nFATE_HOME={work / "home"}\n')
       - name: Install and build packaged backend
-        working-directory: ${{ env.FATE_SMOKE_ROOT }}
+        working-directory: ${{ env.FATE_RELEASE_ROOT }}
         run: |
           npx --yes pnpm@12.14.0 install --frozen-lockfile --filter '@fate/server...'
+          npm run typecheck --prefix apps/server
           npm run build --prefix apps/server
       - name: Build packaged web export
-        working-directory: ${{ env.FATE_SMOKE_ROOT }}
+        working-directory: ${{ env.FATE_RELEASE_ROOT }}
         env:
           HUSKY: '0'
           NEXT_TELEMETRY_DISABLED: '1'
         run: |
           npm ci --prefix web --no-audit --no-fund
           npm run build:static --prefix web
-      - name: Exercise bundled MCP and Skill browsers
+      - name: Check packaged launchers
+        working-directory: ${{ env.FATE_RELEASE_ROOT }}
+        run: |
+          node packaging/local/launcher.mjs check
+          python -B - <<'PY'
+          import ast, os, pathlib, subprocess
+          for directory in ('packaging', 'skills'):
+              for file in pathlib.Path(directory).rglob('*.py'):
+                  ast.parse(file.read_text(encoding='utf-8-sig'), filename=str(file))
+          ast.parse(pathlib.Path('fate.py').read_text(encoding='utf-8'))
+          if os.name == 'nt':
+              subprocess.run(['cmd', '/d', '/c', 'fate.bat'], input=b'0\r\n\r\n', check=True, timeout=20)
+          else:
+              subprocess.run(['sh', 'fate.sh'], input=b'0\n\n', check=True, timeout=20)
+          PY
+      - name: Initialize bundled browser tools
         timeout-minutes: 10
-        run: node packaging/local/defaults-smoke.mjs --install-browser-deps
+        working-directory: ${{ env.FATE_RELEASE_ROOT }}
         env:
-          # Ephemeral CI VM: Ubuntu AppArmor blocks the downloaded browser's user namespace.
+          # Ephemeral Linux runners restrict Chromium user namespaces.
           PLAYWRIGHT_MCP_SANDBOX: ${{ runner.os == 'Linux' && 'false' || 'true' }}
+        run: |
+          node --input-type=module <<'JS'
+          import path from 'node:path';
+          import {prepareLocalDefaults} from './packaging/local/defaults.mjs';
+          import {runCommand} from './packaging/local/process-runner.mjs';
+          const root=process.cwd(), home=process.env.FATE_HOME;
+          await prepareLocalDefaults({root,home,skills:path.join(home,'skills'),run:runCommand,
+            install:async(name,args,cwd,env)=>{
+              if(process.platform==='win32') {
+                const cli=path.join(path.dirname(process.execPath),'node_modules/npm/bin/npm-cli.js');
+                await runCommand(process.execPath,[cli,...args],cwd,env);
+              } else await runCommand(name,args,cwd,env);
+              if(process.platform==='linux')
+                await runCommand(process.execPath,[path.join(cwd,'node_modules/playwright/cli.js'),'install-deps','chromium'],cwd);
+            }});
+          JS

@@ -33,8 +33,8 @@
 ## 交付内容与清理规则
 
 - 部署用户使用 Release 的源码包或 Docker 启动包。源码包保留锁文件、构建脚本、默认字典、MCP 配置和 Skill，排除测试、冒烟检查、模型验证、历史修复脚本与临时文件。不要删除锁文件或自动升级依赖来缩小包。
-- 开发者使用 Git clone 获取包含回归测试的完整仓库；`.gitattributes` 控制 GitHub 源码归档的开发文件排除。历史标签的归档保持原样，不改写已发布版本。
+- 开发者使用 Git clone 获取包含发布校验工具的完整仓库；`.gitattributes` 控制 GitHub 源码归档的开发文件排除。历史标签的归档保持原样，不改写已发布版本。
 - `.dockerignore` 限制构建上下文；镜像通过多阶段构建仅复制运行依赖、后端产物和静态页面。第三方依赖中的许可证、Schema、运行时资源不按名称盲删。
 - 后端在临时目录完成构建与产物检查后才替换旧构建；禁止把开发验证程序列入生产 TypeScript 入口。运行时提示词 `fixtures` 属于正式数据，不能整目录删除。
-- 交付前运行 `python3 -m unittest discover -s tests -p test_release_bundle.py` 和 `node --test packaging/local/server-build.test.mjs`。打包后的源码还应完成一次后端构建，确认筛选规则未删除必要文件。
+- 交付前在开发仓库运行 `python3 -B packaging/release/check_delivery.py`。打包后的源码还应完成一次后端构建，确认筛选规则未删除必要文件。
 - 清理镜像时先检查容器引用及多架构清单。保留 `latest`、正式版本及其平台子清单；只删除确认不再引用的临时版本。禁止用全局 prune 清理用户数据库卷或任务附件。

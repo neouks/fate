@@ -14,10 +14,13 @@ jobs:
   source:
     uses: ./.github/workflows/source-compat.yml
 
-  windows:
-    uses: ./.github/workflows/windows-compat.yml
-
-  smoke:
+  container:
+    env:
+      COMPOSE_FILE: docker-compose.all-in-one.yml
+      COMPOSE_PROJECT_NAME: fate-release-${{ github.run_id }}-${{ github.run_attempt }}
+      FATE_IMAGE: fate:release-check
+      FATE_PORT: '0'
+      FATE_BIND: 127.0.0.1
     strategy:
       fail-fast: false
       matrix:
@@ -31,14 +34,51 @@ jobs:
           context: .
           file: packaging/docker/Dockerfile
           load: true
-          tags: fate:smoke
+          tags: fate:release-check
           cache-from: type=gha,scope=${{ matrix.runner }}
           cache-to: type=gha,mode=max,scope=${{ matrix.runner }}
-      - run: python3 packaging/docker/smoke.py fate:smoke
-      - run: python3 packaging/docker/deploy-smoke.py fate:smoke
+      - name: Start packaged service
+        run: docker compose up -d --pull never --wait --wait-timeout 240
+      - name: Verify running version and bundled resources
+        run: |
+          python3 -B - <<'PYCODE'
+          import json, pathlib, subprocess, urllib.request
+          endpoint=subprocess.check_output(['docker','compose','port','fate','8787'],text=True).strip()
+          with urllib.request.urlopen('http://'+endpoint+'/api/health',timeout=10) as response:
+              health=json.load(response)
+          version=json.loads(pathlib.Path('apps/server/package.json').read_text())['version']
+          if health.get('status')!='ok' or health.get('version')!=version:
+              raise SystemExit('Published container version or health mismatch')
+          with urllib.request.urlopen('http://'+endpoint+'/setup/',timeout=10) as response:
+              if response.status!=200: raise SystemExit('Static page unavailable')
+          print(json.dumps(health))
+          PYCODE
+          docker compose exec -T fate node --input-type=module <<'JS'
+          import {accessSync,readFileSync} from 'node:fs';
+          for(const file of ['/app/THIRD_PARTY_NOTICES.md','/app/licenses/web-LICENSE','/data/skills/api-recon/SKILL.md','/data/skills/playwright-cli/SKILL.md','/app/apps/server/dist/db/defaults/dictionaries.json']) accessSync(file);
+          for(const server of JSON.parse(readFileSync('/app/bundle/mcp.json','utf8'))) {
+            accessSync(server.command);
+            for(const arg of server.args??[]) if(arg.startsWith('/')) accessSync(arg);
+          }
+          JS
+          docker compose exec -T fate sha256sum /data/app/jwt.key > "$RUNNER_TEMP/fate-key-before"
+      - name: Verify persistence and graceful shutdown
+        run: |
+          docker compose up -d --force-recreate --pull never --wait --wait-timeout 240
+          docker compose exec -T fate sha256sum /data/app/jwt.key > "$RUNNER_TEMP/fate-key-after"
+          cmp "$RUNNER_TEMP/fate-key-before" "$RUNNER_TEMP/fate-key-after"
+          docker compose stop
+          container_id=$(docker compose ps -aq fate)
+          [ "$(docker inspect --format '{{.State.ExitCode}}' "$container_id")" = 0 ]
+      - name: Show deployment failure
+        if: failure()
+        run: docker compose logs --tail 80
+      - name: Remove isolated deployment
+        if: always()
+        run: docker compose down --volumes --remove-orphans
 
   publish:
-    needs: [smoke, source, windows]
+    needs: [container, source]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

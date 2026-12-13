@@ -16,6 +16,24 @@
 **/test-results/
 **/playwright-report/
 **/*.tsbuildinfo
+**/*.log
+**/*.log.*
+**/*.tmp
+**/*.temp
+**/*.bak
+**/*.swp
+**/*~
+**/.cache/
+**/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/
+**/.turbo/
+**/.nyc_output/
+**/Thumbs.db
+**/Desktop.ini
+/.idea/
+/.vscode/
+/.release/
 
 # Local operational snapshots and review evidence are not application source.
 /docs/reviews/evidence/

@@ -18,23 +18,22 @@ TARGETS = (
 )
 
 SOURCE_FILES = (
-    "fate.py", "fate.sh", "fate.bat", "README.md", "CHANGELOG.md", "docs/releasing.md", "docs/updating.md", "docs/docker.md", "docs/platform-compatibility.md", "config.example.json", ".dockerignore",
+    "fate.py", "fate.sh", "fate.bat", "README.md", "CHANGELOG.md", "THIRD_PARTY_NOTICES.md", "docs/releasing.md", "docs/delivery.md", "docs/updating.md", "docs/docker.md", "docs/platform-compatibility.md", "config.example.json", ".dockerignore",
     "docker-compose.yml", "docker-compose.all-in-one.yml", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml",
-    "apps/server/package.json", "apps/server/tsconfig.json",
+    "apps/server/package.json", "apps/server/tsconfig.json", "apps/server/README.md",
     "web/package.json", "web/package-lock.json", "web/next.config.mjs",
     "web/postcss.config.mjs", "web/tsconfig.json",
     "web/tsconfig.scripts.json", "web/biome.json", "web/components.json", "web/LICENSE",
 )
 
-# Only build/runtime scripts belong in a deployable source archive. Keep review,
-# live-model verification and one-off maintenance programs in the developer tree.
+# Only build/runtime scripts belong in a deployable source archive.
 SERVER_SCRIPTS = frozenset((
     "build.mjs", "check-release.mjs", "copy-assets.mjs", "prepare-pty.mjs",
     "check-artifact.mjs",
 ))
 EXCLUDED_DIRS = frozenset((
     "__pycache__", "node_modules", "__tests__", "tests", "test", "coverage",
-    "test-results", "playwright-report", "isolated-inventory",
+    "test-results", "playwright-report", "isolated-inventory", "__snapshots__",
 ))
 
 
@@ -47,7 +46,8 @@ def delivery_file(name):
     if (Path(base).suffix in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".py", ".sh") and
             re.search(r"(?:^|[._-])(?:test|spec|smoke)(?:[._-]|$)", base)):
         return False
-    return not (base.startswith(("verify-", "review-", "long-chain-")) or
+    return not (base in ("AGENTS.md", "Thumbs.db", "Desktop.ini", "check_delivery.py") or
+                base.startswith(("verify-", "review-", "long-chain-")) or ".log." in base or
                 base.endswith((".pyc", ".tsbuildinfo", ".log", ".tmp", ".temp", ".bak", ".swp", "~")))
 SOURCE_DIRS = (
     "packaging", "patches", "skills", "apps/server/src", "apps/server/scripts",
