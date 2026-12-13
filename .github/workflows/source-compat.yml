@@ -32,6 +32,8 @@ jobs:
         run: node --import tsx --test src/db/bundled-defaults.test.ts src/db/initial-defaults.test.ts
 
   runtime:
+    env:
+      PYTHONUTF8: '1'
     strategy:
       fail-fast: false
       matrix:
