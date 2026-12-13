@@ -1,10 +1,17 @@
 import path from 'node:path';
 import {crc32,deflateRawSync,gunzipSync,inflateRawSync} from 'node:zlib';
 import {Parser} from 'tar';
+import {isWindowsFileName} from '../path-identity.js';
 
 export const IMPORT_LIMITS={upload:32*1024*1024,expanded:64*1024*1024,file:16*1024*1024,files:512,lines:250_000,totalLines:500_000};
 export type DictionaryFile={path:string;category:string|null;name:string;lines:string[];total:number};
 export const importError=(message:string)=>Object.assign(new Error(message),{statusCode:400});
+/** Encode reserved characters and device names even when exporting on Linux. */
+export function dictionaryExportName(name:string):string {
+  const escape=(value:string)=>Array.from(Buffer.from(value)).map(byte=>'%'+byte.toString(16).padStart(2,'0')).join('');
+  const encoded=name.replace(/[%<>:"/\\|?*\x00-\x1f]|^\.+|[. ]+$/g,escape);
+  return isWindowsFileName(encoded)?encoded:encoded.replace(/^./u,escape);
+}
 function safePath(raw:string):string {
   const value=raw.replaceAll('\\','/');
   if(value.startsWith('/')||/^[a-z]:/i.test(value)||/[\0-\x1f]/.test(value)||value.split('/').includes('..'))throw importError('压缩包包含不安全路径');

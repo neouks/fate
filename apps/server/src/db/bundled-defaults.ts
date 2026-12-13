@@ -22,13 +22,16 @@ export async function applyBundledDefaults(db:Database,directory=process.env.FAT
       for(const server of servers){
         const previous=INITIAL_MCP.find(item=>item.name===server.name);
         if(!previous)continue;
-        const last=managed.find(item=>item.name===server.name)??previous;
+        const installed=managed.find(item=>item.name===server.name);
+        const last=installed??previous;
         // Upgrade only an untouched default or our last installed executable.
         // Never recreate a deleted server or change enabled state / grants.
+        // An env override does not make a platform-managed executable portable.
         await tx.query(`UPDATE mcp_servers SET command=$1,args=$2::jsonb
-          WHERE name=$3 AND transport='stdio' AND env='{}'::jsonb
-          AND ((command=$4 AND args=$5::jsonb) OR (command=$6 AND args=$7::jsonb))`,
-          [server.command,JSON.stringify(server.args),server.name,previous.command,JSON.stringify(previous.args),last.command,JSON.stringify(last.args)]);
+          WHERE name=$3 AND transport='stdio'
+          AND ((env='{}'::jsonb AND command=$4 AND args=$5::jsonb)
+            OR ($8::boolean AND command=$6 AND args=$7::jsonb))`,
+          [server.command,JSON.stringify(server.args),server.name,previous.command,JSON.stringify(previous.args),last.command,JSON.stringify(last.args),!!installed]);
       }
       await tx.query("UPDATE settings SET value=$1 WHERE key='platform_bundled_mcp_manifest_v1'",[JSON.stringify(servers)]);
     }

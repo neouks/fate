@@ -27,6 +27,7 @@ test('references, reading, comments, dynamic programs and terminal keystrokes do
 test('Windows literal paths use Windows identity rules',()=>{
  const tool={key:'WinTool',registration_id:'win',tool_path:'C:\\Tools\\Check.exe'};
  assert.equal(classifyCustomToolCalls('bash',{command:"'C:\\Tools\\Check.exe'"},[tool]).length,1);
+ assert.equal(classifyCustomToolCalls('bash',{command:'bash "./Check.exe"'},[tool],'C:\\Tools').length,1);
 });
 test('native result recovery retains the original registration after a same-name recreation',()=>{
  const refs=classifyCustomToolCalls('FileTool',{},catalog);

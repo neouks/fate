@@ -1,7 +1,9 @@
 // Run inside a fresh Fate container. Uses the same PI client and transport as Fate,
 // and the exact migrated database configurations; no model or external website.
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {readFileSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
 import {createServer} from 'node:http';
 import {createRequire} from 'node:module';
 import {execFile} from 'node:child_process';
@@ -55,5 +57,13 @@ try{
  const browser=await puppeteer.launch({executablePath:process.env.CHROMIUM,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
  try{const page=await browser.newPage();await page.goto(url);assert.equal(await page.title(),'Fate bundled browser');report.push({skill:'api-recon',puppeteer:true});}
  finally{await browser.close();}
+ const work=mkdtempSync(path.join(tmpdir(),'fate 中文 skill '));
+ try{
+  const config=path.join(work,'config.json');
+  writeFileSync(config,'\uFEFF'+JSON.stringify({baseUrl:url,waitMs:100,perRouteMs:100,routes:['/']}));
+  await exec(process.execPath,['/data/skills/api-recon/scripts/runtime_harvest.js',config],{timeout:60000});
+  assert.equal(JSON.parse(readFileSync(path.join(work,'runtime_api.json'),'utf8')).shell.url,url+'/');
+  report.push({skill:'api-recon',script:true,unicode_path:true,bom_config:true});
+ }finally{rmSync(work,{recursive:true,force:true});}
  console.log(JSON.stringify(report));
 }finally{await db.end();await new Promise(resolve=>http.close(resolve));}

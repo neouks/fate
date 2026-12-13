@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 import stat
 import tempfile
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 TARGETS = (
     ("linux-x64", "Linux x64", "linux/amd64", "start.sh"),
@@ -18,7 +18,7 @@ TARGETS = (
 )
 
 SOURCE_FILES = (
-    "fate.py", "fate.sh", "fate.bat", "README.md", "CHANGELOG.md", "docs/releasing.md", "docs/updating.md", "docs/docker.md", "config.example.json", ".dockerignore",
+    "fate.py", "fate.sh", "fate.bat", "README.md", "CHANGELOG.md", "docs/releasing.md", "docs/updating.md", "docs/docker.md", "docs/platform-compatibility.md", "config.example.json", ".dockerignore",
     "docker-compose.yml", "docker-compose.all-in-one.yml", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml",
     "apps/server/package.json", "apps/server/tsconfig.json",
     "web/package.json", "web/package-lock.json", "web/next.config.mjs",
@@ -57,13 +57,13 @@ SOURCE_DIRS = (
 
 def regular_files(directory):
     for entry in sorted(directory.iterdir()):
+        if not delivery_file(entry.name):
+            continue
         info = entry.lstat()
         if stat.S_ISLNK(info.st_mode) or (
             getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
         ):
             raise ValueError(f"发布目录包含链接：{entry}")
-        if not delivery_file(entry.name):
-            continue
         if stat.S_ISDIR(info.st_mode):
             yield from regular_files(entry)
         elif stat.S_ISREG(info.st_mode):
@@ -88,6 +88,20 @@ def checked_directory(path):
     ):
         raise ValueError(f"发布目录必须是普通目录：{path}")
     return path
+
+
+def write_release_file(archive, file, name):
+    """Do not inherit Windows checkout line endings or Unix modes from the host."""
+    data = file.read_bytes()
+    if file.suffix in (".sh", ".bat"):
+        data = data.replace(b"\r\n", b"\n")
+        if file.suffix == ".bat":
+            data = data.replace(b"\n", b"\r\n")
+    info = ZipInfo(name)
+    info.create_system = 3
+    info.compress_type = ZIP_DEFLATED
+    info.external_attr = (stat.S_IFREG | (0o755 if file.suffix == ".sh" else 0o644)) << 16
+    archive.writestr(info, data)
 
 
 def package_release(root, target, kind, destination, version=None):
@@ -140,6 +154,7 @@ def package_release(root, target, kind, destination, version=None):
         "这是可在目标机器本地构建和运行的最小源码包，含构建所需源码、锁文件、"
         "补丁、配置模板、部署脚本与 skills；不含 node_modules、构建缓存、数据库或密钥。\n\n"
         "需要 Python 3.8+、PostgreSQL 16+，首次启动需联网安装 Node.js 与项目依赖。"
+        "Windows 的 PI 原生 Bash 工具需要 Git for Windows；Linux 首次安装 node-pty 需要 Python、make 和 C++ 编译器，浏览器需要系统共享库。详见 docs/platform-compatibility.md。"
         "Linux/macOS 运行 `./fate.sh`，Windows 运行 `fate.bat`，再选择部署和本地部署。"
         "也可选择 Docker 部署；Docker Compose 将使用包内固定的平台配置。\n\n"
         f"交付目标：`{target}`；Docker 镜像平台：`{platform}`。源码本身可跨架构，"
@@ -156,7 +171,7 @@ def package_release(root, target, kind, destination, version=None):
     try:
         with ZipFile(temporary, "w", ZIP_DEFLATED, compresslevel=6) as archive:
             for file, name in files:
-                archive.write(file, name)
+                write_release_file(archive, file, name)
             archive.writestr("compose.platform.yaml", platform_override)
             archive.writestr("compose.all-in-one.platform.yaml", f"services:\n  fate:\n    platform: {platform}\n")
             archive.writestr("RELEASE.md" if kind == "source" else "README.md",

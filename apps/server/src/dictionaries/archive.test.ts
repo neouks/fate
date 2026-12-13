@@ -2,7 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {gzipSync} from 'node:zlib';
 import {Header} from 'tar';
-import {DictionaryImport,dictionaryZip} from './archive.js';
+import {DictionaryImport,dictionaryZip,dictionaryExportName} from './archive.js';
+import {isWindowsFileName} from '../path-identity.js';
+
+test('dictionary exports can be extracted on Windows, including reserved device names',()=>{
+  const names=['CON','con.txt','PRN','NUL','COM1','LPT²','CONIN$','CON .json','a/b','a\\b','a?b','a%b','中文字典','trailing.','trailing '];
+  const encoded=names.map(dictionaryExportName);
+  assert.equal(new Set(encoded).size,names.length);
+  for(const name of encoded){assert.ok(isWindowsFileName(name),name);assert.ok(isWindowsFileName(name+'.txt'),name);}
+  assert.equal(dictionaryExportName('中文字典'),'中文字典');
+});
 
 test('ZIP roundtrip preserves categories, Chinese names, whitespace and duplicates',async()=>{
   const batch=new DictionaryImport();

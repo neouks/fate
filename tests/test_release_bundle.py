@@ -27,6 +27,23 @@ LAUNCH_SPEC.loader.exec_module(release_launch)
 
 
 class ReleaseBundleTests(unittest.TestCase):
+    def test_scripts_have_target_line_endings_and_unix_permissions(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            shell, batch = root / 'start.sh', root / 'start.bat'
+            shell.write_bytes(b'#!/bin/sh\r\nexit 0\r\n')
+            shell.chmod(0o644)
+            batch.write_bytes(b'@echo off\nexit /b 0\n')
+            archive = root / 'scripts.zip'
+            with ZipFile(archive, 'w') as bundle:
+                for file in (shell, batch):
+                    release_bundle.write_release_file(bundle, file, file.name)
+            with ZipFile(archive) as bundle:
+                self.assertEqual(bundle.read('start.sh'), b'#!/bin/sh\nexit 0\n')
+                self.assertEqual(bundle.getinfo('start.sh').external_attr >> 16 & 0o777, 0o755)
+                self.assertEqual(bundle.getinfo('start.sh').create_system, 3)
+                self.assertEqual(bundle.read('start.bat'), b'@echo off\r\nexit /b 0\r\n')
+
     def test_docker_and_source_bundles(self):
         for target, platform, starter in (
             ("linux-x64", "linux/amd64", "start.sh"),
@@ -92,6 +109,9 @@ class ReleaseBundleTests(unittest.TestCase):
                 self.skipTest("symbolic links unavailable")
             with self.assertRaisesRegex(ValueError, "链接"):
                 list(release_bundle.regular_files(root))
+            (root / "linked.ts").unlink()
+            (root / "node_modules").symlink_to(root / "missing-cache", target_is_directory=True)
+            self.assertEqual(list(release_bundle.regular_files(root)), [root / "runtime.ts"])
 
     def test_unknown_target_does_not_publish(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -5,6 +5,10 @@
 
 # API Recon（前端接口侦察）
 
+## 运行环境
+
+Fate 启动器和镜像已准备 Puppeteer 与浏览器，优先复用 `NODE_PATH`、`CHROMIUM`，无需在每个任务目录重复安装依赖。以下命令示例使用 Bash；Windows 若实际解释器是 PowerShell，请使用对应语法。Python 使用启动器传入的 `FATE_PYTHON_EXECUTABLE`：Bash 为 `"$FATE_PYTHON_EXECUTABLE" recon/harvest_static.py ...`，PowerShell 为 `& $env:FATE_PYTHON_EXECUTABLE recon/harvest_static.py ...`；仅在脱离平台单独运行时自行选择可用的 Python 3。
+
 在**已授权**前提下，尽可能完整地发现：**后端 API**（路径、方法、参数、响应体）、**前端路由**、**UI 功能触发点**（Tab、弹窗、表格操作等）。
 
 ---
@@ -296,8 +300,7 @@ coverage 每轮导出：`__API_RECON_LOG__`、`__API_RECON_DETAIL__`、`__API_RE
 验证：`window.__API_RECON_PRELOAD__` 存在；业务 path 不回 `/login`。
 
 ```bash
-cd recon && npm install
-node runtime_harvest.js config.json
+node recon/runtime_harvest.js recon/config.json
 ```
 
 ### 3b — coverage 动态枚举（必做）

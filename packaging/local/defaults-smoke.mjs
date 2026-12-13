@@ -1,34 +1,34 @@
 // Run after the backend build. Uses temporary local runtime files and a local page;
 // never opens the user's normal browser profile or application database.
 import assert from 'node:assert/strict';
-import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {spawn} from 'node:child_process';
 import {createServer} from 'node:http';
 import {createRequire} from 'node:module';
 import {prepareLocalDefaults} from './defaults.mjs';
-const root=fileURLToPath(new URL('../../',import.meta.url));
+const root=process.env.FATE_SMOKE_ROOT||fileURLToPath(new URL('../../',import.meta.url));
 const {McpClient}=await import(pathToFileURL(path.join(root,'apps/server/node_modules/@earendil-works/pi-mcp/dist/index.js')));
 const {createServerTransport}=await import(pathToFileURL(path.join(root,'apps/server/dist/pi/mcpTransport.js')));
-const run=(command,args,cwd,extraEnv={})=>new Promise((resolve,reject)=>{
- const child=spawn(command,args,{cwd,env:{...process.env,...extraEnv},stdio:['ignore','pipe','pipe']});
- let output='';child.stdout.on('data',data=>output+=data);child.stderr.on('data',data=>output+=data);
- const timer=setTimeout(()=>child.kill('SIGTERM'),180000);
- child.once('error',error=>{clearTimeout(timer);reject(error);});
- child.once('exit',code=>{clearTimeout(timer);code===0?resolve(output):reject(new Error(`${command} exited ${code}: ${output}`));});
-});
+const {runProgram}=await import(pathToFileURL(path.join(root,'apps/server/dist/config/execution.js')));
+const run=async(command,args,cwd,extraEnv={})=>{
+ const result=await runProgram(command,args,{cwd,env:{...process.env,...extraEnv},timeoutMs:180000});
+ if(result.exitCode!==0)throw new Error(`${command} exited ${result.exitCode}: ${result.output}`);
+ return result.output;
+};
 const server=createServer((_req,res)=>{res.setHeader('content-type','text/html; charset=utf-8');res.end('<title>Fate native defaults</title><button onclick="this.textContent=\'clicked\'">test</button>');});
-const home=await mkdtemp(path.join(tmpdir(),'fate native smoke '));
+const home=await mkdtemp(path.join(tmpdir(),'fate 中文 native smoke '));
 const report=[];
 let installs=0;
 try {
  const settings={root,home,skills:path.join(home,'skills'),run,
   install:async(name,args,cwd,env)=>{
    installs++;
-   if(process.platform==='win32')return run(process.execPath,[path.join(path.dirname(process.execPath),'node_modules/npm/bin/npm-cli.js'),...args],cwd,env);
-   return run(name,args,cwd,env);
+   if(process.platform==='win32')await run(process.execPath,[path.join(path.dirname(process.execPath),'node_modules/npm/bin/npm-cli.js'),...args],cwd,env);
+   else await run(name,args,cwd,env);
+   if(process.platform==='linux'&&process.argv.includes('--install-browser-deps'))
+    await run(process.execPath,[path.join(cwd,'node_modules/playwright/cli.js'),'install-deps','chromium'],cwd);
   }};
  const env=await prepareLocalDefaults(settings);
  const reused=await prepareLocalDefaults({...settings,install:async()=>{throw new Error('restart unexpectedly downloaded dependencies');}});
@@ -58,12 +58,19 @@ try {
  const {Module}=createRequire(import.meta.url)('node:module');Module._initPaths();
  const skillRequire=createRequire(path.join(env.FATE_SKILL_DIR,'api-recon/scripts/runtime_harvest.js'));
  assert.ok(skillRequire.resolve('puppeteer-core'));
- const cli=path.resolve(env.NODE_PATH.split(path.delimiter)[0],'@playwright/cli/playwright-cli.js');
+ const cli=(...args)=>process.platform==='win32'
+  ?run(process.env.ComSpec||'cmd.exe',['/d','/c','playwright-cli.cmd',...args],home,env)
+  :run('playwright-cli',args,home,env);
  try{
-  const opened=await run(process.execPath,[cli,'-s=native-smoke','open',url],home,env);assert.doesNotMatch(opened,/### Error/);
-  const result=await run(process.execPath,[cli,'-s=native-smoke','eval','document.title'],home,env);assert.match(result,/Fate native defaults/);
+  const opened=await cli('-s=native-smoke','open',url);assert.doesNotMatch(opened,/### Error/);
+  const result=await cli('-s=native-smoke','eval','document.title');assert.match(result,/Fate native defaults/);
   report.push({skill:'playwright-cli',navigation:true});
- }finally{await run(process.execPath,[cli,'-s=native-smoke','close'],home,env).catch(()=>{});}
+ }finally{await cli('-s=native-smoke','close').catch(()=>{});}
+ const config=path.join(home,'recon-config.json');
+ await writeFile(config,'\uFEFF'+JSON.stringify({baseUrl:url,waitMs:100,perRouteMs:100,routes:['/']}));
+ await run(process.execPath,[path.join(env.FATE_SKILL_DIR,'api-recon/scripts/runtime_harvest.js'),config],home,env);
+ assert.equal(JSON.parse(await readFile(path.join(home,'runtime_api.json'),'utf8')).shell.url,url+'/');
+ report.push({skill:'api-recon',script:true,unicode_path:true,bom_config:true});
  report.push({dependency_installations:installs,restart_reused_cache:true,skill_files_preserved:true});
  console.log(JSON.stringify(report,null,2));
-}finally{await new Promise(resolve=>server.close(resolve));await rm(home,{recursive:true,force:true});}
+}finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await rm(home,{recursive:true,force:true});}

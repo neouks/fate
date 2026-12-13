@@ -1,9 +1,7 @@
 import type {FastifyInstance} from 'fastify';
-import {DictionaryImport,dictionaryZip,IMPORT_LIMITS,importError} from '../../dictionaries/archive.js';
+import {DictionaryImport,dictionaryZip,dictionaryExportName as exportName,IMPORT_LIMITS,importError} from '../../dictionaries/archive.js';
 import {resourceUsageRows,resourceUsageAggregate} from '../../db/resource-usage.js';
 
-// Escape unsafe filename characters without introducing slash/case collisions.
-const exportName=(name:string)=>name.replace(/[%<>:"/\\|?*\x00-\x1f]|^\.+|[. ]+$/g,value=>Array.from(Buffer.from(value)).map(byte=>'%'+byte.toString(16).padStart(2,'0')).join(''));
 export function registerDictionaryTransferRoutes(app:FastifyInstance){
   app.post('/api/dictionaries/import',async(req,reply)=>{
     const batch=new DictionaryImport();

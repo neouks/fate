@@ -41,7 +41,7 @@ try { puppeteer = require('puppeteer-core'); }
 catch (e) { console.error("[!] run `npm install` in the scripts/ dir first (needs puppeteer-core)"); process.exit(1); }
 
 function loadCfg(p) {
-  const c = JSON.parse(fs.readFileSync(p, 'utf8'));
+  const c = JSON.parse(fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, ''));
   c.baseUrl || (() => { throw new Error("config.baseUrl required"); })();
   c.chromium = c.chromium || process.env.CHROMIUM || '/usr/bin/chromium';
   c.neutralize = c.neutralize || { fields: ['response_code', 'code', 'errno', 'ret', 'status'], success: 0, flags: { success: true } };

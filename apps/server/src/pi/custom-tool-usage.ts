@@ -43,9 +43,12 @@ function commandWords(command:string):string[][] {
 }
 function absoluteFile(file:string,cwd?:string):string|undefined {
  if(/^(?:[A-Za-z]:[\\/]|\\\\)/.test(file))return path.win32.normalize(file).toLowerCase();
- if(file.startsWith('~/'))return path.resolve(os.homedir(),file.slice(2));
- if(path.isAbsolute(file))return path.normalize(file);
- if(cwd&&file.includes('/'))return path.resolve(cwd,file);
+ if(file.startsWith('~/'))return absoluteFile(path.join(os.homedir(),file.slice(2)));
+ if(path.posix.isAbsolute(file))return path.posix.normalize(file);
+ if(cwd&&(file.includes('/')||file.includes('\\'))){
+  if(/^(?:[A-Za-z]:[\\/]|\\\\)/.test(cwd))return path.win32.resolve(cwd,file).toLowerCase();
+  return path.posix.resolve(cwd,file);
+ }
 }
 function executableFile(words:string[]):string|undefined {
  let index=0;

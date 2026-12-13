@@ -44,14 +44,16 @@ test('bundled defaults preserve user data (isolated PostgreSQL schema)',{skip:pr
   assert.match(String(mcp[1]!.command),/^\/opt\/fate-browser\//);
   assert.ok(mcp.every(s=>s.enabled===false));
  });
- await t.test('new local dependency versions update only managed executable paths',async()=>{
+ await t.test('moving managed MCP paths from Linux to Windows preserves user env and custom commands',async()=>{
   const dir=await mkdtemp(path.join(tmpdir(),'fate-mcp-upgrade-'));
   try {
    const servers=JSON.parse(await readFile(path.join(directory,'mcp.json'),'utf8'));
-   servers.forEach((server:{command:string;args:string[]})=>{server.command='/new node path/node';server.args=['/new dependencies/server.js'];});
+   await db.query("UPDATE mcp_servers SET env='{\"EXAMPLE_OPTION\":\"user-value\"}' WHERE name='playwright'");
+   servers.forEach((server:{command:string;args:string[]})=>{server.command='C:\\Program Files\\nodejs\\node.exe';server.args=['C:\\用户目录\\browser tools\\server.js'];});
    await writeFile(path.join(dir,'mcp.json'),JSON.stringify(servers));
    await applyBundledDefaults(db,dir);
-   assert.equal((await db.query("SELECT command FROM mcp_servers WHERE name='playwright'")).rows[0]!.command,'/new node path/node');
+   assert.equal((await db.query("SELECT command FROM mcp_servers WHERE name='playwright'")).rows[0]!.command,'C:\\Program Files\\nodejs\\node.exe');
+   assert.deepEqual((await db.query("SELECT env FROM mcp_servers WHERE name='playwright'")).rows[0]!.env,{EXAMPLE_OPTION:'user-value'});
    assert.deepEqual((await db.query("SELECT args FROM mcp_servers WHERE name='chrome-devtools'")).rows[0]!.args,['custom-option']);
   }finally{await rm(dir,{recursive:true,force:true});}
  });

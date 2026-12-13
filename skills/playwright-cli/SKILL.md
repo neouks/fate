@@ -6,6 +6,8 @@
 
 # Browser Automation with playwright-cli
 
+Fate provides this CLI through PATH and configures its browser. Reuse the bundled installation. On Windows PowerShell or cmd, use `playwright-cli.cmd` in the commands below so PowerShell does not select the npm `.ps1` shim, which can be blocked by the user's script execution policy. In Bash, use `playwright-cli` as shown. Adapt quoting and command separators to the actual shell reported by the tool.
+
 ## Quick start
 
 ```bash

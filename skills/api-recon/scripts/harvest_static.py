@@ -16,7 +16,7 @@ Static SPA bundle harvester. Framework-agnostic; tuned for webpack + Vite.
 
 Stdlib only. TLS verification is disabled (recon against self-signed/internal hosts).
 """
-import sys, os, re, ssl, json, urllib.request, urllib.parse
+import sys, os, re, ssl, json, hashlib, urllib.request, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
 CTX = ssl.create_default_context(); CTX.check_hostname = False; CTX.verify_mode = ssl.CERT_NONE
@@ -120,7 +120,8 @@ def main():
 
     print(f"[*] entry: {base}")
     html, status = fetch(base)
-    open(os.path.join(outdir, "index.html"), "w").write(html)
+    with open(os.path.join(outdir, "index.html"), "w", encoding="utf-8") as output:
+        output.write(html)
     origin = origin_of(base)
 
     # initial scripts from HTML
@@ -133,13 +134,20 @@ def main():
 
     have = {}  # url -> local path
     def dl(url):
-        fn = os.path.basename(urllib.parse.urlparse(url).path)
+        fn = urllib.parse.urlparse(url).path.rsplit('/', 1)[-1]
         if not fn.endswith(".js"): return None
+        # URL paths need not be legal local filenames. Include URL identity so
+        # same-basename bundles and case variants never overwrite each other.
+        stem = re.sub(r'[^a-zA-Z0-9_.-]', '_', fn[:-3])[:80]
+        fn = f"chunk-{stem}-{hashlib.sha256(url.encode('utf-8')).hexdigest()[:16]}.js"
         lp = os.path.join(jsdir, fn)
         if url in have: return have[url]
         data, st = fetch(url, binary=True)
         if st == 200 and data and not data[:15].lstrip().startswith(b"<"):
-            open(lp, "wb").write(data); have[url] = lp; return lp
+            with open(lp, "wb") as output:
+                output.write(data)
+            have[url] = lp
+            return lp
         return None
 
     with ThreadPoolExecutor(max_workers=20) as ex:
@@ -189,7 +197,8 @@ def main():
 
     def dump(name, items):
         path = os.path.join(outdir, name)
-        open(path, "w").write("\n".join(sorted(items)))
+        with open(path, "w", encoding="utf-8") as output:
+            output.write("\n".join(sorted(items)))
         return path
     dump("api_static.txt", api)
     dump("paths_other.txt", other)

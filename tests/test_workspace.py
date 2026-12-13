@@ -3,6 +3,7 @@
 import importlib.util
 from pathlib import Path
 import tempfile
+import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,9 +23,11 @@ class WorkspaceTests(unittest.TestCase):
             home = home.resolve()
             self.assertTrue((home / "build/web/out").is_dir())
             self.assertTrue((base / "npm-cache").is_dir())
-            self.assertTrue((root / "artifacts").is_symlink())
+            self.assertTrue(workspace._is_link(root / "artifacts"))
             self.assertEqual((root / "web/out").resolve(), home / "build/web/out")
             self.assertEqual(env["FATE_CONFIG"], str(home / "config.json"))
+            self.assertEqual(env["FATE_PYTHON_EXECUTABLE"], sys.executable)
+            self.assertEqual(env["npm_config_python"], sys.executable)
             workspace.prepare_workspace(root, env)
             self.assertEqual((root / "artifacts").resolve(), home / "artifacts")
 
@@ -46,7 +49,10 @@ class WorkspaceTests(unittest.TestCase):
             root, home = base / "source", base / "settings"
             (root / "web").mkdir(parents=True)
             source = root / "web/out"
-            source.symlink_to(base / "missing", target_is_directory=True)
+            try:
+                source.symlink_to(base / "missing", target_is_directory=True)
+            except OSError:
+                self.skipTest("symbolic links unavailable")
             with self.assertRaisesRegex(FileExistsError, "不是当前用户目录"):
                 workspace.prepare_workspace(root, {"FATE_HOME": str(home)})
             self.assertTrue(source.is_symlink())

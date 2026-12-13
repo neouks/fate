@@ -28,7 +28,7 @@ export function resolveShell(mode:string='auto'):ShellChoice {
 }
 export function pythonInterpreter(configured=''){
  const value=configured.trim();if(value&&!path.isAbsolute(value))throw new Error('Python 解释器必须为绝对路径');
- const file=value?executable(value):executable('python3')??executable('python');
+ const file=value?executable(value):(process.env.FATE_PYTHON_EXECUTABLE?executable(process.env.FATE_PYTHON_EXECUTABLE):undefined)??executable('python3')??executable('python');
  if(!file)throw new Error(value?'Python 解释器不存在或不可执行':'未找到 Python 解释器');return file;
 }
 export async function executionSettings(db:Database){

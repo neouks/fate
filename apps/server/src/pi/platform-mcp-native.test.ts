@@ -24,7 +24,15 @@ async function fixture(t:import('node:test').TestContext,options:{
       finish_reason:call?'tool_calls':'stop'}],usage:{prompt_tokens:10,completion_tokens:1,total_tokens:11}}));
   });
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
-  t.after(async()=>{await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(root,{recursive:true,force:true});});
+  let runner:AgentRunner|undefined;
+  t.after(async()=>{
+    try{await runner?.dispose();}
+    finally{
+      server.closeAllConnections();
+      await new Promise<void>(resolve=>server.close(()=>resolve()));
+      await rm(root,{recursive:true,force:true});
+    }
+  });
   const source=await buildModelSource({id:1,name:'fixture',model:'fixture',baseURL:`http://127.0.0.1:${(server.address() as {port:number}).port}/v1`,apiKey:'fixture',streaming:false,thinkingType:'disabled',contextWindowK:128,maxTokens:512});
   const script=`const opts=${JSON.stringify(options)};require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
     const m=JSON.parse(line);if(m.id==null)return;
@@ -50,8 +58,7 @@ async function fixture(t:import('node:test').TestContext,options:{
     guard:async event=>{guards.push(`host:${event.toolName}`);},
     wrapExecutionTool:tool=>({...tool,async execute(...args){executions.push(tool.name);return tool.execute(...args);}}),
     onActivity:activity=>{activities.push(activity);}};
-  const runner=await AgentRunner.create(opts);
-  t.after(()=>runner.dispose());
+  runner=await AgentRunner.create(opts);
   return {runner,requests,activities,guards,executions};
 }
 

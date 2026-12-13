@@ -40,7 +40,7 @@ COPY apps/server/package.json ./apps/server/package.json
 COPY apps/server/scripts/prepare-pty.mjs ./apps/server/scripts/prepare-pty.mjs
 RUN npm_config_build_from_source=true pnpm install --prod --frozen-lockfile --filter @fate/server...
 
-FROM --platform=$BUILDPLATFORM node:22-alpine3.22 AS browser-deps
+FROM node:22-alpine3.22 AS browser-deps
 WORKDIR /opt/fate-browser
 COPY packaging/docker/browser/package.json packaging/docker/browser/package-lock.json ./
 RUN PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 PUPPETEER_SKIP_DOWNLOAD=true npm ci --omit=dev --ignore-scripts --no-audit --no-fund
@@ -58,6 +58,8 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 WORKDIR /app/data
 ENV NODE_ENV=production \
+    PYTHONUTF8=1 \
+    FATE_PYTHON_EXECUTABLE=/usr/bin/python3 \
     FATE_STATIC_DIR=/app/web-dist \
     FATE_BUNDLE_DIR=/app/bundle \
     PATH=/opt/fate-browser/node_modules/.bin:$PATH \

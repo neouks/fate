@@ -20,3 +20,6 @@
 /apps/server/scripts/generate-web-access-schemas.mjs export-ignore
 /apps/server/scripts/apply-constraint-correction.mts export-ignore
 /apps/server/scripts/repair-*.mts export-ignore
+# Shell scripts also run inside Linux containers built from Windows checkouts.
+*.sh text eol=lf
+*.bat text eol=crlf

@@ -121,7 +121,7 @@ test('file picker navigates directories, follows file links and paginates withou
   assert.equal((await list(h.dir,-1)).statusCode,400);
   assert.equal((await list(path.join(h.dir,'missing'))).statusCode,400);
   assert.equal((await list(path.join(h.dir,'broken'))).statusCode,400);
-  const specialName="中文 工具 'quoted' #?.jar";
+  const specialName="中文 工具 'quoted' #.jar";
   await writeFile(path.join(h.dir,specialName),'private-contents');
   assert.deepEqual((await list(path.join(h.dir,specialName))).json().selected_file,
     {name:specialName,path:path.join(h.dir,specialName),kind:'file'});

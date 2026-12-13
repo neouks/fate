@@ -11,6 +11,12 @@ permissions:
   packages: write
 
 jobs:
+  source:
+    uses: ./.github/workflows/source-compat.yml
+
+  windows:
+    uses: ./.github/workflows/windows-compat.yml
+
   smoke:
     strategy:
       fail-fast: false
@@ -32,7 +38,7 @@ jobs:
       - run: python3 packaging/docker/deploy-smoke.py fate:smoke
 
   publish:
-    needs: smoke
+    needs: [smoke, source, windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
