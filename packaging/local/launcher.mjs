@@ -157,7 +157,11 @@ function readyToRun() {
     // A copied or interrupted install can have a manifest but no usable native binding.
     const runtimeRequire=createRequire(realpathSync(path.join(server,'dist/index.js')));
     runtimeRequire('node-pty');
-    runtimeRequire.resolve('@earendil-works/pi-ai');
+    // pi-ai exposes only the ESM import condition, so require.resolve() cannot
+    // select its entry. Check its manifest along this entry's actual lookup paths.
+    if(!runtimeRequire.resolve.paths('@earendil-works/pi-ai')?.some(directory=>
+      existsSync(path.join(directory,'@earendil-works/pi-ai/package.json'))))
+      throw new Error('后端产物无法访问 @earendil-works/pi-ai');
     return true;
   } catch (error) {
     console.error(`无法加载后端运行依赖：${error.message}`);
