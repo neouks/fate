@@ -29,6 +29,10 @@ def check_archive(archive, kind, starter, version):
             required.update({
                 'apps/server/src/index.ts', 'apps/server/src/db/sql/schema.sql',
                 'apps/server/src/db/defaults/dictionaries.json',
+                'apps/server/src/safety/command-review.ts',
+                'apps/server/src/safety/task-gate-policy.ts',
+                'web/src/app/(main)/system/command-gate/audit-panel.tsx',
+                'web/src/lib/task-gate-policy.ts',
                 'apps/server/src/agent/fixtures/series-exact/upstream.json',
                 'packaging/local/launcher.mjs', 'packaging/docker/Dockerfile',
                 'packaging/release/local_update_supervisor.py',

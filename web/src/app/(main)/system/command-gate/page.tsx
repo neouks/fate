@@ -1,6 +1,6 @@
 "use client";
 
-import { ReviewSettings, ReviewAudit, defaultReview, type ReviewConfig, type Profile } from "./review-panel";
+import { ReviewSettings, ReviewAudit, defaultReview, type ReviewConfig, type Profile } from "./audit-panel";
 
 import { useCallback, useEffect, useState } from "react";
 import { Plus, Save, ShieldCheck, Trash2 } from "lucide-react";
