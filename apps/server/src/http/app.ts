@@ -1,4 +1,5 @@
 import {registerLogRoutes} from './routes/logs.js';
+import {registerCommandGateRoutes} from './routes/command-gate.js';
 import {registerDashboardRoutes} from './routes/dashboard.js';
 import {aboutInfo} from '../release-info.js';
 import {checkForUpdates} from '../update-check.js';
@@ -161,6 +162,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   registerAssetRoutes(app);
   app.addHook('preHandler',async req=>{const key=(req.params as {key?:string})?.key;if(req.url.startsWith('/api/agents/')&&key)assertActiveRole(key);});
   registerConfigRoutes(app);
+  registerCommandGateRoutes(app);
   registerLogRoutes(app);
   registerEvidenceRoutes(app);
   registerFindingReproductionRoutes(app);

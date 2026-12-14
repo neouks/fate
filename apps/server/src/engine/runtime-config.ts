@@ -1,4 +1,5 @@
 import {assertMcpAccess} from '../agent/mcp-access.js';
+import {checkCommandGate,completeGateCalls,finishGateRuntime,withGateScope} from '../safety/command-gate.js';
 import {customToolUsageCatalog} from '../db/custom-tool-usage.js';
 import {seriesRuntimeToolPrompt} from '../agent/series-exact-prompts.js';
 import {waitForHumanInput,interruptHumanInputs,reconcileHumanInputs} from '../db/human-input.js';
@@ -96,6 +97,18 @@ async function createAdmittedRunner(db:Database,taskID:number,role:string,option
  let runner!:AgentRunner;
  try{
  runner=await AgentRunner.create({...options,signal,
+  wrapExecutionTool:tool=>{
+   const wrapped=options.wrapExecutionTool?.(tool)??tool;
+   return {...wrapped,execute:async(...args)=>withGateScope({taskID,conversationID,intentID:options.intentID,role,runtimeID:id,onPending:async pendingID=>{await options.onActivity?.({kind:'host_status',phase:'action_review',text:`工具 ${tool.name} 的展开参数或最终请求正等待审批 #${pendingID}，请在门禁拦截页面核对。`});}},async()=>{
+    let isError=true;
+    try{const result=await wrapped.execute(...args);isError=result.isError===true;return result;}
+    finally{await completeGateCalls(db,{role,runtimeID:id},args[0],isError);}
+   })};
+  },
+  onActivity:async activity=>{
+   if(activity.kind==='tool_end')await completeGateCalls(db,{runtimeID:id,role},activity.toolCallId,activity.isError);
+   await options.onActivity?.(activity);
+  },
   humanInput:taskID>0&&!conversationID&&['worker','planner','mainagent'].includes(role)?(prompt,signal)=>{options.resourceLease.ready();return waitForHumanInput(db,{taskID,runtimeID:id,role,turnID:options.turnID??id,intentID:options.intentID,mainSegment:options.mainSegment},prompt,signal);}:undefined,
   liveAllowedSkills:options.skillsDir?async()=>{const rows=(await db.query('SELECT v.skill_name FROM agent_skill_visibility v JOIN agents a ON a.id=v.agent_id WHERE a.key=$1 AND a.enabled AND v.enabled',[role])).rows;return (options.allowedSkills??[]).filter(name=>rows.some(row=>row.skill_name===name));}:undefined,platform:{role,taskID,conversationID,policy:configured.platform_policy},
   onRequestSize:async (size,purpose)=>{
@@ -118,6 +131,17 @@ async function createAdmittedRunner(db:Database,taskID:number,role:string,option
    const skillAccess=g.toolName==='read'&&typeof g.args.path==='string'
     ? await skillReadAccess(db,agent?.id,options,g.args.path) : undefined;
    if(skillAccess==='disabled')return {block:true,reason:'Skill 已禁用或解除角色绑定'};
+   const prior=await guard?.({...g,skillDocument:skillAccess==='document'});
+   if(prior?.block)return prior;
+   let reviewed=false;
+   const gate=await checkCommandGate(db,{taskID,conversationID,intentID:options.intentID,role,runtimeID:id,onReview:()=>{reviewed=true;},
+    onPending:async pendingID=>{await options.onActivity?.({kind:'host_status',phase:'action_review',text:`工具 ${g.toolName} 正等待人工审批 #${pendingID}，可在门禁拦截页面核对参数并决定；尚未执行。`});}},g);
+   if(gate)return gate;
+   if(!reviewed)return prior;
+   g.signal?.throwIfAborted();
+   if(!(await db.query('SELECT 1 FROM runtime_role_configs WHERE id=$1 AND finished_at IS NULL AND expires_at>clock_timestamp()',[id])).rowCount)return {block:true,reason:'执行器已结束，审批不再生效'};
+   if(!(await db.query('SELECT 1 FROM agents WHERE key=$1 AND enabled',[role])).rowCount)return {block:true,reason:'角色已禁用'};
+   try{await assertToolBinding(db,role,g.toolName,registrations.get(g.toolName));}catch{return {block:true,reason:'审批期间工具授权已撤回'};}
    return guard?.({...g,skillDocument:skillAccess==='document'});
   },
   toolAuthorizationGuard:async name=>{
@@ -135,7 +159,7 @@ async function createAdmittedRunner(db:Database,taskID:number,role:string,option
   await db.query('UPDATE runtime_role_configs SET effective=$2::jsonb WHERE id=$1',[id,JSON.stringify(effective)]);
   if(options.nativeActivityRuntime)await registerNativeActivityRun(db,id,runner,options.nativeActivity!,options.flushNativeSession);
  }
- catch(error){clearInterval(heartbeat);controller.abort();try{await runner?.dispose();}finally{await interruptHumanInputs(db,id);await db.query('UPDATE runtime_role_configs SET finished_at=now(),expires_at=now() WHERE id=$1',[id]);}throw error;}
+ catch(error){clearInterval(heartbeat);controller.abort();try{await runner?.dispose();}finally{await interruptHumanInputs(db,id);await finishGateRuntime(db,id);await db.query('UPDATE runtime_role_configs SET finished_at=now(),expires_at=now() WHERE id=$1',[id]);}throw error;}
  options.resourceLease.ready();
  const dispose=runner.dispose.bind(runner);
  const prompt=runner.prompt.bind(runner);
@@ -146,7 +170,7 @@ async function createAdmittedRunner(db:Database,taskID:number,role:string,option
  };
  let disposing:Promise<void>|undefined;
  runner.dispose=()=>disposing??=(async()=>{clearInterval(heartbeat);try{await dispose();
-  await interruptHumanInputs(db,id);
+  await interruptHumanInputs(db,id);await finishGateRuntime(db,id);
   if(options.nativeActivityRuntime&&runner.nativeActivitiesAcknowledged){
    await options.flushNativeSession?.();
    await db.query('UPDATE native_activity_runs SET completed=true,last_error=NULL,updated_at=now() WHERE runtime_id=$1',[id]);

@@ -18,7 +18,7 @@ TARGETS = (
 )
 
 SOURCE_FILES = (
-    "fate.py", "fate.sh", "fate.bat", "README.md", "CHANGELOG.md", "THIRD_PARTY_NOTICES.md", "docs/releasing.md", "docs/delivery.md", "docs/updating.md", "docs/docker.md", "docs/platform-compatibility.md", "config.example.json", ".dockerignore",
+    "fate.py", "fate.sh", "fate.bat", "README.md", "CHANGELOG.md", "THIRD_PARTY_NOTICES.md", "docs/releasing.md", "docs/delivery.md", "docs/updating.md", "docs/docker.md", "docs/platform-compatibility.md", "docs/command-gate.md", "config.example.json", ".dockerignore",
     "docker-compose.yml", "docker-compose.all-in-one.yml", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml",
     "apps/server/package.json", "apps/server/tsconfig.json", "apps/server/README.md",
     "web/package.json", "web/package-lock.json", "web/next.config.mjs",

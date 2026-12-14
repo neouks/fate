@@ -1,4 +1,5 @@
 import {pythonInterpreter,runProgram} from '../config/execution.js';
+import {assertCommandGate,GateBlockedError} from '../safety/command-gate.js';
 import {BASH_COMMAND_SCHEMA,bashCommand,bashDescription,bashTimeout,customBashExecutor,toolPathEnvironment} from './custom-bash.js';
 import {isBashTimeout} from '../db/operation-interruption.js';
 import {evidenceRequest} from "../evidence/http.js";
@@ -42,10 +43,13 @@ export async function customWorkerTools(ctx: ToolRunContext, cwd: string, guard?
       name: tool.key, label: tool.key, description: tool.kind === 'bash' ? bashDescription(tool.description,tool.exec) : tool.description,
       parameters: (tool.kind === 'bash' ? BASH_COMMAND_SCHEMA : Object.keys(tool.schema).length ? tool.schema : { type: "object", properties: { args: { type: "string" } } }) as never,
       async execute(callID: string, args: Record<string, unknown>, signal, update, extensionContext) {
+        let executionStarted=false;
+        try {
         const spec = tool.exec;
         const timeout = Math.min(Math.max(Number(spec["timeout_ms"]) || 30_000, 100), 300_000);
         const check = async (toolName: string, input: Record<string, unknown>) => {
           signal?.throwIfAborted();
+          await assertCommandGate(ctx.db,ctx,{toolName:tool.key,toolCallId:callID,args:input,signal});
           const decision = await guard?.({ toolName, toolCallId: callID, args: input, signal });
           if (decision?.block) throw new Error(decision.reason ?? "当前执行已停止");
           await assertToolBinding(ctx.db, ctx.role, tool.key, tool.registrationId);
@@ -56,14 +60,15 @@ export async function customWorkerTools(ctx: ToolRunContext, cwd: string, guard?
           let method = String(spec["method"] ?? "GET").toUpperCase();
           let body = spec["body"] === undefined || spec["body"] === "" ? undefined : renderToolTemplate(typeof spec["body"] === "string" ? spec["body"] : JSON.stringify(spec["body"]), args);
           const combined = signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout);
-          const result=await evidenceRequest(ctx,{url,method,headers,body},combined,input=>check(tool.key,{...args,...input}));
+          const result=await evidenceRequest(ctx,{url,method,headers,body},combined,async input=>{await check(tool.key,{...args,...input});executionStarted=true;});
           return {content:[{type:'text' as const,text:clampOutput(JSON.stringify(result))}],isError:result.status>=400,details:undefined};
         }
         if (tool.kind === "script") {
           const code = String(spec["code"] ?? "");
           if (!code.trim()) throw new Error("脚本 code 为空");
           const python=pythonInterpreter(await ctx.db.platform().getSetting('python_interpreter')??'');
-          await check('bash',{custom_tool:tool.key});
+          await check('bash',{custom_tool:tool.key,code,arguments:args});
+          executionStarted=true;
           const result=await runProgram(python,['-c',code],{cwd,env,signal,timeoutMs:timeout,input:JSON.stringify(args)});
           return {content:[{type:'text' as const,text:clampOutput(result.output)}],isError:result.exitCode!==0,details:undefined};
         }
@@ -77,6 +82,7 @@ export async function customWorkerTools(ctx: ToolRunContext, cwd: string, guard?
         }
         const shell = customBashExecutor(cwd,bashEnv);
         try {
+          executionStarted=true;
           return await shell.execute(callID, { command, timeout: bashTimeout(spec.timeout_ms) / 1000 }, signal, update, extensionContext);
         } catch (error) {
           // Custom names are not the native "bash" name recognized by the journal.
@@ -84,6 +90,10 @@ export async function customWorkerTools(ctx: ToolRunContext, cwd: string, guard?
           if (ctx.signal?.aborted || signal?.aborted || !isBashTimeout(error)) throw error;
           return { isError: true, content: [{ type: 'text' as const, text: error.message + '\n\n命令超时；以上为已捕获的部分输出。此前步骤可能已经执行，重试前先核对已有结果。' }],
             details: { outcome: 'timeout', partial: true, side_effects: 'unknown' } };
+        }
+        } catch(error) {
+          if(!(error instanceof GateBlockedError))throw error;
+          return {isError:true,content:[{type:'text' as const,text:executionStarted?error.message.replace('本次调用未执行；','本次受检操作未执行；')+' 此工具此前部分操作可能已执行，请先核对流量和结果。':error.message}],details:{outcome:'gate_blocked',side_effects:executionStarted?'unknown':'none'}};
         }
       },
     }), [registration]: tool.registrationId }) as RegisteredCustomTool);

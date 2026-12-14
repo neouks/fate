@@ -43,7 +43,7 @@ export async function evidenceRequest(ctx:ToolRunContext,input:EvidenceRequestIn
   const host=target.hostname.replace(/^\[|\]$/g,''),port=Number(target.port)||(target.protocol==='https:'?443:80);
   if(ctx.networkTargets!==undefined&&!ctx.networkTargets.some(t=>t.host.replace(/^\[|\]$/g,'')===host.toLowerCase()&&(t.port===null||t.port===port)))throw new Error('请求或重定向超出本次定向复测范围');
   await ctx.hooks.assertOwnership?.(ctx.db);
-  await check?.({url,method,body});
+  await check?.({url,method,headers,body});
   let exchange:Awaited<ReturnType<typeof openRecordedResponse>>|undefined;
   const capture=captureBody(),requestCapture=captureBody(),requestBody=body===undefined?undefined:Buffer.from(body);
   if(requestBody)requestCapture.append(requestBody);

@@ -28,6 +28,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // 以本目录为 schema 与兼容迁移的唯一数据源。
 const humanInputSQL=readFileSync(path.join(__dirname,'sql','human-input.sql'),'utf8');
+const commandGateSQL=readFileSync(path.join(__dirname,'sql','command-gate.sql'),'utf8');
 const schemaSQL = readFileSync(path.join(__dirname, "sql", "schema.sql"), "utf8");
 const dictionariesSQL=readFileSync(path.join(__dirname,'sql','dictionaries.sql'),'utf8');
 const retirementSQL = readFileSync(path.join(__dirname, 'sql', 'retire-approvals.sql'), 'utf8');
@@ -235,7 +236,7 @@ export async function openDatabase(): Promise<Database> {
     try {
       await prepareToolOutputAccessMigration(client);
       // 无参数的 query 走简单查询协议，支持单次执行整份多语句 schema。
-      const ddl = retirementSQL + "\n" + schemaSQL+'\n'+dictionariesSQL+'\n'+streamStorageSQL+'\n'+usageSQL+'\n'+turnReadSQL+'\n'+turnFileChangesSQL+'\n'+taskFileCleanupsSQL+'\n'+usageRollupSQL+'\n'+usageLegacySQL+'\n'+activityRollupSQL+'\n'+toolCallRollupSQL+'\n'+customToolUsageSQL+'\n'+nativeResponseRollupSQL+'\n'+nativeRangeRollupSQL+'\n'+activityOutboxSQL+'\n'+plannerRoundsSQL+'\n'+reproductionSQL+'\n'+graphMaintenanceSQL+'\n'+intentWorkIndexSQL+'\n'+plannerContextDeltasSQL+'\n'+plannerHistorySQL+'\n'+agentHistorySQL+'\n'+graphProjectionSQL+'\n'+assetContextSQL+'\n'+contextSearchSQL+'\n'+goalIntegritySQL+'\n'+resourceUsageSQL+'\n'+findingAmendmentsSQL+'\n'+humanInputSQL;
+      const ddl = retirementSQL + "\n" + schemaSQL+'\n'+dictionariesSQL+'\n'+streamStorageSQL+'\n'+usageSQL+'\n'+turnReadSQL+'\n'+turnFileChangesSQL+'\n'+taskFileCleanupsSQL+'\n'+usageRollupSQL+'\n'+usageLegacySQL+'\n'+activityRollupSQL+'\n'+toolCallRollupSQL+'\n'+customToolUsageSQL+'\n'+nativeResponseRollupSQL+'\n'+nativeRangeRollupSQL+'\n'+activityOutboxSQL+'\n'+plannerRoundsSQL+'\n'+reproductionSQL+'\n'+graphMaintenanceSQL+'\n'+intentWorkIndexSQL+'\n'+plannerContextDeltasSQL+'\n'+plannerHistorySQL+'\n'+agentHistorySQL+'\n'+graphProjectionSQL+'\n'+assetContextSQL+'\n'+contextSearchSQL+'\n'+goalIntegritySQL+'\n'+resourceUsageSQL+'\n'+findingAmendmentsSQL+'\n'+humanInputSQL+'\n'+commandGateSQL;
       for (let attempt = 0; ; attempt++) {
         try {
           await client.query(ddl);

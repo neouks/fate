@@ -57,6 +57,7 @@ export const sidebarItems: NavGroup[] = [
     items: [
       { title: "Skill", url: SYSTEM_PAGE_PATHS.skills, icon: Sparkles },
       { title: "工具", url: SYSTEM_PAGE_PATHS.tools, icon: Wrench },
+      { title: "门禁拦截", url: "/system/command-gate", icon: ShieldCheck },
       { title: "MCP", url: SYSTEM_PAGE_PATHS.mcp, icon: Plug },
       { title: "字典", url: "/system/dictionaries", icon: BookOpen },
     ],
