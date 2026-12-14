@@ -1,3 +1,4 @@
+import {parseTaskGateMode,type TaskGateMode} from '../safety/task-gate-policy.js';
 import {COMBINED_GOALS_POLICY} from './goals-bootstrap.js';
 // 任务注册表 store：CreateTask 事务、生命周期状态迁移、FIFO 准入队列、execution_mode 读写。
 // 忠实平移自 Go 版 db/tasks.go（CreateTaskWithOptions/SetStatus/SetTerminalStatusGuarded/
@@ -49,6 +50,7 @@ export class TaskLifecycleConflictError extends Error {
 
 export interface Task {
   execution_mode: string;
+  command_gate_mode?: TaskGateMode|null;
   id: number;
   name: string;
   category_id?: number | null;
@@ -87,6 +89,7 @@ export interface TaskCreateOptions {
   companyIDs?: number[];
   seedFirstIntent?: boolean;
   executionMode?: "managed" | "manual";
+  commandGateMode?: TaskGateMode;
   name?: string;
   categoryID?: number | null;
   sourceTaskIDs?: number[];
@@ -111,7 +114,7 @@ export interface TaskAdmissionCommit {
 
 const TASK_COLS = `id, COALESCE(name,'') AS name, category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),'') AS category_name,
-description, goal, goal_operator, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,'') AS queue_mode, llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,'') AS parent_ref, pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0) AS timeout_seconds, COALESCE(plan_heartbeat_seconds,300) AS plan_heartbeat_seconds, COALESCE(coverage_enabled,true) AS coverage_enabled, first_run_at, deadline_at, execution_mode`;
+description, goal, goal_operator, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,'') AS queue_mode, llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,'') AS parent_ref, pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0) AS timeout_seconds, COALESCE(plan_heartbeat_seconds,300) AS plan_heartbeat_seconds, COALESCE(coverage_enabled,true) AS coverage_enabled, first_run_at, deadline_at, execution_mode, command_gate_mode`;
 
 function iso(v: unknown): string | null {
   if (v === null || v === undefined) return null;
@@ -150,6 +153,7 @@ function mapTask(row: Record<string, unknown>, sourceTaskIDs: number[] = []): Ta
     plan_heartbeat_seconds: Number(row["plan_heartbeat_seconds"] ?? 300),
     coverage_enabled: row["coverage_enabled"] !== false,
     execution_mode: String(row["execution_mode"] ?? EXECUTION_MANAGED),
+    command_gate_mode:row.command_gate_mode==null?null:parseTaskGateMode(row.command_gate_mode),
   };
 }
 
@@ -197,6 +201,7 @@ export class TaskStore {
   }
 
   async createTaskWithOptions(description: string, goal: string, opts: TaskCreateOptions): Promise<Task> {
+    const commandGateMode=parseTaskGateMode(opts.commandGateMode);
     const sourceTaskIDs = opts.sourceTaskIDs ?? [];
     if (sourceTaskIDs.length > MAX_TASK_SOURCE_COUNT) {
       throw new Error(`too many source tasks: got ${sourceTaskIDs.length}, maximum is ${MAX_TASK_SOURCE_COUNT}`);
@@ -298,6 +303,7 @@ export class TaskStore {
       await tx.query(`INSERT INTO exploration_anchors(node_id,asset_id)
         SELECT n.id,l.asset_id FROM exploration_nodes n CROSS JOIN task_asset_links l
         WHERE n.exploration_id=$1 AND n.state='origin' AND l.task_id=$2 ON CONFLICT DO NOTHING`,[expID,taskID]);
+      await tx.query('UPDATE tasks SET command_gate_mode=$2 WHERE id=$1',[taskID,commandGateMode]);
       if(opts.executionMode==='manual')await tx.query("UPDATE tasks SET execution_mode='manual' WHERE id=$1",[taskID]);
       if(opts.seedFirstIntent){
         const origin=await scoped.exploration(expID).originFactID();
@@ -308,6 +314,7 @@ export class TaskStore {
       await tx.commit();
       return {
         execution_mode: opts.executionMode ?? EXECUTION_MANAGED,
+        command_gate_mode:commandGateMode,
         id: taskID,
         name: opts.name ?? "",
         category_id: opts.categoryID ?? null,

@@ -1,3 +1,4 @@
+import {parseTaskGateMode} from './task-gate-policy.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFileSync} from 'node:fs';
@@ -10,6 +11,11 @@ import {evaluateGate,DEFAULT_GATE_CONFIG,validateGateConfig} from './command-gat
 import {parseReviewVerdict,DEFAULT_REVIEW_CONFIG,type Reviewer} from './command-review.js';
 import {checkCommandGate,completeGateCalls,finishGateRuntime,decideGateApproval} from './command-gate.js';
 import {registerCommandGateRoutes} from '../http/routes/command-gate.js';
+test('task creation validates three modes and defaults to block',()=>{
+ assert.equal(parseTaskGateMode(undefined),'block');
+ for(const mode of ['block','off','ask'])assert.equal(parseTaskGateMode(mode),mode);
+ for(const invalid of [null,true,false,'allow','disabled',0,{}])assert.throws(()=>parseTaskGateMode(invalid),{statusCode:400});
+});
 test('dangerous SQL, NoSQL, encoded commands and HTTP writes are blocked',()=>{
  for(const [toolName,args] of [
  ['bash',{command:'mysql -e "DROP DATABASE production"'}],['bash',{command:'redis-cli FLUSHALL'}],['bash',{command:'mongosh --eval "db.dropDatabase()"'}],
@@ -79,6 +85,36 @@ test('persistent review and execution audit',{skip:process.env.FATE_TEST_POSTGRE
  await t.test('audit write failure blocks instead of executing',async()=>{
  await db.query('ALTER TABLE command_gate_events RENAME TO gate_events_backup');
  try{assert.equal((await checkCommandGate(db,scope,input(),verdict('allow')))?.block,true);}finally{await db.query('ALTER TABLE gate_events_backup RENAME TO command_gate_events');}
+ });
+ await t.test('task modes persist and override global switch without affecting other tasks',async()=>{
+ assert.equal((await db.query('SELECT command_gate_mode FROM tasks WHERE id=1')).rows[0].command_gate_mode,null);
+ await db.query("INSERT INTO tasks(id,name) VALUES(2,'new');INSERT INTO tasks(id,name,command_gate_mode) VALUES(3,'off','off'),(4,'ask','ask')");
+ assert.equal((await db.query('SELECT command_gate_mode FROM tasks WHERE id=2')).rows[0].command_gate_mode,'block');
+ const runtime=randomUUID();await db.query("INSERT INTO runtime_role_configs VALUES($1,NULL,now()+interval '1 hour')",[runtime]);
+ await db.query('UPDATE command_gate_config SET config=$1,revision=revision+1',[JSON.stringify({...DEFAULT_GATE_CONFIG,enabled:false,review:{...DEFAULT_REVIEW_CONFIG,enabled:false}})]);
+ const danger=()=>({...input(),args:{command:'mysql -e "DROP DATABASE production"'}});
+ const blockScope={...scope,taskID:2,runtimeID:runtime},askScope={...blockScope,taskID:4},offScope={...blockScope,taskID:3};
+ assert.equal((await checkCommandGate(db,blockScope,danger(),verdict('allow')))?.block,true);
+ assert.equal((await latest()).task_mode,'block');
+ let reviews=0;
+ const reviewer:Reviewer=async()=>{reviews++;throw new Error('must not run');};
+ const before=(await latest()).id;
+ assert.equal(await checkCommandGate(db,offScope,danger(),reviewer),undefined);
+ assert.equal(reviews,0);assert.equal((await latest()).id,before);
+ // Off skips even a missing global config; it does not weaken other tasks.
+ await db.query('ALTER TABLE command_gate_config RENAME TO saved_gate_config');
+ try{assert.equal(await checkCommandGate(db,offScope,danger(),reviewer),undefined);assert.equal((await checkCommandGate(db,blockScope,danger(),reviewer))?.block,true);}finally{await db.query('ALTER TABLE saved_gate_config RENAME TO command_gate_config');}
+ let executed=false;
+ const run=checkCommandGate(db,askScope,danger(),reviewer).then(r=>{executed=!r?.block;return r;});
+ const e=await pending();assert.equal(executed,false);assert.equal(reviews,0);assert.equal(e.task_mode,'ask');assert.equal(e.source,'rule');
+ await decideGateApproval(db,e.id,true);assert.equal(await run,undefined);assert.equal(executed,true);
+ const denied=checkCommandGate(db,askScope,danger(),reviewer);const d=await pending();await decideGateApproval(db,d.id,false);assert.equal((await denied)?.block,true);
+ assert.equal(await checkCommandGate(db,askScope,input(),verdict('allow')),undefined);
+ assert.equal((await checkCommandGate(db,blockScope,input(),verdict('ask')))?.block,true);
+ const inferred=checkCommandGate(db,askScope,input(),verdict('deny'));const m=await pending();await decideGateApproval(db,m.id,false);assert.equal((await inferred)?.block,true);
+ assert.equal((await checkCommandGate(db,askScope,{...input(),args:{command:'x'.repeat(600000)}},reviewer))?.block,true);
+ assert.equal((await latest()).decision,'deny');
+ await configure();
  });
  await t.test('missing configuration fails closed',async()=>{await db.query('DELETE FROM command_gate_config');assert.equal((await checkCommandGate(db,scope,input(),verdict('allow')))?.block,true);});
 });

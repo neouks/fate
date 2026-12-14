@@ -1,4 +1,5 @@
 "use client";
+import { taskGateLabels, type TaskGateMode } from "@/lib/task-gate-policy";
 
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -145,6 +146,7 @@ export function ReviewSettings({
   );
 }
 type Audit = {
+  task_mode?: TaskGateMode | null;
   id: string;
   created_at: string;
   role: string;
@@ -308,7 +310,7 @@ export function ReviewAudit({ rules }: { rules: { id: string; name: string }[] }
                 </Badge>
                 <span>
                   {item.tool_name} · {item.role}
-
+                  {item.task_mode ? ` · ${taskGateLabels[item.task_mode]}` : ""}
                 </span>
               </div>
               <p className="text-sm text-muted-foreground">
@@ -355,8 +357,8 @@ export function ReviewAudit({ rules }: { rules: { id: string; name: string }[] }
                 </p>
                 <p className="break-words">{detail.reason}</p>
                 <p className="break-all text-xs text-muted-foreground">
-                  调用 ID：{detail.tool_call_id} · 配置版本：{detail.revision}
-                  模型：{detail.model || "—"} ·
+                  调用 ID：{detail.tool_call_id} · 配置版本：{detail.revision} · 任务策略：
+                  {detail.task_mode ? taskGateLabels[detail.task_mode] : "全局配置"} · 模型：{detail.model || "—"} ·
                   SHA-256：
                   {detail.input_sha256}
                 </p>

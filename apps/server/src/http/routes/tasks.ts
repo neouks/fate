@@ -1,3 +1,4 @@
+import {parseTaskGateMode} from '../../safety/task-gate-policy.js';
 import {registerHumanInputRoutes} from './human-input.js';
 import {registerGoalAcceptanceRoutes} from './goal-acceptance.js';
 import {taskListUsage} from '../../db/usage-ledger.js';
@@ -133,6 +134,7 @@ export function registerTaskRoutes(app: FastifyInstance): void {
       assetIDs: Array.isArray(b.asset_ids) ? b.asset_ids.map(Number) : undefined,
       companyIDs: Array.isArray(b.company_ids) ? b.company_ids.map(Number) : undefined,
       seedFirstIntent: b.seed_first_intent === true,
+      commandGateMode:parseTaskGateMode(b.command_gate_mode),
       executionMode: b.execution_mode === 'manual' ? 'manual' : 'managed',
       llmProfileIDs,
       timeoutSeconds: Math.max(0, Number(b["timeout_seconds"]) || 0),

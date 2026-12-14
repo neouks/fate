@@ -29,3 +29,8 @@ ALTER TABLE command_gate_events ADD COLUMN IF NOT EXISTS execution_status TEXT N
 ALTER TABLE command_gate_events ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS command_gate_pending ON command_gate_events(status,expires_at) WHERE status='pending';
 CREATE INDEX IF NOT EXISTS command_gate_call ON command_gate_events(runtime_id,tool_call_id);
+
+-- Existing tasks retain NULL (global policy); only newly inserted tasks default to block.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS command_gate_mode TEXT CHECK(command_gate_mode IN ('block','off','ask'));
+ALTER TABLE tasks ALTER COLUMN command_gate_mode SET DEFAULT 'block';
+ALTER TABLE command_gate_events ADD COLUMN IF NOT EXISTS task_mode TEXT;

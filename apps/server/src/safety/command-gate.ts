@@ -1,3 +1,4 @@
+import {taskGateMode,type TaskGateMode} from './task-gate-policy.js';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {createHash} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -16,19 +17,19 @@ export async function readGateConfig(db:Database):Promise<{revision:number;confi
  return {revision:row.revision,config:validateGateConfig(row.config)};
 }
 const blocked=(reason:string)=>({block:true as const,reason:`【Fate 平台管控·非目标防御】${reason}。本次调用未执行；不得改换通道或编码绕过。`});
-async function saveEvent(db:Database,scope:GateAttribution,input:ToolGuardContext,revision:number,match:GateMatch|undefined,result:ReviewResult|undefined,config:GateConfig){
+async function saveEvent(db:Database,scope:GateAttribution,input:ToolGuardContext,revision:number,match:GateMatch|undefined,result:ReviewResult|undefined,config:GateConfig,mode:TaskGateMode|null){
  const verdict=result?.verdict;
- const decision=verdict?.decision??'deny',status=decision==='ask'?'pending':decision==='allow'?'allowed':'denied';
+ const decision=mode==='block'&&verdict?.decision==='ask'?'deny':mode==='ask'&&!match?.technical&&(!!match||verdict?.decision==='deny')?'ask':verdict?.decision??'deny',status=decision==='ask'?'pending':decision==='allow'?'allowed':'denied';
  const reason=match?.reason??[verdict?.operation,verdict?.consequence,verdict?.basis].filter(Boolean).join('；');
  const audit=result?{...result,policy:effectiveReviewPrompt(config.review??DEFAULT_REVIEW_CONFIG),policy_sha256:createHash('sha256').update(effectiveReviewPrompt(config.review??DEFAULT_REVIEW_CONFIG)).digest('hex')}:{rule:config.rules.find(r=>r.id===match?.id)??BUILTIN_GATE_RULES.find(r=>r.id===match?.id)??match};
  const row=await db.query(`INSERT INTO command_gate_events(task_id,conversation_id,intent_id,role,tool_name,tool_call_id,
-  rule_id,rule_name,reason,scope,revision,input_sha256,source,decision,status,runtime_id,input,review,profile_id,model,expires_at,execution_status)
+  rule_id,rule_name,reason,scope,revision,input_sha256,source,decision,status,runtime_id,input,review,profile_id,model,expires_at,execution_status,task_mode)
   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18::jsonb,$19,$20,
-  CASE WHEN $14='ask' THEN clock_timestamp()+$21*interval '1 second' ELSE NULL END,$22) RETURNING id`,
+  CASE WHEN $14='ask' THEN clock_timestamp()+$21*interval '1 second' ELSE NULL END,$22,$23) RETURNING id`,
   [scope.taskID||null,scope.conversationID??null,scope.intentID??null,scope.role,input.toolName,input.toolCallId,
    match?.id??'model-review',match?.name??'模型审查',reason,match?.scope??'arguments',revision,createHash('sha256').update(JSON.stringify(input.args)).digest('hex'),
    result?'model':'rule',decision,status,scope.runtimeID??null,match?.id==='inspection-limit'?null:JSON.stringify(input.args),JSON.stringify(audit),result?.profileID??null,result?.model??null,
-   config.review?.askTimeoutSeconds??300,decision==='allow'?(scope.runtimeID?'awaiting_result':'unknown'):'not_executed']);
+   config.review?.askTimeoutSeconds??300,decision==='allow'?(scope.runtimeID?'awaiting_result':'unknown'):'not_executed',mode]);
  return {id:String(row.rows[0]!.id),reason,decision};
 }
 export async function expireGateApprovals(db:Database){
@@ -57,9 +58,13 @@ async function awaitApproval(db:Database,id:string,signal?:AbortSignal){
 }
 /** Read fresh policy on every call. Review is isolated from the agent transcript. */
 export async function checkCommandGate(db:Database,scope:GateAttribution,input:ToolGuardContext,reviewer?:Reviewer) {
+ let mode:TaskGateMode|null;
+ try{mode=await taskGateMode(db,scope.taskID);}catch{return blocked('任务审计策略读取失败');}
+ if(mode==='off')return;
  let state:{revision:number;config:GateConfig};
  try{state=await readGateConfig(db);}catch{return blocked('门禁配置读取或校验失败，请检查门禁服务');}
- const {config,revision}=state;
+ const {revision}=state;
+ const config=mode?{...state.config,enabled:true,review:{...(state.config.review??DEFAULT_REVIEW_CONFIG),enabled:true,failAction:mode==='ask'?'ask' as const:'deny' as const}}:state.config;
  const originalArgs=input.args;
  const originalDigest=createHash('sha256').update(JSON.stringify(originalArgs)).digest('hex');
  input={...input,args:structuredClone(originalArgs)};
@@ -86,7 +91,7 @@ export async function checkCommandGate(db:Database,scope:GateAttribution,input:T
   }
   if(!match&&!result)return;
   input.signal?.throwIfAborted();
-  const event=await saveEvent(db,scope,input,revision,match,result,config);
+  const event=await saveEvent(db,scope,input,revision,match,result,config,mode);
   if(event.decision==='deny')return blocked(`门禁已拦截：${event.reason}`);
   if(event.decision==='ask'){
    scope.onReview?.();
@@ -97,6 +102,7 @@ export async function checkCommandGate(db:Database,scope:GateAttribution,input:T
 
   }
   const latest=await readGateConfig(db);
+  if(await taskGateMode(db,scope.taskID)!==mode)return blocked('任务审计策略已变化，请重新提交');
   if(latest.revision!==revision)return blocked('审查期间配置已变更，请重新提交');
   input.signal?.throwIfAborted();
   if(createHash('sha256').update(JSON.stringify(originalArgs)).digest('hex')!==originalDigest)return blocked('审查期间工具参数发生变化，请重新提交');

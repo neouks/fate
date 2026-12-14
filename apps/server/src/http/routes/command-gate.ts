@@ -32,7 +32,7 @@ export function registerCommandGateRoutes(app:FastifyInstance){
     if(status&&!['pending','allowed','denied','timeout','cancelled'].includes(status))return reply.code(400).send({error:'无效状态'});
     const filter=`WHERE ($5='' OR e.status=$5) AND ($1='' OR strpos(lower(e.tool_name||' '||e.role||' '||e.rule_name),lower($1))>0)
       AND ($2='' OR e.rule_id=$2)`;
-    const items=await app.db.query(`SELECT e.id,e.created_at,e.task_id,e.conversation_id,e.role,e.tool_name,e.tool_call_id,e.rule_id,e.rule_name,e.reason,e.revision,e.source,e.decision,e.status,e.execution_status,e.profile_id,e.model,e.expires_at,t.name AS task_name,c.title AS conversation_title FROM command_gate_events e
+    const items=await app.db.query(`SELECT e.id,e.created_at,e.task_id,e.conversation_id,e.role,e.tool_name,e.tool_call_id,e.rule_id,e.rule_name,e.reason,e.revision,e.source,e.decision,e.status,e.execution_status,e.task_mode,e.profile_id,e.model,e.expires_at,t.name AS task_name,c.title AS conversation_title FROM command_gate_events e
       LEFT JOIN tasks t ON t.id=e.task_id LEFT JOIN conversations c ON c.id=e.conversation_id
       ${filter} ORDER BY e.id DESC LIMIT $3 OFFSET $4`,[search,rule,size,(page-1)*size,status]);
     const total=await app.db.query(`SELECT count(*)::int AS count FROM command_gate_events e ${filter.replaceAll('$5','$3')}`,[search,rule,status]);

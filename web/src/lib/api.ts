@@ -240,12 +240,14 @@ export const api = {
     seedFirstIntent?: boolean;
     planHeartbeatSeconds?: number;
     coverageEnabled?: boolean;
+    commandGateMode?: import("./task-gate-policy").TaskGateMode;
   }) =>
     post<Task>("/tasks", {
       name: input.name ?? "",
       category_id: input.categoryId ?? null,
       description: input.description,
       goal: input.goal,
+      command_gate_mode: input.commandGateMode ?? "block",
       goal_operator: input.goalOperator ?? "AND",
       llm_profile_ids: input.llmProfileIds ?? [],
       source_task_ids: input.sourceTaskIds ?? [],

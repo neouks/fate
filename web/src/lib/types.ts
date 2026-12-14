@@ -5,6 +5,7 @@ export type TaskStatus = "created" | "queued" | "running" | "pausing" | "paused"
 export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
 
 export interface Task {
+  command_gate_mode?: import("./task-gate-policy").TaskGateMode | null;
   goal_operator?: GoalOperator;
   execution_mode?: "managed" | "manual";
   id: string;

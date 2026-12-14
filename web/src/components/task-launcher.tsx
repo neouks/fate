@@ -1,5 +1,7 @@
 "use client";
 
+import { taskGateLabels, taskGateDescriptions, type TaskGateMode } from "@/lib/task-gate-policy";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { GoalCompletionControl } from "@/components/goal-completion-control";
 import { InputGroup, InputGroupAddon, InputGroupTextarea } from "@/components/ui/input-group";
 import type { GoalOperator } from "@/lib/types";
@@ -425,6 +427,7 @@ export function TaskLauncher() {
   const [timeoutMin, setTimeoutMin] = React.useState(""); // 任务级超时(分钟);空/0 = 不限时
   const [heartbeatMin, setHeartbeatMin] = React.useState("10"); // planner 心跳(分钟);默认10,下限10(与后端一致)
   const [seedFirstIntent, setSeedFirstIntent] = React.useState(false); // 创建时下发种子意图,worker 免等首轮 planner 直接开跑;默认关闭,走标准先规划再执行
+  const [commandGateMode, setCommandGateMode] = React.useState<TaskGateMode>("block");
   const [goalOperator, setGoalOperator] = React.useState<GoalOperator>("AND");
   const [coverageEnabled, setCoverageEnabled] = React.useState(true); // 资产覆盖度功能;默认开。关闭=不计算/展示覆盖度、不累积范围、隐藏范围类工具(company 关联不受影响)
   // 方式1 文件上传:建任务前把文件暂存到 drafts/<draftId>/uploads/,拿回绝对路径追加进描述。
@@ -526,6 +529,7 @@ export function TaskLauncher() {
         planHeartbeatSeconds: heartbeatSec,
         coverageEnabled,
         goalOperator,
+        commandGateMode,
       });
       toast.success("任务已创建");
       router.push(`/function/tasks/detail?id=${task.id}&tab=sessions&section=chat`);
@@ -564,7 +568,10 @@ export function TaskLauncher() {
         </header>
         <form
           aria-label="新建任务"
-          onSubmit={(event) => { event.preventDefault(); void createTask(); }}
+          onSubmit={(event) => {
+            event.preventDefault();
+            void createTask();
+          }}
           onKeyDown={handleFormKeys}
         >
           <fieldset disabled={creating} className="min-w-0">
@@ -640,7 +647,11 @@ export function TaskLauncher() {
                       onValueChange={setLLMProfileIDs}
                       inputId="llm-profiles"
                     />
-                    {loadingOptions && <p role="status" className="text-sm text-muted-foreground">正在读取配置…</p>}
+                    {loadingOptions && (
+                      <p role="status" className="text-sm text-muted-foreground">
+                        正在读取配置…
+                      </p>
+                    )}
                     {optionsError && (
                       <p role="alert" className="text-sm text-destructive">
                         {optionsError}
@@ -651,6 +662,30 @@ export function TaskLauncher() {
                     )}
                     <FieldDescription>
                       按列表顺序故障转移；第一项为当前配置，仅在明确额度不足时切换下一项。
+                    </FieldDescription>
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="task-command-gate">模型审计拦截策略</FieldLabel>
+                    <Select
+                      value={commandGateMode}
+                      onValueChange={(v) => setCommandGateMode(v as TaskGateMode)}
+                      disabled={creating}
+                    >
+                      <SelectTrigger id="task-command-gate" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectGroup>
+                          {(Object.keys(taskGateLabels) as TaskGateMode[]).map((mode) => (
+                            <SelectItem key={mode} value={mode}>
+                              {taskGateLabels[mode]}
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
+                      </SelectContent>
+                    </Select>
+                    <FieldDescription>
+                      {taskGateDescriptions[commandGateMode]} 本任务的选择优先于全局门禁开关。
                     </FieldDescription>
                   </Field>
                 </FieldGroup>
@@ -701,7 +736,9 @@ export function TaskLauncher() {
                   </div>
                 )}
                 {submitError && (
-                  <p role="alert" className="text-sm text-destructive">{submitError}</p>
+                  <p role="alert" className="text-sm text-destructive">
+                    {submitError}
+                  </p>
                 )}
               </CardContent>
               <CardFooter className="flex-wrap justify-between gap-x-4 gap-y-2">
@@ -756,7 +793,9 @@ export function TaskLauncher() {
           draftGoal={goal}
           disabled={creating || uploading}
           onApply={(template) => {
-            setDescription(attachments.length ? appendUploads(template.description, attachments) : template.description);
+            setDescription(
+              attachments.length ? appendUploads(template.description, attachments) : template.description,
+            );
             setGoal(template.goal);
             document.getElementById("description")?.focus({ preventScroll: true });
           }}

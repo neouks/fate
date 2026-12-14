@@ -6,6 +6,7 @@ import { BrainIcon, GaugeIcon, PaletteIcon, ArchiveIcon, ArrowUpRightIcon, Chevr
 import { toast } from "sonner";
 import { SettingsDialog, SettingsPanel } from "@/components/settings-dialog";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
+import { Card, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { FieldSet, FieldLegend, FieldDescription, Field, FieldLabel } from "@/components/ui/field";
@@ -13,6 +14,7 @@ import { Collapsible, CollapsibleTrigger, CollapsibleContent } from "@/component
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Spinner } from "@/components/ui/spinner";
 import { AppearancePreferences } from "../../../_components/sidebar/layout-controls";
+import { taskGateLabels, taskGateDescriptions } from "@/lib/task-gate-policy";
 import { ExecutionControl } from "./execution-control";
 import { api } from "@/lib/api";
 import { settingsProfiles, taskModelSelection } from "@/lib/task-model-settings";
@@ -82,10 +84,13 @@ export function TaskSettings({
       links={
         <>
           <p className="settings-kicker">平台管理</p>
-          <Button variant="ghost" onClick={() => {
-            onClose();
-            openSystemSettings("llm");
-          }}>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              onClose();
+              openSystemSettings("llm");
+            }}
+          >
             模型配置
             <ArrowUpRightIcon data-icon="inline-end" />
           </Button>
@@ -201,7 +206,21 @@ export function TaskSettings({
         <p className="text-muted-foreground">
           托管模式由 Planner 自动规划；手工模式由用户或主 Agent 下发意图。切换不会改变当前意图的授权。
         </p>
-        <ExecutionControl task={task} onUpdated={onUpdated} />
+        <div className="flex flex-col gap-4">
+          <ExecutionControl task={task} onUpdated={onUpdated} />
+          <Card>
+            <CardHeader>
+              <CardTitle>
+                模型审计拦截策略：{task.command_gate_mode ? taskGateLabels[task.command_gate_mode] : "沿用全局配置"}
+              </CardTitle>
+              <CardDescription>
+                {task.command_gate_mode
+                  ? taskGateDescriptions[task.command_gate_mode]
+                  : "此任务创建于任务级策略上线前，继续沿用全局门禁与模型审查设置。"}
+              </CardDescription>
+            </CardHeader>
+          </Card>
+        </div>
       </SettingsPanel>
       <SettingsPanel value="appearance">
         <AppearancePreferences />
