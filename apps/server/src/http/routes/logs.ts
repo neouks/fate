@@ -32,14 +32,20 @@ export function registerLogRoutes(app:FastifyInstance){
  });
  app.get('/api/logs/stream',async(req,reply)=>{
   const q=req.query as {since?:string};let cursor=Math.max(0,Math.floor(Number(req.headers['last-event-id']??q.since)||0));
-  const buffered:LogLine[]=[];let replaying=true;
-  const send=(item:LogLine)=>{if(item.seq<=cursor)return;cursor=item.seq;if(!reply.raw.write(`id: ${item.seq}\ndata: ${JSON.stringify(item)}\n\n`))close();};
-  const listener=(item:LogLine)=>{if(replaying){if(buffered.length<1000)buffered.push(item);else close();}else send(item);};
+  const buffered:LogLine[]=[];let replaying=true,closed=false;
   let heartbeat:ReturnType<typeof setInterval>|undefined;
-  const close=()=>{if(heartbeat)clearInterval(heartbeat);logs.listeners.delete(listener);connections.delete(close);if(!reply.raw.writableEnded)reply.raw.end();};
-  reply.hijack();reply.raw.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive'});reply.raw.write(': connected\n\n');
-  connections.add(close);reply.raw.once('close',close);logs.listeners.add(listener);
-  try{const rows=(await app.db.query('SELECT * FROM server_logs WHERE id>$1 ORDER BY id DESC LIMIT 100',[cursor])).rows;for(const row of rows.reverse())send(line(row));replaying=false;for(const item of buffered)send(item);if(!reply.raw.writableEnded){heartbeat=setInterval(()=>{if(!reply.raw.write(': keepalive\n\n'))close();},15000);heartbeat.unref();}}
+  const close=(end=true)=>{if(closed)return;closed=true;if(heartbeat)clearInterval(heartbeat);logs.listeners.delete(listener);connections.delete(close);if(end&&!reply.raw.destroyed&&!reply.raw.writableEnded)reply.raw.end();};
+  const send=(item:LogLine)=>{
+   if(closed||item.seq<=cursor)return;
+   if(reply.raw.destroyed||reply.raw.writableEnded){close(false);return;}
+   cursor=item.seq;
+   if(!reply.raw.write(`id: ${item.seq}\ndata: ${JSON.stringify(item)}\n\n`))close();
+  };
+  const listener=(item:LogLine)=>{if(closed)return;if(replaying){if(buffered.length<1000)buffered.push(item);else close();}else send(item);};
+  reply.hijack();reply.raw.on('error',()=>{close(false);reply.raw.destroy();});reply.raw.once('close',()=>close(false));
+  connections.add(close);logs.listeners.add(listener);
+  reply.raw.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive'});reply.raw.write(': connected\n\n');
+  try{const rows=(await app.db.query('SELECT * FROM server_logs WHERE id>$1 ORDER BY id DESC LIMIT 100',[cursor])).rows;for(const row of rows.reverse()){if(closed)break;send(line(row));}replaying=false;for(const item of buffered){if(closed)break;send(item);}if(!closed){heartbeat=setInterval(()=>{if(closed)return;if(reply.raw.destroyed||reply.raw.writableEnded){close(false);return;}if(!reply.raw.write(': keepalive\n\n'))close();},15000);heartbeat.unref();}}
   catch{close();}
  });
 }

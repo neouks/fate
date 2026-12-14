@@ -52,7 +52,7 @@ class StreamClient {
    // disconnect leaves the last completed SSE id available for replay.
    const bytes=Buffer.from(text);
    for(let offset=0;offset<bytes.length;offset+=16384){
-     if(this.closed)throw new Error('closed');
+     if(this.closed||this.raw.destroyed||this.raw.writableEnded)throw new Error('closed');
      if(this.raw.writableLength>MAX_BUFFER){slowDisconnects++;this.raw.destroy();throw new Error('slow stream');}
      if(!this.raw.write(bytes.subarray(offset,offset+16384)))await new Promise<void>((resolve,reject)=>{
        const done=(error?:Error)=>{clearTimeout(timer);this.raw.off('drain',drain);this.raw.off('close',close);error?reject(error):resolve();};
@@ -172,7 +172,7 @@ class ActivityHub {
 }
 export async function serveActivityStream(db:Database,req:FastifyRequest,reply:FastifyReply,scope:StreamScope,scopeID:number){
  const query=req.query as Record<string,string|undefined>;
- reply.hijack();const raw=reply.raw,streams=connections.get(reply.server.server);streams?.add(raw);raw.on('close',()=>streams?.delete(raw));
+ reply.hijack();const raw=reply.raw,streams=connections.get(reply.server.server);streams?.add(raw);raw.on('close',()=>streams?.delete(raw));raw.on('error',()=>raw.destroy());
  raw.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache, no-transform',Connection:'keep-alive','X-Accel-Buffering':'no'});raw.flushHeaders();
  raw.write(': connected\n\nretry: 500\n\n');
  let map=hubs.get(db);if(!map){map=new Map();hubs.set(db,map);}const key=`${scope}:${scopeID}`;
