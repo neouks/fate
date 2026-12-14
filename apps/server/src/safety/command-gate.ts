@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import type {Database} from '../db/index.js';
 import type {ToolGuardContext} from '../pi/runner.js';
-import {evaluateGate,validateGateConfig,BUILTIN_GATE_RULES,type GateConfig,type GateMatch} from './command-gate-policy.js';
+import {evaluateGate,validateGateConfig,effectiveGateRules,type GateConfig,type GateMatch} from './command-gate-policy.js';
 import {modelReviewer,DEFAULT_REVIEW_CONFIG,effectiveReviewPrompt,type Reviewer,type ReviewResult} from './command-review.js';
 
 export interface GateAttribution {taskID?:number;conversationID?:number;intentID?:number;role:string;runtimeID?:string;onReview?:()=>void;onPending?:(id:string)=>Promise<void>;}
@@ -21,7 +21,7 @@ async function saveEvent(db:Database,scope:GateAttribution,input:ToolGuardContex
  const verdict=result?.verdict;
  const decision=mode==='block'&&verdict?.decision==='ask'?'deny':mode==='ask'&&!match?.technical&&(!!match||verdict?.decision==='deny')?'ask':verdict?.decision??'deny',status=decision==='ask'?'pending':decision==='allow'?'allowed':'denied';
  const reason=match?.reason??[verdict?.operation,verdict?.consequence,verdict?.basis].filter(Boolean).join('；');
- const audit=result?{...result,policy:effectiveReviewPrompt(config.review??DEFAULT_REVIEW_CONFIG),policy_sha256:createHash('sha256').update(effectiveReviewPrompt(config.review??DEFAULT_REVIEW_CONFIG)).digest('hex')}:{rule:config.rules.find(r=>r.id===match?.id)??BUILTIN_GATE_RULES.find(r=>r.id===match?.id)??match};
+ const audit=result?{...result,policy:effectiveReviewPrompt(config.review??DEFAULT_REVIEW_CONFIG),policy_sha256:createHash('sha256').update(effectiveReviewPrompt(config.review??DEFAULT_REVIEW_CONFIG)).digest('hex')}:{rule:effectiveGateRules(config).find(r=>r.id===match?.id)??match};
  const row=await db.query(`INSERT INTO command_gate_events(task_id,conversation_id,intent_id,role,tool_name,tool_call_id,
   rule_id,rule_name,reason,scope,revision,input_sha256,source,decision,status,runtime_id,input,review,profile_id,model,expires_at,execution_status,task_mode)
   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18::jsonb,$19,$20,

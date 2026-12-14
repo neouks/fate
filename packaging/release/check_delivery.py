@@ -32,6 +32,7 @@ def check_archive(archive, kind, starter, version):
                 'apps/server/src/safety/command-review.ts',
                 'apps/server/src/safety/task-gate-policy.ts',
                 'web/src/app/(main)/system/command-gate/audit-panel.tsx',
+                'web/src/app/(main)/system/command-gate/rules-panel.tsx',
                 'web/src/lib/task-gate-policy.ts',
                 'apps/server/src/agent/fixtures/series-exact/upstream.json',
                 'packaging/local/launcher.mjs', 'packaging/docker/Dockerfile',

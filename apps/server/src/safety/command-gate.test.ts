@@ -7,7 +7,7 @@ import pg from 'pg';
 import Fastify from 'fastify';
 import {Database} from '../db/index.js';
 import {postgresDSN} from '../config/index.js';
-import {evaluateGate,DEFAULT_GATE_CONFIG,validateGateConfig} from './command-gate-policy.js';
+import {evaluateGate,DEFAULT_GATE_CONFIG,validateGateConfig,BUILTIN_GATE_RULES,effectiveGateRules} from './command-gate-policy.js';
 import {parseReviewVerdict,DEFAULT_REVIEW_CONFIG,type Reviewer} from './command-review.js';
 import {checkCommandGate,completeGateCalls,finishGateRuntime,decideGateApproval} from './command-gate.js';
 import {registerCommandGateRoutes} from '../http/routes/command-gate.js';
@@ -25,6 +25,25 @@ test('dangerous SQL, NoSQL, encoded commands and HTTP writes are blocked',()=>{
  assert.equal(evaluateGate(DEFAULT_GATE_CONFIG,{toolName:'bash',args:{command:'printf hello'}}),undefined);
  assert.equal(evaluateGate(DEFAULT_GATE_CONFIG,{toolName:'write',args:{path:'report.md',content:'DROP DATABASE appears in evidence'}}),undefined);
  assert.equal(validateGateConfig(DEFAULT_GATE_CONFIG).review?.failAction,'deny');
+});
+test('builtin edits replace defaults, share priorities and preserve legacy switches',()=>{
+ const sql=BUILTIN_GATE_RULES.find(r=>r.id==='destructive-sql')!;
+ const original=JSON.stringify(BUILTIN_GATE_RULES);
+ const override={...sql,name:'业务红线',scope:'arguments' as const,match:'contains' as const,pattern:'RULE_EDIT_SENTINEL',reason:'新原因',tool:'BASH',priority:900};
+ const edited=validateGateConfig({...DEFAULT_GATE_CONFIG,builtinOverrides:[override]});
+ assert.equal(evaluateGate(edited,{toolName:'bash',args:{command:'DROP DATABASE business'}}),undefined);
+ assert.equal(evaluateGate(edited,{toolName:'bash',args:{command:'RULE_EDIT_SENTINEL'}})?.name,'业务红线');
+ assert.equal(evaluateGate(edited,{toolName:'http_request',args:{body:'RULE_EDIT_SENTINEL'}}),undefined);
+ assert.equal(JSON.stringify(BUILTIN_GATE_RULES),original);
+ assert.equal(evaluateGate({...edited,builtinOverrides:[]},{toolName:'bash',args:{command:'DROP DATABASE business'}})?.id,sql.id);
+ assert.equal(effectiveGateRules(validateGateConfig({...DEFAULT_GATE_CONFIG,disabledBuiltins:[sql.id]})).find(r=>r.id===sql.id)?.enabled,false);
+ const disabled=validateGateConfig({...DEFAULT_GATE_CONFIG,builtinOverrides:[{...override,enabled:false}]});
+ assert.equal(evaluateGate(disabled,{toolName:'bash',args:{command:'RULE_EDIT_SENTINEL'}}),undefined);
+ const custom={...override,id:'custom-override',priority:950};
+ assert.equal(evaluateGate({...edited,rules:[custom]},{toolName:'bash',args:{command:'RULE_EDIT_SENTINEL'}})?.id,custom.id);
+ for(const invalid of [[{...override,id:'not-a-builtin'}],[override,override],[{...override,pattern:'(',match:'regex'}]])
+  assert.throws(()=>validateGateConfig({...DEFAULT_GATE_CONFIG,builtinOverrides:invalid}),{statusCode:400});
+ assert.throws(()=>validateGateConfig({...DEFAULT_GATE_CONFIG,rules:[override]}),{statusCode:400});
 });
 test('only complete structured verdicts with unique fields are accepted',()=>{
  const good={decision:'deny',operation:'清空数据',consequence:'数据丢失',basis:'不可逆破坏'};
@@ -51,6 +70,24 @@ test('persistent review and execution audit',{skip:process.env.FATE_TEST_POSTGRE
  const latest=async()=>((await db.query('SELECT * FROM command_gate_events ORDER BY id DESC LIMIT 1')).rows[0]!);
  const pending=async()=>{for(let i=0;i<50;i++){const e=await latest();if(e?.status==='pending')return e;await new Promise(r=>setTimeout(r,20));}throw new Error('no pending');};
  await configure();
+ await t.test('builtin edits save, reload and control real gate decisions; test route is removed',async()=>{
+ const sql=BUILTIN_GATE_RULES.find(r=>r.id==='destructive-sql')!;
+ const row=(await db.query('SELECT revision FROM command_gate_config')).rows[0]!;
+ const edited={...DEFAULT_GATE_CONFIG,builtinOverrides:[{...sql,name:'可编辑内置 SQL',pattern:'API_EDIT_SENTINEL',reason:'已修改的拦截原因',priority:999}]};
+ const saved=await app.inject({method:'PUT',url:'/api/command-gate',payload:{revision:row.revision,config:edited}});
+ assert.equal(saved.statusCode,200,saved.body);
+ assert.equal(saved.json().config.builtinOverrides[0].pattern,'API_EDIT_SENTINEL');
+ assert.equal((await app.inject({method:'PUT',url:'/api/command-gate',payload:{revision:row.revision,config:edited}})).statusCode,409);
+ const current=(await db.query('SELECT config,revision FROM command_gate_config')).rows[0]!;
+ assert.equal((await checkCommandGate(db,scope,{...input(),args:{command:'API_EDIT_SENTINEL'}}))?.block,true);
+ const event=await latest();assert.equal(event.rule_name,'可编辑内置 SQL');assert.equal(event.review.rule.pattern,'API_EDIT_SENTINEL');
+ const restore=await app.inject({method:'PUT',url:'/api/command-gate',payload:{revision:current.revision,config:DEFAULT_GATE_CONFIG}});
+ assert.equal(restore.statusCode,200,restore.body);
+ assert.equal((await checkCommandGate(db,scope,{...input(),args:{command:'DROP DATABASE business'}}))?.block,true);
+ assert.equal((await latest()).rule_name,sql.name);
+ assert.equal((await app.inject({method:'POST',url:'/api/command-gate/test',payload:{}})).statusCode,404);
+ await configure();
+ });
  await t.test('rules skip model and execution, preserve exact input',async()=>{
  let reviews=0,executions=0;const cmd={...input(),args:{command:'mysql -e "DROP DATABASE production"'}};
  const r=await checkCommandGate(db,scope,cmd,async()=>{reviews++;throw new Error();});if(!r?.block)executions++;

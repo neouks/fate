@@ -1,5 +1,5 @@
 import type {FastifyInstance} from 'fastify';
-import {BUILTIN_GATE_RULES,evaluateGate,validateGateConfig} from '../../safety/command-gate-policy.js';
+import {BUILTIN_GATE_RULES,validateGateConfig} from '../../safety/command-gate-policy.js';
 import {readGateConfig,expireGateApprovals,decideGateApproval} from '../../safety/command-gate.js';
 
 export function registerCommandGateRoutes(app:FastifyInstance){
@@ -13,14 +13,6 @@ export function registerCommandGateRoutes(app:FastifyInstance){
       WHERE singleton=true AND revision=$2 RETURNING revision`,[JSON.stringify(config),body?.revision]);
     if(!saved.rowCount)return reply.code(409).send({error:'门禁配置已被其他页面修改，请刷新后重试'});
     return {revision:Number(saved.rows[0]!.revision),config,builtins:BUILTIN_GATE_RULES};
-  });
-  app.post('/api/command-gate/test',{bodyLimit:1024*1024},async(req,reply)=>{
-    const b=req.body as {config?:unknown;toolName?:unknown;args?:unknown}|undefined;
-    if(typeof b?.toolName!=='string'||b.toolName.length>200||!b.toolName||!b.args||typeof b.args!=='object'||Array.isArray(b.args))
-      return reply.code(400).send({error:'请输入工具名称与 JSON 对象参数'});
-    const config=validateGateConfig(b.config);
-    const match=evaluateGate(config,{toolName:b.toolName,args:b.args as Record<string,unknown>});
-    return {blocked:!!match,match:match??null,executed:false,model_review_required:config.enabled&&!match&&config.review?.enabled===true};
   });
   app.get('/api/command-gate/events',async(req,reply)=>{
     await expireGateApprovals(app.db);
