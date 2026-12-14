@@ -9,7 +9,7 @@ import {Database} from '../db/index.js';
 import {postgresDSN} from '../config/index.js';
 import {evaluateGate,DEFAULT_GATE_CONFIG,validateGateConfig,BUILTIN_GATE_RULES,effectiveGateRules} from './command-gate-policy.js';
 import {parseReviewVerdict,DEFAULT_REVIEW_CONFIG,type Reviewer} from './command-review.js';
-import {checkCommandGate,completeGateCalls,finishGateRuntime,decideGateApproval} from './command-gate.js';
+import {checkCommandGate,completeGateCalls,finishGateRuntime,decideGateApproval,withGateScope,assertCommandGate} from './command-gate.js';
 import {registerCommandGateRoutes} from '../http/routes/command-gate.js';
 test('task creation validates three modes and defaults to block',()=>{
  assert.equal(parseTaskGateMode(undefined),'block');
@@ -138,6 +138,20 @@ test('persistent review and execution audit',{skip:process.env.FATE_TEST_POSTGRE
  const before=(await latest()).id;
  assert.equal(await checkCommandGate(db,offScope,danger(),reviewer),undefined);
  assert.equal(reviews,0);assert.equal((await latest()).id,before);
+ // Explicit task-off wins every global combination, across roles and nested calls.
+ let globalReads=0;
+ const offDB=new Proxy(db,{get(target,key,receiver){
+  if(key==='query')return (sql:string,values?:unknown[])=>{if(sql.includes('command_gate_config'))globalReads++;return target.query(sql,values);};
+  return Reflect.get(target,key,receiver);
+ }});
+ for(const enabled of [false,true])for(const modelEnabled of [false,true]){
+  await db.query('UPDATE command_gate_config SET config=$1,revision=revision+1',[JSON.stringify({...DEFAULT_GATE_CONFIG,enabled,review:{...DEFAULT_REVIEW_CONFIG,enabled:modelEnabled}})]);
+  for(const role of ['planner','worker','mainagent']){
+   assert.equal(await checkCommandGate(offDB,{...offScope,role},danger(),reviewer),undefined);
+   await withGateScope({...offScope,role},()=>assertCommandGate(offDB,{taskID:1,role},{...danger(),toolName:'mcp__postgres__drop_table'}));
+  }
+ }
+ assert.equal(globalReads,0);assert.equal(reviews,0);assert.equal((await latest()).id,before);
  // Off skips even a missing global config; it does not weaken other tasks.
  await db.query('ALTER TABLE command_gate_config RENAME TO saved_gate_config');
  try{assert.equal(await checkCommandGate(db,offScope,danger(),reviewer),undefined);assert.equal((await checkCommandGate(db,blockScope,danger(),reviewer))?.block,true);}finally{await db.query('ALTER TABLE saved_gate_config RENAME TO command_gate_config');}

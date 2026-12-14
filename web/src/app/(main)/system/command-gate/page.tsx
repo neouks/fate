@@ -102,7 +102,7 @@ export default function CommandGatePage() {
       <Card>
         <CardHeader>
           <CardTitle>全局门禁{config.enabled ? "已开启" : "已关闭"}</CardTitle>
-          <CardDescription>用于沿用全局配置的任务与独立会话。修改后保存生效。</CardDescription>
+          <CardDescription>用于沿用全局配置的任务与独立会话。任务创建时选择的开启、关闭或提问策略不受此开关影响。</CardDescription>
           <CardAction>
             <Switch
               aria-label="启用全局门禁"
