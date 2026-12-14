@@ -2,6 +2,7 @@
 
 import hashlib
 import argparse
+from contextlib import contextmanager
 import importlib.util
 import json
 import os
@@ -18,6 +19,7 @@ from zipfile import ZipFile
 
 REPOSITORY = "https://github.com/neouks/fate"
 FEED = REPOSITORY + "/releases.atom"
+TAG_INDEX = "https://data.jsdelivr.com/v1/package/gh/neouks/fate"
 VERSION = re.compile(r"v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 ASSET_LIMIT = 300 * 1024 * 1024
 
@@ -29,31 +31,68 @@ def version_tuple(value):
     return tuple(map(int, match.groups()))
 
 
-def latest_release(open_url=urllib.request.urlopen):
-    request = urllib.request.Request(FEED, headers={"Accept": "application/atom+xml"})
-    with open_url(request, timeout=15) as response:
-        feed = ET.fromstring(response.read(2 * 1024 * 1024))
+@contextmanager
+def open_update_url(request, timeout):
+    proxy = (os.environ.get("FATE_UPDATE_PROXY") or os.environ.get("https_proxy") or
+             os.environ.get("HTTPS_PROXY") or os.environ.get("http_proxy") or
+             os.environ.get("HTTP_PROXY") or "").strip()
+    if proxy.startswith(("socks5://", "socks5h://")):
+        with tempfile.TemporaryDirectory(prefix="fate-update-http-") as folder:
+            output = Path(folder) / "response"
+            config = f"proxy = {json.dumps(proxy)}\n"
+            command = ["curl", "-q", "--config", "-", "--location", "--fail", "--silent",
+                       "--show-error", "--proto", "=https", "--proto-redir", "=https",
+                       "--max-time", str(timeout), "--output", str(output)]
+            if request.get_method() == "HEAD":
+                command.append("--head")
+            command.append(request.full_url)
+            try:
+                result = subprocess.run(command, input=config, text=True, capture_output=True,
+                                        timeout=timeout + 5, check=False)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                raise OSError("SOCKS5 代理请求失败，请检查代理端口和 curl") from error
+            if result.returncode:
+                raise OSError(f"SOCKS5 代理请求失败（curl 退出码 {result.returncode}），请检查代理连接")
+            with output.open("rb") as response:
+                yield response
+    else:
+        proxies = {"http": proxy, "https": proxy} if proxy else {}
+        # Explicit ProxyHandler avoids stale Windows registry proxy settings.
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
+        with opener.open(request, timeout=timeout) as response:
+            yield response
+
+
+def latest_release(open_url=open_update_url):
     releases = []
-    for entry in feed.findall("{http://www.w3.org/2005/Atom}entry"):
-        link = entry.find("{http://www.w3.org/2005/Atom}link[@rel='alternate']")
-        if link is None:
-            continue
-        url = urllib.parse.urlsplit(link.get("href", ""))
-        if url.scheme != "https" or url.netloc != "github.com":
-            continue
-        match = re.fullmatch(r"/neouks/fate/releases/tag/(v\d+\.\d+\.\d+)", url.path)
-        if match:
-            releases.append(match.group(1))
+    try:
+        request = urllib.request.Request(FEED, headers={"Accept": "application/atom+xml"})
+        with open_url(request, timeout=15) as response:
+            feed = ET.fromstring(response.read(2 * 1024 * 1024))
+        for entry in feed.findall("{http://www.w3.org/2005/Atom}entry"):
+            link = entry.find("{http://www.w3.org/2005/Atom}link[@rel='alternate']")
+            if link is None:
+                continue
+            url = urllib.parse.urlsplit(link.get("href", ""))
+            if url.scheme != "https" or url.netloc != "github.com":
+                continue
+            match = re.fullmatch(r"/neouks/fate/releases/tag/(v\d+\.\d+\.\d+)", url.path)
+            if match:
+                releases.append(match.group(1))
+    except (OSError, ValueError, ET.ParseError):
+        pass
+    if not releases:
+        try:
+            request = urllib.request.Request(TAG_INDEX, headers={"Accept": "application/json"})
+            with open_url(request, timeout=15) as response:
+                versions = json.load(response)["versions"]
+            releases = [f"v{value.removeprefix('v')}" for value in versions
+                        if isinstance(value, str) and VERSION.fullmatch(value)]
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise RuntimeError("GitHub 和备用版本索引均无法连接，请检查网络及代理端口。") from error
     if not releases:
         raise RuntimeError("发布源没有可用的正式版本，请稍后重试。")
-    tag = max(releases, key=version_tuple)
-    asset = f"{REPOSITORY}/releases/download/{tag}/fate-updater.py"
-    try:
-        with open_url(urllib.request.Request(asset, method="HEAD"), timeout=15):
-            pass
-    except OSError as error:
-        raise RuntimeError("最新版本的发布文件尚未就绪，请稍后重试。") from error
-    return tag
+    return max(releases, key=version_tuple)
 
 
 def host_target():
@@ -66,28 +105,52 @@ def host_target():
     return f"{system}-{arch}"
 
 
-def download_source(tag, target, directory, open_url=urllib.request.urlopen):
+def download_source(tag, target, directory, open_url=open_update_url):
     name = f"fate-source-{target}.zip"
     url = f"{REPOSITORY}/releases/download/{tag}/{name}"
     checksum_url = url + ".sha256"
-    with open_url(urllib.request.Request(checksum_url), timeout=30) as response:
-        checksum = response.read(256).decode("ascii").strip()
+    try:
+        with open_url(urllib.request.Request(checksum_url), timeout=30) as response:
+            checksum = response.read(256).decode("ascii").strip()
+    except OSError:
+        return download_tag_archive(tag, directory, open_url)
     match = re.fullmatch(rf"([a-f0-9]{{64}})  {re.escape(name)}", checksum)
     if not match:
         raise RuntimeError("Release 校验文件格式无效。")
     output = Path(directory) / name
     digest = hashlib.sha256()
     total = 0
-    with open_url(urllib.request.Request(url), timeout=30) as response, output.open("wb") as stream:
-        while chunk := response.read(1024 * 1024):
-            total += len(chunk)
-            if total > ASSET_LIMIT:
-                raise RuntimeError("Release 文件超过允许大小。")
-            digest.update(chunk)
-            stream.write(chunk)
+    try:
+        with open_url(urllib.request.Request(url), timeout=30) as response, output.open("wb") as stream:
+            while chunk := response.read(1024 * 1024):
+                total += len(chunk)
+                if total > ASSET_LIMIT:
+                    raise RuntimeError("Release 文件超过允许大小。")
+                digest.update(chunk)
+                stream.write(chunk)
+    except OSError:
+        output.unlink(missing_ok=True)
+        return download_tag_archive(tag, directory, open_url)
     if digest.hexdigest() != match.group(1):
         raise RuntimeError("Release 文件 SHA-256 校验失败。")
     return output
+
+
+def download_tag_archive(tag, directory, open_url):
+    archive = Path(directory) / f"fate-tag-{tag}.zip"
+    url = f"https://codeload.github.com/neouks/fate/zip/refs/tags/{tag}"
+    total = 0
+    try:
+        with open_url(urllib.request.Request(url), timeout=30) as response, archive.open("wb") as stream:
+            while chunk := response.read(1024 * 1024):
+                total += len(chunk)
+                if total > ASSET_LIMIT:
+                    raise RuntimeError("源码归档超过允许大小。")
+                stream.write(chunk)
+    except OSError as error:
+        archive.unlink(missing_ok=True)
+        raise RuntimeError("GitHub Release 与官方源码归档均无法下载，请检查网络及代理端口。") from error
+    return archive
 
 
 def extract_source(archive, destination, expected_version):
@@ -108,13 +171,24 @@ def extract_source(archive, destination, expected_version):
             size += item.file_size
             if size > ASSET_LIMIT or len(seen) > 20000:
                 raise RuntimeError("Release 包解压大小超过限制。")
+        prefix = None
+        if "apps/server/package.json" not in seen:
+            prefix = f"fate-{expected_version}/"
+            if not all(name.startswith(prefix) for name in seen):
+                raise RuntimeError("源码归档目录与发布版本不一致。")
         bundle.extractall(destination)
+        if prefix:
+            source = destination / prefix[:-1]
+            for child in source.iterdir():
+                child.rename(destination / child.name)
+            source.rmdir()
         if os.name != "nt":
             for item in bundle.infolist():
                 if not item.is_dir():
                     mode = (item.external_attr >> 16) & 0o777
                     if mode:
-                        (destination / item.filename).chmod(mode)
+                        name = item.filename[len(prefix):] if prefix else item.filename
+                        (destination / name).chmod(mode)
     for name in ("apps/server/package.json", "web/package.json"):
         if json.loads((destination / name).read_text(encoding="utf-8"))["version"] != expected_version:
             raise RuntimeError("Release 包版本与发布标签不一致。")
@@ -128,12 +202,49 @@ def assert_stopped(home):
         return
     try:
         pid = int(json.loads(lock.read_text(encoding="utf-8"))["pid"])
-        os.kill(pid, 0)
-    except (FileNotFoundError, ProcessLookupError):
+        if not process_alive(pid):
+            return
+    except FileNotFoundError:
         return
     except (KeyError, ValueError, PermissionError) as error:
         raise RuntimeError(f"无法确认本地服务是否停止，请检查 {lock}") from error
     raise RuntimeError(f"本地服务仍在运行（PID {pid}），请先停止后再更新。")
+
+
+def process_alive(pid):
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            pass
+        return True
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = kernel.OpenProcess(0x00100000, False, pid)
+    if not handle:
+        error = ctypes.get_last_error()
+        if error in (6, 87, 1168):
+            return False
+        if error == 5:
+            return True
+        raise ctypes.WinError(error)
+    try:
+        result = kernel.WaitForSingleObject(handle, 0)
+        if result == 0:
+            return False
+        if result == 0x102:
+            return True
+        raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel.CloseHandle(handle)
 
 
 def install_source(root, home, archive, version, build):

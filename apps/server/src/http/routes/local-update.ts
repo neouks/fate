@@ -60,7 +60,7 @@ export function registerLocalUpdateRoutes(app:FastifyInstance,version:string){
     let child;
     try{
       const proxy=await targetProxy(app.db);
-      const proxyEnv=/^https?:\/\//i.test(proxy)?{HTTPS_PROXY:proxy,https_proxy:proxy}:{};
+      const proxyEnv={FATE_UPDATE_PROXY:proxy};
       child=spawn(process.env.FATE_PYTHON_EXECUTABLE|| (process.platform==='win32'?'python':'python3'),[
         path.join(runtime,'local_update_supervisor.py'),'--root',root,'--home',home,
         '--job',jobId,'--parent',String(process.pid),'--current',version,

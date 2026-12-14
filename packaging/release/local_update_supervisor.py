@@ -10,7 +10,7 @@ import tempfile
 import time
 
 from online_update import (build_source, download_source, host_target,
-                           install_source, latest_release, version_tuple)
+                           install_source, latest_release, process_alive, version_tuple)
 
 
 def run(*args, cwd):
@@ -29,16 +29,10 @@ def write_status(file, job, phase, message, version=None):
     staged.replace(file)
 
 
-def wait_for_shutdown(home, pid):
-    lock = home / ".local-deployment.lock"
+def wait_for_shutdown(pid):
     deadline = time.monotonic() + 180
     while time.monotonic() < deadline:
-        alive = True
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            alive = False
-        if not alive and not lock.exists():
+        if not process_alive(pid):
             return
         time.sleep(0.5)
     raise RuntimeError("服务未能在 3 分钟内停止，更新已取消")
@@ -46,12 +40,13 @@ def wait_for_shutdown(home, pid):
 
 def wait_for_health(host, port, version, process):
     import urllib.request
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     deadline = time.monotonic() + 180
     while time.monotonic() < deadline:
         if process.poll() is not None:
             raise RuntimeError("更新后的服务提前退出，请查看更新日志")
         try:
-            with urllib.request.urlopen(f"http://{host}:{port}/api/health", timeout=2) as response:
+            with direct.open(f"http://{host}:{port}/api/health", timeout=2) as response:
                 health = json.load(response)
             if health.get("status") == "ok" and health.get("version") == version:
                 return
@@ -101,9 +96,10 @@ def main():
                 previous = root.with_name(f"{root.name}.previous-v{current}")
                 if previous.exists():
                     raise RuntimeError(f"旧版本备份已存在，请先检查：{previous}")
+                write_status(status, args.job, "preparing", "正在下载并校验交付文件", target)
                 archive = download_source(tag, host_target(), folder)
             write_status(status, args.job, "ready", "交付文件已准备，正在平滑停止服务", target)
-            wait_for_shutdown(home, args.parent)
+            wait_for_shutdown(args.parent)
             stopped = True
             write_status(status, args.job, "installing", "正在更新源码并构建", target)
             if archive is None:
@@ -120,7 +116,7 @@ def main():
         logs = home / "logs"
         logs.mkdir(parents=True, exist_ok=True)
         with (logs / f"update-{args.job}-service.log").open("ab") as output:
-            options = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS}
+            options = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
                        if os.name == "nt" else {"start_new_session": True})
             service = subprocess.Popen([args.node, str(root / "packaging/local/launcher.mjs"), "run"],
                                        cwd=root, env=env, stdin=subprocess.DEVNULL,
@@ -133,7 +129,7 @@ def main():
             # A failed build keeps the previous atomic build available. Try to restore service.
             env = {**os.environ, "FATE_HOME": str(home), "FATE_ROOT": str(root)}
             with (home / "logs" / f"update-{args.job}-service.log").open("ab") as output:
-                options = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS}
+                options = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
                            if os.name == "nt" else {"start_new_session": True})
                 subprocess.Popen([args.node, str(root / "packaging/local/launcher.mjs"), "run"],
                                  cwd=root, env=env, stdin=subprocess.DEVNULL,

@@ -32,7 +32,7 @@ jobs:
       - name: Prepare actual source release
         shell: python
         run: |
-          import json, os, pathlib, sys
+          import json, os, pathlib, subprocess, sys
           root = pathlib.Path.cwd()
           sys.path.insert(0, str(root / 'packaging/release'))
           from release_bundle import package_release
@@ -42,6 +42,12 @@ jobs:
           source = work / 'source'
           version = json.loads((root / 'apps/server/package.json').read_text(encoding='utf-8'))['version']
           extract_source(archive, source, version)
+          if os.name == 'nt':
+              tag_archive = work / 'tag-source.zip'
+              with tag_archive.open('wb') as output:
+                  subprocess.run(['git', 'archive', '--format=zip', f'--prefix=fate-{version}/', 'HEAD'],
+                                 stdout=output, check=True)
+              extract_source(tag_archive, work / 'tag-source', version)
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
               env.write(f'FATE_RELEASE_ROOT={source}\nFATE_HOME={work / "home"}\n')
       - name: Install and build packaged backend
@@ -63,13 +69,24 @@ jobs:
         run: |
           node packaging/local/launcher.mjs check
           python -B - <<'PY'
-          import ast, os, pathlib, subprocess
+          import ast, os, pathlib, subprocess, sys, tempfile
+          sys.path.insert(0, str(pathlib.Path('packaging/release').resolve()))
+          from online_update import process_alive
           for directory in ('packaging', 'skills'):
               for file in pathlib.Path(directory).rglob('*.py'):
                   ast.parse(file.read_text(encoding='utf-8-sig'), filename=str(file))
           ast.parse(pathlib.Path('fate.py').read_text(encoding='utf-8'))
           if os.name == 'nt':
               subprocess.run(['cmd', '/d', '/c', 'fate.bat'], input=b'0\r\n\r\n', check=True, timeout=20)
+              if not process_alive(os.getpid()):
+                  raise SystemExit('Windows process liveness check rejected a live process')
+              with tempfile.TemporaryFile() as output:
+                  child = subprocess.Popen([sys.executable, '-c', 'print("ready")'],
+                                           stdin=subprocess.DEVNULL, stdout=output,
+                                           stderr=subprocess.STDOUT,
+                                           creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW)
+                  if child.wait(timeout=20) != 0 or process_alive(child.pid):
+                      raise SystemExit('Windows detached service process check failed')
           else:
               subprocess.run(['sh', 'fate.sh'], input=b'0\n\n', check=True, timeout=20)
           PY
