@@ -51,9 +51,28 @@ export function openRecordedResponse(url:URL,init:{method:string;headers:Record<
   const headers={...init.headers};
   if(init.body&&!Object.keys(headers).some(name=>/^(content-length|transfer-encoding)$/i.test(name)))headers['Content-Length']=String(init.body.length);
   return new Promise<{response:IncomingMessage;request:ClientRequest;requestHead:string}>((resolve,reject)=>{
+    let received=false;
+    let incoming:IncomingMessage|undefined;
+    let req:ClientRequest;
+    const cleanup=()=>{
+      signal.removeEventListener('abort',abort);
+      agent?.destroy();
+    };
+    const abort=()=>{
+      // Close both halves even if a proxy has not assigned a socket yet, or
+      // the response has started but its body never reaches EOF.
+      cleanup();
+      incoming?.destroy();
+      req.destroy();
+      reject(signal.reason);
+    };
     try {
-      const req=transport(url,{method:init.method,headers,agent,signal,...TARGET_TLS_OPTIONS},response=>{
-        response.once('close',()=>agent?.destroy());
+      signal.throwIfAborted();
+      req=transport(url,{method:init.method,headers,agent,signal,...TARGET_TLS_OPTIONS},response=>{
+        received=true;
+        incoming=response;
+        response.once('close',cleanup);
+        if(signal.aborted){abort();return;}
         // Node writes this head, including implicit fields. The store marks an
         // unavailable serialized head unverified.
         const serialized=(req as ClientRequest&{_header?:string})._header??'';
@@ -61,10 +80,17 @@ export function openRecordedResponse(url:URL,init:{method:string;headers:Record<
         resolve({response,request:req,requestHead});
       });
       req.once('error',error=>{
-        agent?.destroy();
+        cleanup();
         reject(init.signal?.aborted?init.signal.reason:new TargetTransportError(timeout.aborted?'ETIMEDOUT':targetErrorCode(error),error));
       });
+      req.once('close',()=>{
+        if(received)return;
+        cleanup();
+        reject(signal.aborted?signal.reason:new TargetTransportError('ECONNRESET',new Error('响应前连接关闭')));
+      });
+      signal.addEventListener('abort',abort,{once:true});
+      if(signal.aborted){abort();return;}
       req.end(init.body);
-    }catch(error){agent?.destroy();reject(error);}
+    }catch(error){cleanup();reject(error);}
   });
 }
