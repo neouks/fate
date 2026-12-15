@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync,
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import {detachCachedModules, installCachedWorkspace, linkCachedModules, publishModules, restoreCachedModules} from './dependency-cache.mjs';
+import {installCachedWorkspace, linkCachedModules} from './dependency-cache.mjs';
 import {dependencySnapshot,dependencyStampMatches,missingWorkspaceDependency} from './dependency-verification.mjs';
 import {linkBuildModules,prepareWorkspace} from './workspace.mjs';
 import {prepareLocalDefaults} from './defaults.mjs';
@@ -106,16 +106,7 @@ async function ensureDependencies(label, directory, files, modules, installedLoc
     if(missing)throw new Error(`后端依赖安装不完整，无法解析 ${missing}`);
     writeFileSync(stamp,JSON.stringify({fingerprint,snapshot}));
   }
-  if(directory===server)return installCachedWorkspace(root,files,install,verify);
-  detachCachedModules(root,modules);
-  try {
-    await install();
-    verify();
-    publishModules(root,modules);
-  } catch(error) {
-    restoreCachedModules(root,modules);
-    throw error;
-  }
+  return installCachedWorkspace(root,modules,files,install,verify);
 }
 
 async function build(force) {
@@ -134,7 +125,7 @@ async function build(force) {
     await packageManager('npm', ['run', 'build'], server, {FATE_BUILD_DIR:serverStage}, '后端编译进行中');
 
     await ensureDependencies('前端', web, ['web/package.json', 'web/package-lock.json'], ['web'],path.join(web,'node_modules','.package-lock.json'),
-      () => installDependencies('npm', ['ci', '--include=dev', '--no-audit', '--no-fund', '--foreground-scripts'], web, { HUSKY: '0' }), force);
+      cache => installDependencies('npm', ['ci', '--include=dev', '--no-audit', '--no-fund', '--foreground-scripts'], path.join(cache,'web'), { HUSKY: '0' }), force);
     linkBuildModules(root);
     console.log('正在编译前端…');
     const webStage=path.join(staging,'web');

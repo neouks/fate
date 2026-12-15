@@ -1,5 +1,6 @@
 import {existsSync,mkdirSync,readFileSync,writeFileSync,renameSync,rmSync,realpathSync,lstatSync,unlinkSync,symlinkSync} from 'node:fs';
 import path from 'node:path';
+import {cp} from 'node:fs/promises';
 
 function restoreLink(source,target){
   if(existsSync(source)||(()=>{try{return lstatSync(source).isSymbolicLink();}catch{return false;}})()){
@@ -63,7 +64,14 @@ export async function stageWebOutput(root,home,stage,build){
   mkdirSync(stage,{recursive:true});unlinkSync(source);symlinkSync(stage,source,process.platform==='win32'?'junction':'dir');
   await build();
   if(!lstatSync(source).isSymbolicLink()){
-   rmSync(stage,{recursive:true,force:true});renameSync(source,stage);
+   rmSync(stage,{recursive:true,force:true});
+   try {renameSync(source,stage);}
+   catch(error){
+    if(error.code!=='EXDEV')throw error;
+    // Next may replace the out junction. Copy only to the unpublished staging
+    // directory. restoreLink below removes the temporary source output.
+    await cp(source,stage,{recursive:true,force:false,errorOnExist:true});
+   }
   }
   if(!existsSync(path.join(stage,'index.html'))||!existsSync(path.join(stage,'_next')))throw new Error('前端构建未生成完整静态文件');
  }finally{restoreLink(source,live);rmSync(journal,{force:true});}

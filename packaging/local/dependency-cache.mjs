@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync} from 'node:fs';
+import {copyFileSync, existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync} from 'node:fs';
 import {homedir} from 'node:os';
 import path from 'node:path';
 
@@ -22,16 +22,6 @@ export function userCacheDir(env=process.env, platform=process.platform) {
 export function dependencyCache(root, env=process.env) {
   const identity=createHash('sha256').update(path.resolve(root)).digest('hex').slice(0,16);
   return path.join(userCacheDir(env), 'dependencies', identity);
-}
-
-function moveDirectory(source, target) {
-  mkdirSync(path.dirname(target), {recursive:true, mode:0o700});
-  try {renameSync(source,target);}
-  catch(error) {
-    if(error.code!=='EXDEV')throw error;
-    cpSync(source,target,{recursive:true,force:false,errorOnExist:true});
-    rmSync(source,{recursive:true,force:true});
-  }
 }
 
 function link(source,target) {
@@ -93,10 +83,9 @@ export function detachCachedModules(root,relatives,env=process.env) {
 
 // pnpm links each package to its own dependency set. Copying that tree across
 // volumes can turn Windows junctions into plain directories. Install at the
-// final path instead, keeping both halves of the previous workspace for rollback.
-export async function installCachedWorkspace(root, files, install, verify, env=process.env) {
+// final path instead, keeping each affected module tree available for rollback.
+export async function installCachedWorkspace(root, modules, files, install, verify, env=process.env) {
   const cache=dependencyCache(root,env);
-  const modules=['.','apps/server'];
   for(const file of files) {
     const destination=path.join(cache,file);
     mkdirSync(path.dirname(destination),{recursive:true,mode:0o700});
@@ -129,54 +118,4 @@ export async function installCachedWorkspace(root, files, install, verify, env=p
     throw error;
   }
   for(const {backup} of prepared)rmSync(backup,{recursive:true,force:true});
-}
-
-export function restoreCachedModules(root,relatives,env=process.env) {
-  for(const relative of relatives) {
-    const {source,target}=modulesLocation(root,relative,env);
-    if(!existsSync(target))continue;
-    try {
-      if(lstatSync(source).isSymbolicLink())unlinkSync(source);
-      else rmSync(source,{recursive:true,force:true});
-    } catch(error) {
-      if(error.code!=='ENOENT')throw error;
-    }
-    link(source,target);
-  }
-}
-
-/** Publish a successful local install, preserving its predecessor on failure. */
-export function publishModules(root,relatives,env=process.env) {
-  const entries=relatives.map(relative=>modulesLocation(root,relative,env)).filter(({source,target})=>!currentLink(source,target));
-  for(const {source,target} of entries) {
-    assertNoForeignLink(source,target);
-    if(!existsSync(source))throw new Error(`依赖安装目录不存在：${source}`);
-    const backup=`${target}.previous-${process.pid}`;
-    if(existsSync(backup))throw new Error(`依赖缓存备份已存在：${backup}`);
-  }
-  const published=[];
-  try {
-    for(const {source,target} of entries) {
-      const backup=`${target}.previous-${process.pid}`;
-      if(existsSync(target))renameSync(target,backup);
-      published.push({source,target,backup});
-      moveDirectory(source,target);
-      link(source,target);
-    }
-  } catch(error) {
-    for(const {source,target,backup} of published.reverse()) {
-      if(currentLink(source,target))unlinkSync(source);
-      if(existsSync(target)){
-        if(!existsSync(source))moveDirectory(target,source);
-        else rmSync(target,{recursive:true,force:true});
-      }
-      if(existsSync(backup)){
-        renameSync(backup,target);
-        if(existsSync(source))rmSync(source,{recursive:true,force:true});
-        link(source,target);
-      }
-    }
-    throw error;
-  }
-  for(const {backup} of published)if(existsSync(backup))rmSync(backup,{recursive:true,force:true});
 }
