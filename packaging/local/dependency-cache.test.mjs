@@ -80,3 +80,30 @@ test('web npm installs directly into its cache and rolls back independently of p
   await install('updated');
   assert.equal(readFileSync(lock,'utf8'),'updated');
 });
+
+test('Windows build resolves package links from the published server entry',async t=>{
+  const {linkWindowsPackages}=await import('./workspace.mjs');
+  const {createRequire}=await import('node:module');
+  const root=mkdtempSync(path.join(tmpdir(),'fate 运行 '));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const runtime=path.join(root,'build/server/node_modules');
+  const installed=path.join(root,'cache/apps/server/node_modules');
+  const kind=process.platform==='win32'?'junction':'dir';
+  const deps={'node-pty':'1','@fixture/scoped':'1'};
+  for(const name of Object.keys(deps)){
+    const target=path.join(root,'cache/node_modules/.pnpm/fixture/node_modules',name);
+    mkdirSync(target,{recursive:true});
+    writeFileSync(path.join(target,'index.js'),"module.exports="+JSON.stringify(name));
+    mkdirSync(path.dirname(path.join(installed,name)),{recursive:true});
+    symlinkSync(target,path.join(installed,name),kind);
+  }
+  mkdirSync(path.dirname(runtime),{recursive:true});
+  symlinkSync(installed,runtime,kind);
+  linkWindowsPackages(runtime,installed,deps);
+  linkWindowsPackages(runtime,installed,deps);
+  const load=createRequire(path.join(root,'build/server/dist/index.js'));
+  for(const name of Object.keys(deps))assert.equal(load(name),name);
+  linkWindowsPackages(runtime,installed,{'node-pty':'1'});
+  assert.throws(()=>realpathSync(path.join(runtime,'@fixture/scoped')),/ENOENT/);
+  assert.ok(realpathSync(path.join(installed,'@fixture/scoped')));
+});

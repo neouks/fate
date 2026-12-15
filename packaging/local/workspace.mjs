@@ -65,9 +65,15 @@ export function prepareWorkspace(root,env=process.env) {
 
 export function linkBuildModules(root,env=process.env) {
   linkModules(path.join(userConfigDir(env),'build','web','node_modules'),path.join(root,'web','node_modules'));
-  linkModules(path.join(userConfigDir(env),'build','server','node_modules'),path.join(root,'apps','server','node_modules'));
+  const serverModules=path.join(root,'apps','server','node_modules');
+  const runtimeModules=path.join(userConfigDir(env),'build','server','node_modules');
   const serverManifest=path.join(root,'apps','server','package.json');
   const buildManifest=path.join(userConfigDir(env),'build','server','package.json');
+  if(process.platform==='win32' && existsSync(serverModules) && existsSync(serverManifest)) {
+    linkWindowsPackages(runtimeModules,serverModules,JSON.parse(readFileSync(serverManifest,'utf8')).dependencies);
+  } else {
+    linkModules(runtimeModules,serverModules);
+  }
   if(existsSync(serverManifest)) {
     const content=readFileSync(serverManifest);
     if(existsSync(buildManifest) && readFileSync(buildManifest).equals(content))return;
@@ -78,6 +84,33 @@ export function linkBuildModules(root,env=process.env) {
       renameSync(temporary,buildManifest);
     } finally {rmSync(temporary,{force:true});}
   }
+}
+
+// Resolve each pnpm package on its own volume. A parent node_modules junction
+// can leave relative pnpm links pointing outside the runtime's search path.
+export function linkWindowsPackages(runtime,installed,dependencies) {
+  const valid=/^(?:@[a-z0-9._-]+\/)?[a-z0-9_-][a-z0-9._-]*$/i;
+  const packages=Object.keys(dependencies).map(name=>{
+    if(!valid.test(name))throw new Error('无效依赖名称：'+name);
+    return [name,realpathSync.native(path.join(installed,name))];
+  });
+  const marker=path.join(runtime,'.fate-runtime-links');
+  let previous=[];
+  try {
+    const info=lstatSync(runtime);
+    if(info.isSymbolicLink())unlinkSync(runtime);
+    else if(!info.isDirectory()||!existsSync(marker))throw new Error('构建依赖路径已有独立内容：'+runtime);
+    else previous=JSON.parse(readFileSync(marker,'utf8'));
+  } catch(error){if(error.code!=='ENOENT')throw error;}
+  mkdirSync(runtime,{recursive:true});
+  for(const name of previous){
+    if(Object.hasOwn(dependencies,name)||!valid.test(name))continue;
+    const file=path.join(runtime,name);
+    try{if(lstatSync(file).isSymbolicLink())unlinkSync(file);}
+    catch(error){if(error.code!=='ENOENT')throw error;}
+  }
+  writeFileSync(marker,JSON.stringify(Object.keys(dependencies)));
+  for(const [name,target] of packages)linkModules(path.join(runtime,name),target);
 }
 
 function linkModules(source,target) {
