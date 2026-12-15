@@ -1,4 +1,6 @@
 import {SettingsManager} from '@earendil-works/pi-coding-agent';
+import {isContextOverflow,isRetryableAssistantError,type AssistantMessage} from '@earendil-works/pi-ai';
+import {isRequestTimeout} from './diagnostic.js';
 
 const defaults=SettingsManager.inMemory().getRetrySettings();
 type SavedRetry={attempts?:number;interval_ms?:number};
@@ -16,4 +18,25 @@ export function nativeRetrySettings(local?:SavedRetry,global?:SavedRetry):Return
 export function isCredentialError(error:string) {
   const status=Number(error.match(/(?:HTTP\s*|status(?:\s*code)?[\s:=]*|^)([45]\d\d)\b/i)?.[1]);
   return /invalid.?api.?key|unauthori|insufficient|quota|credit|balance|billing|out of budget/i.test(error)||[401,402,403,404].includes(status);
+}
+
+// Only optional, threshold-triggered maintenance may be deferred. The model
+// window and reply budget here belong to the selected profile, not the router.
+export interface SummaryTarget {
+  contextWindow:number;
+  outputLimit:number;
+  cooldown:{until:number};
+}
+
+export function summaryFailure(message:AssistantMessage,status?:number){
+  if(message.stopReason==='length')return 'length';
+  if(message.stopReason!=='error')return;
+  const error=message.errorMessage??'';
+  if(isCredentialError(error)||/余额不足|额度不足|配额不足|欠费/.test(error)||isContextOverflow(message))return;
+  if(status===529)return 'overload';
+  if(status===429)return isRetryableAssistantError(message)?'overload':undefined;
+  if(status===408||status===504)return 'timeout';
+  if(status!==undefined&&status>=400&&status<500)return;
+  if(isRequestTimeout(error))return 'timeout';
+  if(isRetryableAssistantError(message))return 'transient';
 }

@@ -15,7 +15,8 @@ import type {WorkerTokenBudget} from '../db/worker-token-budget.js';
 import {NATIVE_NESTED_TOOL_ACTIVITY,nativeStreamID,withNativeActivity,type NativeActivityIdentity,type NativeActivityReference} from './native-activity.js';
 import {compactToolDeclaration,compactWireToolDeclarations} from '../agent/compact-tool-declarations.js';
 import { platformMcpExtension,declaredToolNames,mcpAuthorizationInstructions } from './platform-mcp.js';
-import {ModelResponseError,diagnosticText,isRequestTimeout} from './diagnostic.js';
+import {ModelResponseError,diagnosticText} from './diagnostic.js';
+import {summaryFailure,type SummaryTarget} from './retry-policy.js';
 import {roleContextPolicy} from '../agent/context-policy.js';
 import type {CompactionObserver} from './usage-meter.js';
 import {validatePlatformRunner,type PlatformPolicy} from './platform-policy.js';
@@ -67,8 +68,10 @@ export type PiModel = NonNullable<CreateAgentSessionOptions['model']>;
 export type PiThinkingLevel = Extract<AgentSessionEvent, { type: 'thinking_level_changed' }>['level'];
 
 interface CompactionHealth {error?:Error; requests:number; completed:number; failed:number; cancelled?:number;}
+const SUMMARY_COOLDOWN_MS=30_000;
 
 export interface RunnerModelPolicy {
+  summaryTarget?():SummaryTarget;
   redactError?(message:string):string;
   isStreaming?(): boolean;
   bindContextWindow?(listener:(size:number)=>void):()=>void;
@@ -379,7 +382,15 @@ export class AgentRunner {
       context.abort();
     };
     const diagnosticsExtension: ExtensionFactory = api => {
+      let failure:ReturnType<typeof summaryFailure>;
+      let tokensBefore=0;
+      let lengthCooldownUntil=0;
+      const fallback={contextWindow:opts.model.contextWindow,outputLimit:opts.model.maxTokens,cooldown:{until:0}};
+      const target=()=>opts.modelPolicy?.summaryTarget?.()??fallback;
+      const hasRoom=(model:SummaryTarget)=>tokensBefore>0&&tokensBefore+model.outputLimit<model.contextWindow;
+      let deferred=false;
       api.on('session_compact',async(_event,context)=>{
+        lengthCooldownUntil=0;
         opts.modelPolicy?.setPurpose?.('conversation');
         try{
           if(opts.onSessionCompacted){
@@ -394,37 +405,56 @@ export class AgentRunner {
           context.abort();
         }finally{invalidateNativeEntries();}
       });
-      // Observe only. PI owns preparation, summarization, retries and persistence.
-      api.on('session_before_compact',()=>{
+      // PI checks the threshold before and after a turn. Avoid starting another
+      // retry cycle immediately after overload. Never defer overflow recovery.
+      api.on('session_before_compact',event=>{
+        failure=undefined;
+        tokensBefore=event.preparation.tokensBefore;
+        const model=target();
+        deferred=event.reason==='threshold'&&!event.signal.aborted&&hasRoom(model)
+          &&Date.now()<Math.max(lengthCooldownUntil,model.cooldown.until);
+        if(deferred)return {cancel:true};
         opts.modelPolicy?.setPurpose?.('compaction',{
           start(){
+            failure=undefined;
             if(turns+compactionHealth.requests>=requestLimit())throw new Error('模型请求预算已用尽');
             compactionHealth.requests++;
           },
           payload:payload=>opts.onRequestSize?.(requestSize(payload),'compaction'),
-          usage:u=>activityDelivery.emit(()=>opts.onActivity?.({kind:'usage',input:u.input,output:u.output,cacheRead:u.cacheRead,cacheWrite:u.cacheWrite})),
+          response(message,status){
+            failure=summaryFailure(message,status);
+            // Signal congestion on the first failed attempt, before PI finishes
+            // retrying. A truncated summary only affects the current history.
+            if(failure&&failure!=='length')target().cooldown.until=Date.now()+SUMMARY_COOLDOWN_MS;
+            const u=message.usage;
+            activityDelivery.emit(()=>opts.onActivity?.({kind:'usage',input:u.input,output:u.output,cacheRead:u.cacheRead,cacheWrite:u.cacheWrite}));
+          },
         });
       });
       api.on('session_compact_failed',(event,context)=>{
         opts.modelPolicy?.setPurpose?.('conversation');
+        if(deferred&&event.aborted){deferred=false;return;}
         if(event.aborted){compactionHealth.cancelled=(compactionHealth.cancelled??0)+1;return;}
         if(compactionHealth.error)return;
         const message=event.errorMessage||'PI 未提供失败原因';
         const detail=diagnosticText(opts.modelPolicy?.redactError?.(message)??message);
         compactionHealth.failed++;
-        const reason=/generation hit the token cap/i.test(detail)?'摘要达到输出上限，PI 未保存截断内容'
-          :/\b(?:ENOSPC|EACCES|EPERM|EIO|EROFS)\b/.test(detail)?'检查点写入或会话刷新失败'
-          :'PI 压缩失败';
-        // PI retains the old projection after a failed threshold summary.
-        // Let PI proceed on truncation or timeout. Never mask persistence failures.
-        if(event.reason==='threshold'&&/summarization failed:/i.test(detail)
-            &&(/generation hit the token cap/i.test(detail)||isRequestTimeout(detail))){
-          const text=(isRequestTimeout(detail)?'自动压缩请求超时':'自动压缩摘要达到输出上限')+'，PI 保留原始会话。';
+        const model=target();
+        const reason=failure?{
+          overload:'摘要服务过载或限流',timeout:'摘要请求超时',transient:'摘要服务暂时不可用',
+          length:'摘要达到输出上限，PI 未保存截断内容',
+        }[failure]:/\b(?:ENOSPC|EACCES|EPERM|EIO|EROFS)\b/.test(detail)?'检查点写入或会话刷新失败':'PI 压缩失败';
+        // An unsuccessful summary has no checkpoint. Never suppress a write
+        // failure after a successful response or extend a full context.
+        if(event.reason==='threshold'&&failure&&hasRoom(model)){
+          if(failure==='length')lengthCooldownUntil=Date.now()+SUMMARY_COOLDOWN_MS;
+          const text=reason+'，暂缓自动压缩，PI 保留原始会话。';
           activityDelivery.emit(()=>opts.onActivity?.({kind:'host_status',phase:'compaction_failed',text}));
           checkAfterCompaction(context);
           return;
         }
-        compactionHealth.error=new Error(reason+'：'+detail);
+        const capacity=event.reason==='threshold'&&failure&&!hasRoom(model)?'，剩余窗口不足以预留下一次回复':'';
+        compactionHealth.error=new Error(reason+capacity+'：'+detail);
         context.abort();
       });
       api.on('before_agent_start',async (event,context)=>{

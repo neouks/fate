@@ -1,4 +1,5 @@
 import {isCredentialError,nativeRetrySettings} from './retry-policy.js';
+import {profilePolicy} from './profile-policy.js';
 import {isRetryableAssistantError,isContextOverflow,type AssistantMessage} from '@earendil-works/pi-ai';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -74,6 +75,9 @@ export async function reserveRequest(db:Database,p:LLMProfile,signal?:AbortSigna
 
 export function makeModelResolver(db:Database,build=buildModelSource):ModelResolver {
   const cache=new Map<string,Promise<ModelSource>>();
+  // A busy summary endpoint affects all sessions using that profile, even
+  // when their prompt cache or session-affinity headers differ.
+  const summaryCooldowns=new Map<string,{until:number}>();
   const sourceFor=async(profile:LLMProfile,taskID:number,role:string,conversationID?:number)=>{
     const headerSession=conversationID?`conversation:${conversationID}`:`task:${taskID||'platform'}:${role}`;
     const scopedProfile={...profile,sessionHeaderValue:profile.sessionHeaderKey?headerSession:undefined};
@@ -164,6 +168,18 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
       redactError(message){return cleanError(message,profiles);},
       isStreaming(){return profiles[index]?.streaming!==false;},
       retrySettings(){return nativeRetrySettings(profiles[index]?.retry?.connect,retryPolicy.connect);},
+      summaryTarget(){
+        const profile=profiles[index]!;
+        const {contextWindow,outputLimit}=profilePolicy(profile);
+        const key=JSON.stringify([profile.id,profile.model,profile.baseURL,profile.format]);
+        let cooldown=summaryCooldowns.get(key);
+        if(!cooldown){
+          cooldown={until:0};
+          if(summaryCooldowns.size>=256)summaryCooldowns.delete(summaryCooldowns.keys().next().value!);
+          summaryCooldowns.set(key,cooldown);
+        }
+        return {contextWindow,outputLimit,cooldown};
+      },
       bindContextWindow(listener){
         listener(sources[index]!.model.contextWindow);
         windowListeners.add(listener);

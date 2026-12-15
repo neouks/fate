@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {assertUsageStorage,saveUsageReceipt,UsageStorageUnavailable} from './usage-outbox.js';
 export {configureUsageOutbox,replayUsageOutbox,closeUsageOutbox,usageOutboxMetrics} from './usage-outbox.js';
-import {createAssistantMessageEventStream,type Provider,type AssistantMessage,type Model,type SimpleStreamOptions} from '@earendil-works/pi-ai';
+import {createAssistantMessageEventStream,type Provider,type ProviderResponse,type AssistantMessage,type Model,type SimpleStreamOptions} from '@earendil-works/pi-ai';
 import type {Database} from '../db/index.js';
 import type {UsageScope} from '../db/usage-ledger.js';
 import {createWireDiagnostics, createWireSessionIndex, observeWireRequest} from './wire-diagnostics.js';
@@ -68,7 +68,7 @@ export class UsageObservation {
 export interface CompactionObserver {
  start():void;
  payload(value:unknown):void|Promise<void>;
- usage(value:AssistantMessage['usage']):void;
+ response(message:AssistantMessage,status?:number):void;
 }
 export type MeterContext=UsageScope&{role:string;purpose:string;observer?:CompactionObserver};
 const sessionWire = createWireSessionIndex();
@@ -86,6 +86,7 @@ export function meterProvider(db:Database,provider:Provider,profile:{id:number;n
    let budgetCeiling:number|undefined;
    let requestModel=model;
    let lastMessage:AssistantMessage|undefined;
+   let responseStatus:number|undefined;
    let recording:LLMRecording|undefined;
    let wire:ReturnType<ReturnType<typeof createWireDiagnostics>>;
    const reservation=()=>({_context_window:model.contextWindow,...(budgetCeiling===undefined?{}:{_budget_ceiling:budgetCeiling}),...(wire?{_wire:wire}:{})});
@@ -99,7 +100,7 @@ export function meterProvider(db:Database,provider:Provider,profile:{id:number;n
     const durable=await saveUsageReceipt(db,{requestID,auditID,status,finishedAt:new Date().toISOString(),usage:{...usage,...reservation(),
       ...(estimate?{_cost_estimate:estimate}:{}),_response_shape:summarizeResponseShape(message),_stop_reason:message.stopReason,_receipt_seq:++sequence}});
     if(!durable)throw new UsageStorageUnavailable();
-    observer?.usage(message.usage);
+    observer?.response(message,responseStatus);
     const detail=message.errorMessage??(message.stopReason==='length'?'模型响应达到输出上限':undefined);
     if(detail)await db.query('UPDATE llm_request_attempts SET error=$2 WHERE request_id=$1',[requestID,redactLLMCredentials(detail,secrets).replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi,'$1[redacted]@').replace(/Bearer\s+[^\s]+/gi,'Bearer [redacted]').replace(/sk-[A-Za-z0-9_-]+/g,'[redacted]').slice(0,1000)]).catch(()=>undefined);
     await recording?.save(db,auditID,message,usage).catch(()=>console.warn('[llm-recording] 无法保存录制正文',requestID));
@@ -142,7 +143,9 @@ export function meterProvider(db:Database,provider:Provider,profile:{id:number;n
        wire=measure(payload);
       },
       onPayload:async(payload:unknown,m:Model<any>)=>{const result=await options.onPayload?.(payload,m);await observer?.payload(result??payload);attempted=true;return result;},
-      onResponse:async(r:any,m:Model<any>)=>{attempted=true;await options.onResponse?.(r,m);},
+      onResponse:async(r:ProviderResponse,m:Model<any>)=>{
+        attempted=true;responseStatus=r.status;await options.onResponse?.(r,m);
+      },
       onProviderStreamEvent:async(event:unknown,m:Model<any>)=>{const before=JSON.stringify(observation.counts);observation.observe(event,String(model.api));if(observation.seen&&JSON.stringify(observation.counts)!==before)await saveUsageReceipt(db,{requestID,auditID,status:'running',finishedAt:null,usage:snapshot()});await options.onProviderStreamEvent?.(event,m);}});
      for await(const event of inner){if(event.type==='done'||event.type==='error')await record(event.type==='done'?event.message:event.error);stream.push(event);}
      const message=await inner.result();await record(message);stream.end(message);

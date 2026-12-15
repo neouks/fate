@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {copyFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
@@ -49,11 +49,17 @@ test('real PI settings track live windows without losing the requested threshold
   }
 });
 
-for(const mode of ['disk','archive','length','success','manual','retry','budget','cancel','automatic-length','split','overflow','last-request','legacy','automatic-timeout','planner'] as const){
+for(const mode of ['disk','archive','length','success','manual','retry','budget','cancel','automatic-length','split','overflow','last-request','legacy','automatic-timeout','planner',
+  'automatic-overload','manual-overload','overflow-overload','automatic-quota','automatic-gateway',
+  'tight-overload','final-answer','automatic-auth'] as const){
   test('PI native compaction through the runner — '+mode,{timeout:15000},async t=>{
     const dir=mkdtempSync(path.join(tmpdir(),'fate-checkpoint-'));
     const limits:number[]=[],purposes:string[]=[],sizes:string[]=[],bodies:string[]=[];
     const controller=new AbortController();
+    let recovered=false;
+    let notifyRetry!:()=>void,releaseRetry!:()=>void;
+    const retryStarted=new Promise<void>(resolve=>{notifyRetry=resolve;});
+    const peerFinished=new Promise<void>(resolve=>{releaseRetry=resolve;});
     const server=createServer(async(req,res)=>{
       const chunks:Buffer[]=[];
       for await(const chunk of req)chunks.push(chunk);
@@ -61,12 +67,28 @@ for(const mode of ['disk','archive','length','success','manual','retry','budget'
       limits.push(payload.max_completion_tokens??payload.max_tokens);
       bodies.push(JSON.stringify(payload.messages));
       if(mode==='cancel'){controller.abort();return;}
+      if(purposes.at(-1)==='compaction'&&(mode==='automatic-gateway'||mode==='automatic-auth'||mode==='final-answer')){
+        res.writeHead(mode==='automatic-auth'?401:502,{'Content-Type':'application/json'});
+        res.end(JSON.stringify({error:{message:mode==='automatic-auth'?'Invalid API key':'Bad Gateway'}}));
+        return;
+      }
       if(mode==='automatic-timeout'&&purposes.at(-1)==='compaction'){
         res.writeHead(408,{'Content-Type':'application/json'});
         res.end(JSON.stringify({error:{message:'Request timed out'}}));
         return;
       }
-      if(mode==='overflow'&&limits.length===1){
+      if(!recovered&&(mode.endsWith('-overload')||mode==='automatic-quota')&&purposes.at(-1)==='compaction'){
+        if(mode==='automatic-overload'&&limits.length===2){
+          notifyRetry();
+          await peerFinished;
+        }
+        res.writeHead(429,{'Content-Type':'application/json'});
+        res.end(JSON.stringify({error:mode==='automatic-quota'
+          ?{type:'insufficient_quota',message:'You exceeded your current quota.'}
+          :{type:'server_error',message:'The inference service is overloaded. Please try again later.'}}));
+        return;
+      }
+      if(mode.startsWith('overflow')&&limits.length===1){
         res.writeHead(400,{'Content-Type':'application/json'});
         res.end(JSON.stringify({error:{message:'This model\'s maximum context length is 128000 tokens. Your messages resulted in 130000 tokens.',code:'context_length_exceeded'}}));
         return;
@@ -77,10 +99,11 @@ for(const mode of ['disk','archive','length','success','manual','retry','budget'
         return;
       }
       const finish=mode.endsWith('length')&&purposes.at(-1)==='compaction'?'length':'stop';
+      const input=mode==='final-answer'||(mode==='automatic-overload'&&!recovered)?114000:15;
       res.writeHead(200,{'Content-Type':'application/json'});
       res.end(JSON.stringify({id:'fixture',object:'chat.completion',created:0,model:'fixture',
         choices:[{index:0,message:{role:'assistant',content:'ok'},finish_reason:finish}],
-        usage:{prompt_tokens:15,completion_tokens:1,total_tokens:16}}));
+        usage:{prompt_tokens:input,completion_tokens:1,total_tokens:input+1}}));
     });
     t.after(()=>{
       server.closeAllConnections();
@@ -90,7 +113,7 @@ for(const mode of ['disk','archive','length','success','manual','retry','budget'
     await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
     const address=server.address();
     assert.ok(address&&typeof address!=='string');
-    const selected={...profile,baseURL:'http://127.0.0.1:'+address.port+'/v1',retry:{connect:{attempts:1,interval_ms:5}}};
+    const selected={...profile,baseURL:'http://127.0.0.1:'+address.port+'/v1',retry:{connect:{attempts:mode==='automatic-overload'?3:1,interval_ms:5}}};
     const ids=new Map<string,number>();
     const db={
       transaction:async(fn:(tx:Database)=>Promise<unknown>)=>fn(db),
@@ -109,7 +132,8 @@ for(const mode of ['disk','archive','length','success','manual','retry','budget'
     } as unknown as Database;
     configureUsageOutbox(db,dir);
     const role=mode==='planner'?'planner':'worker';
-    const source=await makeModelResolver(db)(1,role);
+    const resolve=makeModelResolver(db);
+    const source=await resolve(1,role);
     const manager=SessionManager.create(dir,dir);
     if(mode==='legacy'){
       manager.appendMessage({role:'user',content:'Old request',timestamp:0});
@@ -117,7 +141,7 @@ for(const mode of ['disk','archive','length','success','manual','retry','budget'
       manager.appendCompaction('previous fixture summary',keep,80000,{policy:'native'},true);
     }
     for(let i=0;i<10;i++)manager.appendMessage({role:'user',content:'sample '.repeat(5000),timestamp:1+i});
-    const used=mode==='overflow'?70000:114000;
+    const used=mode.startsWith('overflow')||mode==='final-answer'?70000:mode==='tight-overload'?124000:114000;
     manager.appendMessage({role:'assistant',timestamp:Date.now()-1000,content:[{type:'text',text:mode==='split'?'x'.repeat(85000):'previous reply'}],
       provider:'fate-p1',api:'openai-completions',model:profile.model,stopReason:'stop',
       usage:{input:used,output:6,cacheRead:0,cacheWrite:0,totalTokens:used+6,
@@ -126,7 +150,7 @@ for(const mode of ['disk','archive','length','success','manual','retry','budget'
     assert.equal(contextPolicy.mode,'working_set');
     const runner=await AgentRunner.create({...options,...source,platform:{...options.platform,role},cwd:dir,agentDir:dir,resumeSessionPath:manager.getSessionFile(),
       contextPolicy,compactionSettings:contextPolicy.compactionSettings,
-      signal:controller.signal,maxTurns:mode==='budget'||mode==='last-request'?1:10,
+      signal:controller.signal,maxTurns:mode==='budget'||mode==='last-request'?1:10,stopOnFinalResponse:mode==='final-answer',
       onRequestSize:(_size,purpose)=>{sizes.push(purpose??'conversation');},
       onSessionCompacted:mode==='archive'?async()=>{throw new Error('fixture archive');}:undefined});
     try{
@@ -137,7 +161,47 @@ for(const mode of ['disk','archive','length','success','manual','retry','budget'
         assert.equal(runner.compactionDiagnostics.cancelled,1);
         assert.equal(runner.compactionDiagnostics.failed,0);
         assert.equal(entries().length,0);
-      }else if(mode==='automatic-length'||mode==='automatic-timeout'){
+      }else if(mode==='automatic-overload'){
+        // Hold the first session's second request open while another session
+        // reaches its threshold with the same profile and a separate history.
+        const peerFile=path.join(dir,'peer.jsonl');
+        copyFileSync(manager.getSessionFile()!,peerFile);
+        const peer=await AgentRunner.create({...options,...await resolve(2,role),cwd:dir,agentDir:dir,
+          resumeSessionPath:peerFile,contextPolicy,compactionSettings:contextPolicy.compactionSettings,
+          onRequestSize:(_size,purpose)=>{sizes.push(purpose??'conversation');}});
+        const first=runner.prompt('fixture');
+        try{
+          await Promise.race([retryStarted,first.then(()=>assert.fail('expected a retry'))]);
+          assert.equal((await peer.prompt('second session')).lastAssistantText,'ok');
+          assert.equal(peer.compactionDiagnostics.requests,0);
+        }finally{releaseRetry();await peer.abort();await peer.dispose();}
+        assert.equal((await first).lastAssistantText,'ok');
+        assert.deepEqual(purposes,['compaction','compaction','conversation','compaction','compaction','conversation']);
+        assert.match(bodies.at(-1)!,/previous reply/);
+        assert.equal(entries().length,0);
+        assert.equal(runner.compactionDiagnostics.failed,1);
+        assert.equal(runner.compactionDiagnostics.cancelled,0);
+        recovered=true;
+        const now=Date.now;
+        const clock=t.mock.method(Date,'now',()=>now()+31_000);
+        try{await runner.prompt('next message');}finally{clock.mock.restore();}
+        assert.deepEqual(purposes.slice(6),['compaction','conversation']);
+        assert.equal(entries().length,1);
+        assert.equal(entries()[0]!.summary,'ok');
+      }else if(mode==='automatic-auth'||mode==='tight-overload'){
+        await assert.rejects(runner.prompt('fixture'),mode==='automatic-auth'?/401/:/429/);
+        assert.ok(purposes.length>0&&purposes.every(p=>p==='compaction'));
+        assert.equal(entries().length,0);
+      }else if(mode==='manual-overload'||mode==='overflow-overload'||mode==='automatic-quota'){
+        await assert.rejects(mode==='manual-overload'?runner.compact():runner.prompt('fixture'),
+          mode==='automatic-quota'?/quota/i:/429.*overloaded/i);
+        assert.equal(entries().length,0);
+        assert.equal(purposes.at(-1),'compaction');
+        assert.equal(purposes.filter(p=>p==='conversation').length,mode==='overflow-overload'?1:0);
+      }else if(mode==='final-answer'){
+        assert.equal((await runner.prompt('fixture')).lastAssistantText,'ok');
+        assert.deepEqual(purposes,['conversation']);
+      }else if(mode==='automatic-length'||mode==='automatic-timeout'||mode==='automatic-gateway'){
         await runner.prompt('fixture');
         assert.equal(purposes.at(-1),'conversation');
         assert.ok(purposes.length>1&&purposes.slice(0,-1).every(p=>p==='compaction'));
