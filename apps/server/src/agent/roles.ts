@@ -295,10 +295,12 @@ async function runWorkerSession(input:WorkerRunInput,active:NativeRunSession):Pr
   tools.push(...execution.tools);
   const journal=new WorkerOperationJournal(ctx);
   await journal.start();
+  const executionJournal=journalTools(journal,ctx,new Set(['bash','write','edit','http_request','shell_open','shell_send',...execution.tools.map(t=>t.name)]));
   const runner = await createTrackedRunner(db,taskID,"worker",{
     resourceLease:input.resourceLease,nativeActivity:input.nativeActivity,
     turnID:input.turnID,
-    wrapExecutionTool:journalTools(journal,ctx,new Set(['bash','write','edit','http_request','shell_open','shell_send',...execution.tools.map(t=>t.name)])),
+    wrapExecutionTool:executionJournal,
+    onSteeringInterrupt:()=>executionJournal.interruptForSteering(),
     contextLayout: CONTEXT_LAYOUT_VERSION,
     contextPolicy,
     compactionSettings:contextPolicy.compactionSettings,

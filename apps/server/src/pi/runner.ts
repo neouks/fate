@@ -153,6 +153,8 @@ export interface AgentRunnerOptions {
   goalsPhase?: import('../db/goals-bootstrap.js').GoalsPhase;
   /** Host execution receipts; never wraps model requests or changes pi's tool loop. */
   wrapExecutionTool?: (tool:ToolDefinition)=>ToolDefinition;
+  /** Label active tool calls before PI cancels them for an immediate correction. */
+  onSteeringInterrupt?: () => void;
   writeWorkspaceFile?: (absolutePath: string, content: string) => Promise<void>;
   contextLayout?: 'stable-prefix-v1' | 'stable-prefix-v2' | 'stable-prefix-v3' | 'stable-prefix-v4' | 'stable-prefix-v5' | 'stable-prefix-v6' | 'stable-prefix-v7' | 'stable-prefix-v8';
   /** Host mandate rebuilt on restore, never compacted away; v7 keeps it before history. */
@@ -1077,6 +1079,7 @@ export class AgentRunner {
     }
     if(disposition==='queued'&&!this.correction.pending){
       this.correction.pending=true;
+      this.opts.onSteeringInterrupt?.();
       // Do not abort inputAbort: it belongs to the whole Worker, including its continuation.
       this.correction.aborting=this.session.abort();
       this.emitActivity({kind:'host_status',phase:'steering_interrupt',text:'已请求立即纠偏，正在停止当前调用；确认停止后继续。'});

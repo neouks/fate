@@ -54,7 +54,7 @@ export function runProgram(file:string,args:string[],options:{cwd:string;env?:No
     tree.once('close',code=>{if(code!==0)try{child.kill('SIGKILL');}catch{}});
    }catch{try{child.kill('SIGKILL');}catch{}}
   };
-  const abort=()=>{failure=new Error('命令已取消');kill();};
+  const abort=()=>{failure=new Error('命令已取消',{cause:options.signal?.reason});failure.name='AbortError';kill();};
   const timer=setTimeout(()=>{failure=new ProgramTimeoutError();kill();},options.timeoutMs??300000);
   options.signal?.addEventListener('abort',abort,{once:true});
   const data=(chunk:Buffer)=>{options.onData?.(chunk);if(output.length<65536)output+=chunk.toString('utf8').slice(0,65536-output.length);};
@@ -75,6 +75,8 @@ export async function configuredBash(db:Database,cwd:string,env:Record<string,st
    cwd:directory,env:{...options.env,...env},signal:options.signal,
    timeoutMs:options.timeout===undefined?undefined:options.timeout*1000,onData:options.onData,
   });}catch(error){
+   // PI recognizes this cancellation protocol and retains partial shell output.
+   if(options.signal?.aborted&&error instanceof Error&&error.message==='命令已取消')throw new Error('aborted',{cause:error});
    // Match PI's backend timeout protocol so it retains/truncates partial output
    // and emits the same failure receipt for PowerShell, WSL and cmd as for Bash.
    if(error instanceof ProgramTimeoutError&&!options.signal?.aborted)throw new Error(`timeout:${options.timeout??300}`,{cause:error});

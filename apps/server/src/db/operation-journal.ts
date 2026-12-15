@@ -116,9 +116,11 @@ export class WorkerOperationJournal {
         if(own.status==='returned')return {id:Number(own.id),replay:deserializeResult(own.result)};
         return this.blocked(db,own);
       }
-      // Only cross-execution equivalence is reused; repeated reads/polls within a live run remain possible.
-      const old=(await db.query<Row>(`SELECT * FROM worker_operations WHERE intent_id=$1 AND fingerprint=$2 AND execution_id<>$3 ORDER BY id DESC LIMIT 1`,[this.ctx.intentID,fingerprint,this.executionID])).rows[0];
-      if(old?.status==='returned'||old?.status==='confirmed'){
+      // Repeated live reads/polls remain possible. A settled steering cancellation
+      // is reused even within this execution, so continuation cannot replay it.
+      const old=(await db.query<Row>(`SELECT * FROM worker_operations WHERE intent_id=$1 AND fingerprint=$2 ORDER BY id DESC LIMIT 1`,[this.ctx.intentID,fingerprint])).rows[0];
+      const cancelled=(deserializeResult(old?.result) as {details?:{outcome?:string}}|null)?.details?.outcome==='steering_cancelled';
+      if(old&&(old.execution_id!==this.executionID||cancelled)&&(old.status==='returned'||old.status==='confirmed')){
         const replay=old.status==='returned'?deserializeResult(old.result):{content:[{type:'text',text:JSON.stringify({operation_ref:`operation:${old.id}`,status:'operator_confirmed',note:'操作已由人工核对完成；原工具返回未记录，不补造输出。'})}]};
         const alias=await db.query(`INSERT INTO worker_operations(task_id,intent_id,execution_id,tool_call_id,tool_name,fingerprint,status,result,is_error,previous_id,replayed,finished_at)
           VALUES($1,$2,$3,$4,$5,$6,'returned',$7::jsonb,$8,$9,true,now()) RETURNING id`,
