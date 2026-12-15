@@ -102,7 +102,9 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
       runtime.registerNativeProvider(meterProvider(db,provider,profiles[i]!,()=>({...scope,taskID,conversationID:context?.conversationID,role,purpose,runtimeID})));
       registered.set(profiles[i]!.id,prepared[i]!.key);
     }
-    await runtime.refresh({allowNetwork:false});
+    // Registration starts a background catalog refresh. A later registration can
+    // supersede a full availability pass before it publishes the new auth snapshot.
+    await runtime.refresh({providers:sources.map(s=>s.model.provider),allowNetwork:false});
     const refreshSelection=async(signal?:AbortSignal)=>{
       signal?.throwIfAborted();
       const nextResolved=await resolveModelProfiles(db,taskID,role,context);
@@ -112,7 +114,7 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
       const nextPrepared=await Promise.all(nextProfiles.map(p=>sourceFor(p,taskID,role,context?.conversationID)));
       const nextHash=createHash('sha256').update(JSON.stringify([nextResolved.revision,nextResolved.source,nextPrepared.map(item=>item.key)])).digest('hex');
       if(nextHash===selectionHash)return;
-      let registrationChanged=false;
+      const changedProviders:string[]=[];
       for(const [i,item] of nextPrepared.entries()){
         const profile=nextProfiles[i]!;
         if(registered.get(profile.id)===item.key)continue;
@@ -120,9 +122,9 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
         if(!provider)throw new Error('模型 provider 未注册');
         runtime.registerNativeProvider(meterProvider(db,provider,profile,()=>({...scope,taskID,conversationID:context?.conversationID,role,purpose,runtimeID})));
         registered.set(profile.id,item.key);
-        registrationChanged=true;
+        changedProviders.push(provider.id);
       }
-      if(registrationChanged)await runtime.refresh({allowNetwork:false});
+      if(changedProviders.length)await runtime.refresh({providers:changedProviders,allowNetwork:false,signal});
       signal?.throwIfAborted();
       resolved=nextResolved;profiles=nextProfiles;sources=nextPrepared.map(item=>item.source);
       selectionHash=nextHash;index=0;lastError='';lastResponse=undefined;lastResponseIndex=0;
@@ -135,9 +137,20 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
       route:async request=>{
         request.signal?.throwIfAborted();
         await refreshSelection(request.signal);
-        await reserveRequest(db,profiles[index]!,request.signal);
+        const profile=profiles[index]!,source=sources[index]!;
+        await reserveRequest(db,profile,request.signal);
         request.signal?.throwIfAborted();
-        const source=sources[index]!;
+        // PI checks this same snapshot as soon as the virtual route returns.
+        // Reconcile once locally, without replaying a request or substituting a key.
+        const provider=source.model.provider;
+        if(!runtime.hasConfiguredAuth(provider)){
+          const refreshed=await runtime.refresh({providers:[provider],allowNetwork:false,signal:request.signal});
+          request.signal?.throwIfAborted();
+          if(!runtime.hasConfiguredAuth(provider)){
+            const issue=refreshed.errors.has(provider)?'本地凭据刷新失败':'未找到可用凭据';
+            throw new Error(`模型配置 #${profile.id} ${issue}，本次请求未发送`);
+          }
+        }
         // PI's summarizer does not request reasoning. Inheriting the chat
         // profile here can spend the entire summary allowance on hidden
         // thinking and return no summary. Preserve chat settings separately.
