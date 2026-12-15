@@ -25,6 +25,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
@@ -67,16 +68,80 @@ const EFFORT_LEVELS: { value: string; label: string }[] = [
   { value: "max", label: "max" },
 ];
 
-type ConfigurationStatus = { label: string; cls: string; hint?: string };
-function configurationStatus(p: LLMProfile): ConfigurationStatus {
-  if (!p.api_key_hint) {
-    return {
-      label: "未配置 Key",
-      cls: "border-muted-foreground/40 text-muted-foreground",
-      hint: "未填 API Key，无法调用",
-    };
+type ModelCheck =
+  | { state: "queued" | "checking" }
+  | { state: "available"; latency?: number }
+  | { state: "unavailable"; error: string };
+
+function ConfigurationStatus({ profile, check }: { profile: LLMProfile; check?: ModelCheck }) {
+  if (!check) return <Badge variant="outline">{profile.api_key_hint ? "已配置" : "未配置 Key"}</Badge>;
+  if (check.state === "available") {
+    return <Badge variant="success">可用{check.latency != null && ` · ${check.latency} ms`}</Badge>;
   }
-  return { label: "已配置", cls: "border-emerald-500/50 text-emerald-600 dark:text-emerald-400" };
+  if (check.state === "unavailable") return <Badge variant="destructive">不可用</Badge>;
+  return check.state === "checking"
+    ? <Badge variant="secondary"><Spinner data-icon="inline-start" aria-hidden />检测中</Badge>
+    : <Badge variant="outline">等待检测</Badge>;
+}
+
+function useModelChecks() {
+  const [checks, setChecks] = React.useState<Record<string, ModelCheck>>({});
+  const [running, setRunning] = React.useState(false);
+  const batch = React.useRef<{controller: AbortController; queue: Set<string>} | null>(null);
+  React.useEffect(() => () => batch.current?.controller.abort(), []);
+
+  function invalidate(id: string) {
+    batch.current?.queue.delete(String(id));
+    setChecks(previous => {
+      const next = { ...previous };
+      delete next[id];
+      return next;
+    });
+  }
+
+  async function checkAll(profiles: LLMProfile[]) {
+    if (batch.current || !profiles.length) return;
+    const controller = new AbortController();
+    const queue = new Set(profiles.map(p => String(p.id)));
+    batch.current = { controller, queue };
+    setRunning(true);
+    setChecks(Object.fromEntries(profiles.map(p => [p.id, { state: "queued" }])));
+    // Ignore late responses after the user edits or deletes a saved configuration.
+    function update(id: string, check: ModelCheck) {
+      setChecks(previous => previous[id] ? { ...previous, [id]: check } : previous);
+    }
+    const ids = queue.values();
+    async function runQueue() {
+      for (const id of ids) {
+        if (controller.signal.aborted) return;
+        update(id, { state: "checking" });
+        // A streaming diagnostic can include a second, non-streaming 60s probe.
+        try {
+          const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(130_000)]);
+          const result = await api.testSavedLLM(id, signal);
+          if (controller.signal.aborted) return;
+          update(id, result.ok
+            ? { state: "available", latency: result.latency_ms }
+            : { state: "unavailable", error: result.error || "模型未通过连接测试" });
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          const message = error instanceof Error ? error.message : "检测请求失败";
+          update(id, { state: "unavailable", error: error instanceof DOMException && error.name === "TimeoutError" ? "检测超时" : message });
+        }
+      }
+    }
+    try {
+      await Promise.all(Array.from({ length: Math.min(3, profiles.length) }, runQueue));
+    } finally {
+      batch.current = null;
+      if (!controller.signal.aborted) setRunning(false);
+    }
+  }
+
+  const results = Object.values(checks);
+  const available = results.filter(check => check.state === "available").length;
+  const unavailable = results.filter(check => check.state === "unavailable").length;
+  return { checks, running, checkAll, invalidate, available, unavailable, total: results.length };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -782,6 +847,7 @@ function ProfileSheet({
 
 export default function LLMPage() {
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
+  const { checks, running, checkAll, invalidate, available, unavailable, total } = useModelChecks();
   const [pool, setPool] = React.useState<LLMPoolStatus | null>(null);
   const [poolOpen, setPoolOpen] = React.useState(false);
   // 抽屉的开关和内容分开存：关闭时 editing 保持不变，否则关闭动画期间标题会从
@@ -831,6 +897,7 @@ export default function LLMPage() {
     }
     try {
       await api.deleteLLMProfile(p.id);
+      invalidate(p.id);
       toast.success(`已删除：${p.name}`);
       await load();
     } catch (e) {
@@ -842,8 +909,8 @@ export default function LLMPage() {
 
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" variant="outline" onClick={() => setPoolOpen(true)}>
             <ZapIcon /> 候补配置
             {poolOn && (
@@ -855,6 +922,22 @@ export default function LLMPage() {
           <Button size="sm" variant="outline" onClick={() => openEditor(null)}>
             <PlusIcon /> 新建
           </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            title="向所有已保存的模型发送文本连接测试，可能产生少量费用"
+            disabled={running || !profiles.length}
+            onClick={() => void checkAll(profiles)}
+          >
+            {running ? <Spinner data-icon="inline-start" aria-hidden /> : <PlugZapIcon data-icon="inline-start" />}
+            {running ? `检测中 ${available + unavailable}/${total}` : "一键检测"}
+          </Button>
+        </div>
+        <div role="status" className="flex items-center gap-2 text-muted-foreground text-sm tabular-nums">
+          {total > 0 && <>
+            <span>可用 {available}</span>
+            <span className={cn(unavailable > 0 && "text-destructive")}>不可用 {unavailable}</span>
+          </>}
         </div>
       </div>
 
@@ -867,7 +950,8 @@ export default function LLMPage() {
         <TabsContent value="profiles" className="mt-4">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
             {profiles.map((p) => {
-              const h = configurationStatus(p);
+              const check = checks[p.id];
+              const failed = check?.state === "unavailable";
               return (
                 // biome-ignore lint/a11y/useSemanticElements: 卡片内含自己的操作按钮，用原生 <button> 会造成按钮嵌套（非法 HTML）
                 <Card
@@ -883,10 +967,11 @@ export default function LLMPage() {
                   }}
                   className={cn(
                     "cursor-pointer gap-0 py-4 outline-none transition-colors hover:border-foreground/30",
-                    p.is_default && "border-amber-400/50 bg-amber-400/5",
+                    p.is_default && !failed && "border-amber-400/50 bg-amber-400/5",
+                    failed && "bg-(--status-error)/10 ring-(--status-error)/40",
                   )}
                 >
-                  <CardContent className="grid gap-2 px-4">
+                  <CardContent className="flex min-w-0 flex-1 flex-col gap-2 px-4">
                     <div className="flex items-start gap-2">
                       <StarIcon
                         className={cn(
@@ -900,9 +985,9 @@ export default function LLMPage() {
                           <Badge variant="outline" className="uppercase">
                             {p.format}
                           </Badge>
-                          <Badge variant="outline" className={cn("ml-auto", h.cls)} title={h.hint}>
-                            {h.label}
-                          </Badge>
+                          <div className="ml-auto">
+                            <ConfigurationStatus profile={p} check={check} />
+                          </div>
                         </div>
                         <code className="mt-1 block truncate font-mono text-muted-foreground text-xs">{p.model}</code>
                       </div>
@@ -923,7 +1008,12 @@ export default function LLMPage() {
                         (p.pool_exclude ? <span>不参与候补</span> : <span>优先级 {p.priority ?? 0}</span>)}
                     </div>
 
-                    <div className="mt-1 flex gap-2">
+                    {failed && (
+                      <p className="line-clamp-2 pl-6 text-destructive text-xs wrap-anywhere" title={check.error}>
+                        {check.error}
+                      </p>
+                    )}
+                    <div className="mt-auto flex gap-2 pt-1">
                       <Button
                         size="sm"
                         variant="outline"
@@ -965,7 +1055,7 @@ export default function LLMPage() {
         </TabsContent>
       </Tabs>
 
-      <ProfileSheet profile={editing} open={editOpen} onOpenChange={setEditOpen} onSaved={() => void load()} />
+      <ProfileSheet profile={editing} open={editOpen} onOpenChange={setEditOpen} onSaved={id => { invalidate(id); void load(); }} />
       <PoolSheet open={poolOpen} onOpenChange={setPoolOpen} pool={pool} onReload={loadPool} />
     </div>
   );

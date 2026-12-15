@@ -302,8 +302,8 @@ html {
 }
 
 /* Workspace design tokens: inherited by every page, including auth and overlays. */
-:root { --status-success: oklch(0.48 0.12 160); --status-warning: oklch(0.55 0.12 65); --status-info: oklch(0.5 0.12 250); --composer-radius: 20px; }
-.dark { --status-success: oklch(0.76 0.12 160); --status-warning: oklch(0.78 0.12 65); --status-info: oklch(0.76 0.12 250); }
+:root { --status-success: oklch(0.48 0.12 160); --status-warning: oklch(0.55 0.12 65); --status-info: oklch(0.5 0.12 250); --status-error: oklch(0.577 0.245 27.325); --composer-radius: 20px; }
+.dark { --status-success: oklch(0.76 0.12 160); --status-warning: oklch(0.78 0.12 65); --status-info: oklch(0.76 0.12 250); --status-error: oklch(0.704 0.191 22.216); }
 :root { --graph-goal: var(--status-success); --graph-intent: var(--status-info); --graph-fact: var(--status-warning); --graph-finding: var(--destructive); }
 :root[data-theme-preset]:not([data-theme-preset="default"]) { --graph-goal: var(--chart-5); --graph-intent: var(--chart-3); --graph-fact: var(--chart-2); }
 @keyframes graph-link-flow { to { stroke-dashoffset: -20; } }

@@ -873,6 +873,12 @@ export const api = {
     proxy = "",
     context_window_k = 0,
   ) => post("/llm", { provider, model, base_url, proxy, api_key, rate_per_second, rate_per_minute, context_window_k }),
+  testSavedLLM: (id: string, signal: AbortSignal) =>
+    http<{ ok: boolean; error?: string; latency_ms?: number }>("/llm/test", {
+      method: "POST",
+      body: JSON.stringify({ profile_id: Number(id) }),
+      signal,
+    }),
   testLLM: (
     provider: string,
     model: string,
