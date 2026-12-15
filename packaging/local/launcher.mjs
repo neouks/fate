@@ -10,7 +10,7 @@ import {prepareLocalDefaults} from './defaults.mjs';
 import {runCommand as run} from './process-runner.mjs';
 import {acquireDeploymentLock} from './deployment-lock.mjs';
 import {userConfigDir} from './dependency-cache.mjs';
-import {publishBuild,recoverBuild,recoverWebOutput,stageWebOutput} from './build-transaction.mjs';
+import {buildCachedWeb,publishBuild,recoverBuild,recoverWebOutput,stageWebOutput} from './build-transaction.mjs';
 import {createServer} from 'node:net';
 
 const root = path.resolve(process.env.FATE_ROOT || fileURLToPath(new URL('../../', import.meta.url)));
@@ -129,7 +129,8 @@ async function build(force) {
     linkBuildModules(root);
     console.log('正在编译前端…');
     const webStage=path.join(staging,'web');
-    await stageWebOutput(root,home,webStage,()=>packageManager('npm', ['run', 'build:static'], web, {
+    if(process.platform==='win32')await buildCachedWeb(web,webStage,run);
+    else await stageWebOutput(root,home,webStage,()=>packageManager('npm', ['run', 'build:static'], web, {
       NEXT_TELEMETRY_DISABLED: '1',FATE_BUILD_STAGING:'1',
     }, '前端编译进行中'));
     publishBuild(home,serverStage,webStage);

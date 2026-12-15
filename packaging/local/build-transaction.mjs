@@ -1,6 +1,6 @@
 import {existsSync,mkdirSync,readFileSync,writeFileSync,renameSync,rmSync,realpathSync,lstatSync,unlinkSync,symlinkSync} from 'node:fs';
 import path from 'node:path';
-import {cp} from 'node:fs/promises';
+import {cp,mkdtemp,rm} from 'node:fs/promises';
 
 function restoreLink(source,target){
   if(existsSync(source)||(()=>{try{return lstatSync(source).isSymbolicLink();}catch{return false;}})()){
@@ -53,6 +53,38 @@ export function recoverWebOutput(root,home){
  restoreLink(source,live);rmSync(journal);
 }
 
+async function collectWebOutput(source,stage){
+ try {renameSync(source,stage);}
+ catch(error){
+  if(error.code!=='EXDEV')throw error;
+  await cp(source,stage,{recursive:true,force:false,errorOnExist:true});
+ }
+}
+
+function verifyWebOutput(stage){
+ if(!existsSync(path.join(stage,'index.html'))||!existsSync(path.join(stage,'_next')))throw new Error('前端构建未生成完整静态文件');
+}
+
+// Keep the Windows project, compiler and output on one drive. The parent
+// contains the actual npm tree, not a junction into another drive.
+export async function buildCachedWeb(web,stage,run){
+ const modules=realpathSync(path.join(web,'node_modules'));
+ const project=await mkdtemp(path.join(path.dirname(modules),'build-'));
+ try{
+  for(const name of ['src','public','media','package.json','next.config.mjs','postcss.config.mjs','tsconfig.json']){
+   await cp(path.join(web,name),path.join(project,name),{recursive:true});
+  }
+  // next/font/local resolves the font registry's paths relative to the source.
+  const fonts='geist/dist/fonts';
+  await cp(path.join(modules,fonts),path.join(project,'node_modules',fonts),{recursive:true});
+  await run(process.execPath,[path.join(modules,'next','dist','bin','next'),'build'],project,{
+   NEXT_TELEMETRY_DISABLED:'1',NEXT_EXPORT:'1',NEXT_DIST_DIR:'.next',FATE_WEB_CACHE_BUILD:'1',
+  },'前端编译进行中');
+  await collectWebOutput(path.join(project,'out'),stage);
+  verifyWebOutput(stage);
+ }finally{await rm(project,{recursive:true,force:true,maxRetries:3});}
+}
+
 /** Next exports to web/out. Redirect only this source link while the old live
  * directory stays intact; recover the link even when Next replaces it. */
 export async function stageWebOutput(root,home,stage,build){
@@ -65,14 +97,8 @@ export async function stageWebOutput(root,home,stage,build){
   await build();
   if(!lstatSync(source).isSymbolicLink()){
    rmSync(stage,{recursive:true,force:true});
-   try {renameSync(source,stage);}
-   catch(error){
-    if(error.code!=='EXDEV')throw error;
-    // Next may replace the out junction. Copy only to the unpublished staging
-    // directory. restoreLink below removes the temporary source output.
-    await cp(source,stage,{recursive:true,force:false,errorOnExist:true});
-   }
+   await collectWebOutput(source,stage);
   }
-  if(!existsSync(path.join(stage,'index.html'))||!existsSync(path.join(stage,'_next')))throw new Error('前端构建未生成完整静态文件');
+  verifyWebOutput(stage);
  }finally{restoreLink(source,live);rmSync(journal,{force:true});}
 }
