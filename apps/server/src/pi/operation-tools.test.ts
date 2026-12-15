@@ -7,6 +7,8 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
 import {defineTool,type ToolDefinition} from '@earendil-works/pi-coding-agent';
+import {activityMetadataSQL} from '../db/activity-content.js';
+import {runnerActivityMetadata} from '../engine/live-stream.js';
 import {Database} from '../db/index.js';
 import {postgresDSN} from '../config/index.js';
 import {configuredBash,runProgram} from '../config/execution.js';
@@ -15,6 +17,7 @@ import {runContext} from '../tools/context.js';
 import {journalTools} from './operation-tools.js';
 import {AgentRunner} from './runner.js';
 import {buildModelSource} from './providerFromProfile.js';
+import {workerReceiptDisposition} from '../engine/worker-outcome.js';
 
 function deferred(){let resolve!:()=>void;const promise=new Promise<void>(r=>{resolve=r;});return {promise,resolve};}
 const parameters={type:'object',properties:{command:{type:'string'}},required:['command']} as never;
@@ -27,6 +30,15 @@ function cancellable(name:string,started:ReturnType<typeof deferred>,message='pa
   });
  }});
 }
+
+test('only live uncertain receipts leave the PI outcome intact with an audit warning',()=>{
+ const unknown={status:'uncertain'};
+ assert.equal(workerReceiptDisposition(undefined,[]),'clear');
+ assert.equal(workerReceiptDisposition(undefined,[unknown]),'review');
+ assert.equal(workerReceiptDisposition(new Error('independent failure'),[unknown]),'review');
+ assert.equal(workerReceiptDisposition(new OperationUncertainError(1),[unknown]),'hold');
+ assert.equal(workerReceiptDisposition(undefined,[unknown,{status:'running'}]),'hold');
+});
 
 test('Worker steering preserves cancellation receipts without poisoning later calls',{
  skip:process.env.FATE_TEST_POSTGRES!=='1',timeout:60000,
@@ -72,6 +84,24 @@ test('Worker steering preserves cancellation receipts without poisoning later ca
   assert.equal((await pendingWorkerOperations(db,f.id,true)).length,0);
   await new WorkerOperationJournal(f.ctx).start();
   assert.equal((await rows(f.id)).length,1);
+ });
+
+ await t.test('host pause fences an uncooperative tool even without SDK cancellation',async()=>{
+  const f=await fixture(),started=deferred(),late=deferred();
+  let signal:AbortSignal|undefined;
+  const tool=f.wrap(defineTool({name:'http_request',label:'Local fixture',description:'No I/O',parameters,
+   async execute(_id,_args,stop){signal=stop;started.resolve();await late.promise;return {content:[],details:{}};}
+  }));
+  const call=invoke(tool,'stalled',new AbortController().signal);
+  await started.promise;
+  f.controller.abort('pause');
+  assert.equal(signal?.aborted,true);
+  await assert.rejects(call,/仍未收到工具回执/);
+  const [receipt]=await rows(f.id);
+  assert.equal(receipt?.status,'uncertain');
+  late.resolve();await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(await rows(f.id),[receipt]);
+  await assert.rejects(f.journal.begin('http_request','duplicate',{command:'same'}),OperationUncertainError);
  });
 
  await t.test('explicit correction returns a failed receipt, permits new calls and fences identical replay',async()=>{
@@ -138,6 +168,70 @@ test('Worker steering preserves cancellation receipts without poisoning later ca
   controller.abort();await result;
   assert.equal((await rows(f.id))[0]!.status,'uncertain');
   await assert.rejects(f.journal.begin('http_request','later',{url:'http://example.test'}),OperationUncertainError);
+ });
+
+ await t.test('failed receipt persistence is reported to PI without inventing a successful return',async()=>{
+  const f=await fixture();
+  f.journal.finish=async()=>{throw new Error('fixture receipt write failed');};
+  const tool=f.wrap(defineTool({name:'custom_script',label:'Local',description:'No I/O',parameters,
+   async execute(){return {content:[{type:'text',text:'unconfirmed'}],details:{}};}}));
+  const result=await invoke(tool,'missing-write',new AbortController().signal);
+  assert.equal(result.isError,true);
+  assert.match(JSON.stringify(result.content),/保存结果时失败/);
+  const pending=await pendingWorkerOperations(db,f.id,false);
+  assert.equal(workerReceiptDisposition(undefined,pending),'review');
+  assert.deepEqual(result.details,{outcome:'operation_uncertain',operation_id:Number(pending[0]?.id),
+   phase:'receipt_persistence',reason:'receipt_error',side_effects:'unknown',automatic_retry:false});
+  await assert.rejects(f.journal.begin('write','another',{}),OperationUncertainError);
+ });
+
+ await t.test('PI records one missing receipt and can read local notes and summarize without replay',{timeout:15000},async()=>{
+  const f=await fixture(),dir=mkdtempSync(path.join(tmpdir(),'fate-receipt-'));
+  let calls=0,reads=0;
+  const requests:unknown[]=[];
+  const activity:unknown[]=[];
+  const server=createServer(async(req,res)=>{
+   const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(chunk);
+   requests.push(JSON.parse(Buffer.concat(chunks).toString()));
+   const name=['custom_script','read_fixture'][requests.length-1];
+   const message=name?{role:'assistant',content:null,tool_calls:[{id:'call-'+requests.length,type:'function',
+    function:{name,arguments:JSON.stringify({command:'local-test'})}}]}:{role:'assistant',content:'已核对已有记录，原操作结果未知。'};
+   res.setHeader('Content-Type','application/json');
+   res.end(JSON.stringify({id:'receipt-fixture',object:'chat.completion',created:0,model:'fixture',
+    choices:[{index:0,message,finish_reason:name?'tool_calls':'stop'}],usage:{prompt_tokens:20,completion_tokens:10,total_tokens:30}}));
+  });
+  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(async()=>{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));rmSync(dir,{recursive:true,force:true});});
+  const base='http://127.0.0.1:'+(server.address() as {port:number}).port;
+  const source=await buildModelSource({id:123,name:'fixture',model:'fixture',baseURL:base+'/v1',apiKey:'test',contextWindowK:32,maxTokens:2048,format:'openai',streaming:false});
+  const missing=defineTool({name:'custom_script',label:'Missing',description:'No I/O',parameters,async execute(){calls++;throw new Error('fixture missing receipt');}});
+  const read=defineTool({name:'read_fixture',label:'Read',description:'Local notes',parameters,async execute(){
+   reads++;return {content:[{type:'text',text:'existing-note'}],details:{}};
+  }});
+  const runner=await AgentRunner.create({...source,cwd:dir,agentDir:dir,inMemory:true,nativeMinimal:true,stopOnFinalResponse:true,
+   systemPrompt:'Fixture',maxTurns:5,maxDurationMs:10000,signal:f.controller.signal,
+   onActivity:a=>{if(a.kind==='tool_end')activity.push(runnerActivityMetadata(a));},
+   toolAllowlist:[missing.name,read.name],customTools:[missing,read],wrapExecutionTool:f.wrap});
+  try{
+   const result=await runner.prompt('Review fixture');
+   assert.equal(result.stopReason,'completed');assert.match(result.lastAssistantText??'',/已核对/);
+   assert.equal(calls,1);assert.equal(reads,1);assert.equal(requests.length,3);
+   assert.match(JSON.stringify(requests[1]),/fixture missing receipt/);assert.match(JSON.stringify(requests[2]),/existing-note/);
+   const receipts=runner.sessionEntries.flatMap(e=>e.type==='message'&&e.message.role==='toolResult'&&e.message.toolCallId==='call-1'?[e.message]:[]);
+   assert.equal(receipts.length,1);assert.equal(receipts[0]?.isError,true);
+   assert.equal((receipts[0]?.details as {outcome:string})?.outcome,'operation_uncertain');
+   const operations=await rows(f.id);
+   assert.equal(operations.length,1);assert.equal(operations[0]?.status,'uncertain');
+   assert.equal(workerReceiptDisposition(undefined,operations),'review');
+   assert.match(JSON.stringify(activity[0]),/"tool_receipt":\{"outcome":"operation_uncertain"/);
+   const long={...activity[0] as object,execution_stop:{reason:'basis_changed',summary:'x'.repeat(9000),
+     diagnostic:{title:'依据已变化',detail:'v1 → v2'}}};
+   const projection=(await db.query('SELECT '+activityMetadataSQL('m')+' preview FROM (SELECT $1::jsonb m) fixture',[JSON.stringify(long)])).rows[0]!.preview;
+   assert.equal(projection.execution_stop.diagnostic.detail,'v1 → v2');
+   assert.equal(projection.tool_receipt.phase,'tool_execution');
+   assert.equal(projection.execution_stop.summary.length,2000);
+   await assert.rejects(f.journal.begin(missing.name,'second',{command:'local-test'}),OperationUncertainError);
+  }finally{await runner.abort();await runner.dispose();}
  });
 
  await t.test('PI runner continues native Bash, HTTP and registered MCP tools through two immediate corrections',{timeout:30000},async()=>{

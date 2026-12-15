@@ -25,7 +25,7 @@ import {
   PopoverDescription,
 } from "@/components/ui/popover";
 import { Separator } from "@/components/ui/separator";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -267,7 +267,7 @@ function ToolBlock({
     running: "执行中",
     unknown: "结果未记录",
     completed: "已完成",
-    failed: toolFailureLabel(result, toolName) ?? "失败",
+    failed: toolFailureLabel(result, toolName) ?? "工具返回错误",
     stopped: "已停止",
   }[state];
   const preview = toolPreview(use, toolName);
@@ -279,7 +279,7 @@ function ToolBlock({
         ? [{ step: use, label: isTerminal ? "命令" : "调用参数", field: "detail" as const }]
         : []),
     ...(result
-      ? [{ step: result, field: "detail" as const, label: state === "stopped" ? "输出（已停止）" : "输出" }]
+      ? [{ step: result, field: "detail" as const, label: state === "stopped" ? "输出（已停止）" : result.is_error ? status : "输出" }]
       : []),
   ];
   React.useEffect(() => {
@@ -306,7 +306,7 @@ function ToolBlock({
       <CollapsibleTrigger className="conversation-tool-trigger" aria-busy={running} title={`${toolName} · ${status}`}>
         <span className="conversation-tool-name">{toolName}</span>
         <span className="conversation-tool-preview">{preview}</span>
-        {(state === "failed" || state === "stopped") && <span>{status}</span>}
+        {(state === "failed" || state === "stopped") && <span className="max-w-[55%] whitespace-normal">{status}</span>}
         <ActivityClock
           start={use?.ts}
           recorded={result?.metadata?.duration_ms}
@@ -511,6 +511,37 @@ function UserRow({
 
 function AnswerBlock({ step }: { step: Activity }) {
   const [ref, inView] = useInView();
+  const stop = step.metadata?.execution_stop;
+  const diagnostic = stop?.diagnostic;
+  if (stop && diagnostic?.title && step.metadata?.event_type === "outcome" &&
+      (step.is_error || ["blocked", "paused", "stopped", "exhausted"].includes(step.metadata.status ?? ""))) {
+    const detail = diagnostic.detail;
+    return (
+      <div ref={ref} data-activity-id={step.seq} className="min-w-0">
+        <Alert variant={step.is_error ? "destructive" : "notice"} role="status">
+          <InfoIcon />
+          <AlertTitle>结束原因 · {diagnostic.title}</AlertTitle>
+          <AlertDescription>
+            {detail && detail !== diagnostic.title && (
+              <p className="whitespace-pre-wrap">{detail.length > 280 ? detail.slice(0, 280) + "…" : detail}</p>
+            )}
+            {diagnostic.advice && <p>{diagnostic.advice}</p>}
+          </AlertDescription>
+        </Alert>
+        <Collapsible>
+          <CollapsibleTrigger asChild>
+            <Button variant="ghost" size="sm" className="conversation-process-trigger">
+              <ChevronRight data-icon="inline-start" />
+              查看完整结束记录
+            </Button>
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <ActivityBody step={step} enabled={inView} copy />
+          </CollapsibleContent>
+        </Collapsible>
+      </div>
+    );
+  }
   return (
     <div ref={ref} data-activity-id={step.seq} className="conversation-prose">
       <ActivityBody

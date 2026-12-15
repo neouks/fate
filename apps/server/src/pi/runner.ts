@@ -138,7 +138,7 @@ export type RunnerActivity = (
 	| { kind: 'assistant_delta'; text: string; streamID: string; isThinking?: boolean }
 	| { kind: 'assistant_message_end'; text: string; streamID?: string; isThinking?: boolean; durationMs?: number; final?: boolean; response?: { stop_reason: string; has_tools: boolean; model: string; provider: string; usage: { input: number; output: number; cacheRead: number; cacheWrite: number } } }
 	| { kind: 'tool_start'; toolCallId: string; toolName: string; args: unknown }
-	| { kind: 'tool_end'; toolCallId: string; toolName: string; isError: boolean; durationMs?: number; text?: string }
+	| { kind: 'tool_end'; toolCallId: string; toolName: string; isError: boolean; durationMs?: number; text?: string; receipt?: ReturnType<typeof toolReceipt> }
 	| { kind: 'settled'; aborted: boolean; stopReason?: string }
 	| { kind: 'usage'; input: number; output: number; cacheRead: number; cacheWrite: number }
 	| { kind: 'queue_update'; steering: readonly string[]; followUp: readonly string[] }) & {native_event?:NativeActivityReference;resource_call?:ResourceCall;custom_tool_calls?:CustomToolCall[]};
@@ -1004,7 +1004,7 @@ export class AgentRunner {
           // text, not the earlier tool event before extension transformations.
           const m=event.message;
           this.emitActivity({kind:'tool_end',toolCallId:m.toolCallId,toolName:m.toolName,isError:!!m.isError,
-            durationMs:this.nativeToolDurations.get(m.toolCallId),text:toolResultText(m)});
+            receipt:m.isError?toolReceipt(m):undefined,durationMs:this.nativeToolDurations.get(m.toolCallId),text:toolResultText(m)});
           this.nativeToolDurations.delete(m.toolCallId);
         }
         break;
@@ -1023,6 +1023,7 @@ export class AgentRunner {
 					toolCallId: event.toolCallId,
 					toolName: event.toolName,
 					isError: event.isError,
+          receipt:event.isError?toolReceipt(event.result):undefined,
 					durationMs: event.durationMs,
 					text: closingToolError(event.toolName,toolResultText(event.result),this.closing,this.opts.settlementTools),
 				},event.parentToolCallId);
@@ -1112,7 +1113,7 @@ export class AgentRunner {
       await this.activityDelivery.drain();
       if(this.hostContextFailure.error)throw this.hostContextFailure.error;
       this.assertCompactionHealthy();
-			if (this.modelError && !this.domainCompletion.done && !this.opts.signal?.aborted && !result.aborted) throw new Error(this.modelError);
+			if (this.modelError && !this.domainCompletion.done && !this.opts.signal?.aborted && !result.aborted) throw new ModelResponseError(diagnosticText(this.opts.modelPolicy?.redactError?.(this.modelError)??this.modelError));
 			return result;
 		} finally {
 			active = false;
@@ -1242,6 +1243,7 @@ export class AgentRunner {
   get runHistoryDiagnostics(){return {...this.runHistory};}
 
   get activeToolNames(){return this.session.getActiveToolNames();}
+  get settlementDetail(){return this.closing.control?.prompt;}
   get settlementReason(){return this.closing.control?.reason;}
 
   get promptDiagnostics() {
@@ -1303,6 +1305,18 @@ function assistantThinking(message: unknown): string | undefined {
 }
 
 /** 提取工具结果里的 text content（AgentToolResult.content[].text）。 */
+// Allowlist diagnostic fields. Tool details may include large or private values.
+function toolReceipt(result:unknown){
+  const d=(result as {details?:Record<string,unknown>}|null)?.details;
+  if(!d)return;
+  if(d.outcome==='operation_uncertain'&&Number.isSafeInteger(d.operation_id))
+    return {outcome:d.outcome,operation_id:d.operation_id,
+      phase:d.phase==='receipt_persistence'||d.phase==='before_execution'||d.phase==='tool_execution'?d.phase:'unknown',
+      timeout:d.reason==='tool_timeout'};
+  if(d.outcome==='timeout'||d.outcome==='edit_precondition_failed'||d.outcome==='steering_cancelled')
+    return {outcome:d.outcome};
+}
+
 function toolResultText(result: unknown): string | undefined {
 	if (typeof result !== "object" || result === null) return undefined;
 	const content = (result as { content?: unknown }).content;

@@ -50,7 +50,18 @@ function toolDomainFailureLabel(toolName: string, text: string) {
 /** Classify known receipts without interpreting command stdout as host status. */
 export function toolFailureLabel(result: Activity | undefined, toolName: string) {
   if (!result?.is_error) return undefined;
+  const receipt = result.metadata?.tool_receipt;
+  if (receipt?.outcome === 'operation_uncertain') {
+    if (receipt.phase === 'receipt_persistence') return '已返回，保存失败';
+    if (receipt.phase === 'before_execution') return '执行前中断';
+    return receipt.timeout ? '超时，结果待核对' : '回执缺失，结果待核对';
+  }
+  if (receipt?.outcome === 'timeout') return '执行超时，有回执';
+  if (receipt?.outcome === 'steering_cancelled') return '纠偏取消';
+  if (receipt?.outcome === 'edit_precondition_failed') return '编辑条件不满足，未写入';
   const text = result.detail || result.summary;
+  if (/^本次工具调用在执行前被拦截，未执行。\r?\noperation:\d+ 的实际执行结果未知/.test(text)) return '此前结果待核对，本次未执行';
+  if (/^调用在进入工具前中断，未开始执行。/.test(text)) return '执行前中断';
   if (text.startsWith(`Invalid arguments for tool "${toolName}":`) ||
       text.startsWith(`Validation failed for tool "${toolName}":`) ||
       /^arguments\.[\s\S]{1,160}；本次未执行[，。]/.test(text)) return '参数校验未通过';

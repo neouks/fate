@@ -11,8 +11,8 @@ import {blackboardRevision,markWorkerReleased,recoverWorkerSettlements} from '..
 import {WorkerReleaseQueue} from './worker-release-queue.js';
 import {LiveStreamWriter,runnerActivityMetadata} from './live-stream.js';
 import {recoverExpiredRuntimes} from './runtime-config.js';
-import {workerStopReceipt,workerStopIsError,failureReason,persistedWorkerAbortCause,type WorkerStopReason} from './worker-outcome.js';
-import {OperationUncertainError,operationReviewMessage,pendingWorkerOperations} from '../db/operation-journal.js';
+import {workerStopReceipt,workerStopIsError,workerReceiptDisposition,failureReason,persistedWorkerAbortCause,type WorkerStopReason} from './worker-outcome.js';
+import {operationReviewMessage,pendingWorkerOperations} from '../db/operation-journal.js';
 import {ConversationService} from './conversations.js';
 import {normalizeContract,validateResult,type IntentResult} from '../agent/intent-contract.js';
 import {correctionIdentity,correctionMessage,stoppedWorkerCriteria,validateWorkerCorrection,type WorkerCorrection} from '../agent/worker-correction.js';
@@ -801,7 +801,7 @@ export class Engine {
     let summary = result?.lastAssistantText ?? "";
     const causeReason:Record<AbortCause,WorkerStopReason>={pause:'task_paused',cancel:'intent_paused',kill:'planner_terminated',
       'task-timeout':'task_timeout',stop:'executor_stopped','lease-lost':'lease_lost','task-completed':'task_completed','task-ended':'task_ended',shutdown:'service_shutdown'};
-    let reason:WorkerStopReason = cause?causeReason[cause]:failure?failureReason(String(failure)):result?.stopReason==='budget'?(result.budgetReason??'turn_limit'):result?.aborted?'aborted':'completed';
+    let reason:WorkerStopReason = cause?causeReason[cause]:failure?failureReason(String(failure),result?.failureSource??'host'):result?.stopReason==='budget'?(result.budgetReason??'turn_limit'):result?.aborted?'aborted':'completed';
     if(cause==='kill'&&stopDetail.startsWith('mainagent:'))reason='main_terminated';
     if(cause==='kill'&&stopDetail.startsWith('user:'))reason='user_cancelled';
     if (cause === "cancel") terminal = "paused";
@@ -857,23 +857,28 @@ export class Engine {
       }
       const interrupted=cause==='pause'||cause==='shutdown'||cause==='lease-lost';
       const pending=await pendingWorkerOperations(db,intent.id,interrupted||terminal==='paused');
-      const awaitingReview=failure instanceof OperationUncertainError;
-      if(!cause&&!externallyStopped&&!alreadyCommitted&&(pending.length||awaitingReview)){
-        terminal=awaitingReview?'paused':'blocked';
-        reason='operation_uncertain';acceptedResult=false;summary='';
+      // PI owns the live turn. An uncertain operation stays in the audit trail
+      // without replacing the session outcome or accepting unverified effects.
+      const disposition=cause||externallyStopped||alreadyCommitted?'clear':workerReceiptDisposition(failure,pending);
+      const awaitingReview=disposition==='hold';
+      if(disposition!=='clear')acceptedResult=false;
+      if(awaitingReview){
+        terminal='paused';
+        reason='operation_uncertain';
       }
       const failureText=awaitingReview?'':failure instanceof Error?failure.message:failure?String(failure):'';
-      const receipt=await workerStopReceipt(db,rt.expID,latest,reason,String(turn.metadata.turn_id),stopDetail||failureText||(reason==='invalid_result'?summary:''),pending);
+      const receipt=await workerStopReceipt(db,rt.expID,latest,reason,String(turn.metadata.turn_id),stopDetail||(reason===result?.settlementReason?result.settlementDetail:'')||failureText||(reason==='invalid_result'?summary:''),pending);
       receipt.accepted_result=acceptedResult;
       if (!summary.trim()) summary = receipt.summary;
       else if (reason !== 'completed' && reason !== 'partial' && reason !== 'blocked') summary += `\n执行结束原因：${receipt.summary}`;
+      if(disposition==='review'&&reason==='completed')summary += `\n${receipt.recovery}`;
       if (reason !== 'completed') summary += `\n已保存事实：${receipt.fact_refs.map(r=>`node:${r.node_id}`).join(', ')||'无'}\n恢复位置：${receipt.recovery}`;
       receipt.summary = summary;
       await db.query("UPDATE exploration_nodes SET payload=payload||jsonb_build_object('execution_stop',$3::jsonb) WHERE exploration_id=$1 AND id=$2",[rt.expID,intent.id,JSON.stringify(receipt)]);
       // Service replacement interrupts an attempt, not the intent. Preserve its
       // identity/session and bypass stale Planner-basis checks on re-claim.
       // A concurrent explicit pause/cancel always wins over shutdown recovery.
-      if(!externallyStopped && !acceptedResult && (interrupted||awaitingReview&&!cause)){
+      if(!externallyStopped && !acceptedResult && (interrupted||awaitingReview)){
         terminal=pending.length||awaitingReview?'paused':'open';
         await db.query(`UPDATE exploration_nodes SET owner='',payload=CASE WHEN $2 THEN payload-'resume_requested'
           ELSE payload||'{"resume_requested":true}'::jsonb END WHERE id=$1`,[intent.id,terminal==='paused']);

@@ -4,6 +4,26 @@ import type {ToolRunContext} from '../tools/context.js';
 import {saveToolOutput} from '../evidence/tool-outputs.js';
 import {interruption,interruptionText,isBashTimeout} from '../db/operation-interruption.js';
 
+// The SDK can be waiting for a tool before it finishes aborting the session.
+// Deliver the host stop directly. Only the wrapper below may commit a receipt;
+// a late resolve/reject must never overwrite an uncertain operation.
+const RECEIPT_GRACE_MS=5_000;
+async function awaitToolReceipt<T>(signal:AbortSignal|undefined,execute:()=>Promise<T>):Promise<T>{
+  if(!signal)return execute();
+  signal.throwIfAborted();
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  let onAbort!:()=>void;
+  const missing=new Promise<never>((_,reject)=>{
+    onAbort=()=>{
+      timer=setTimeout(()=>reject(new Error('取消后 5 秒仍未收到工具回执，外部执行结果待核对')),RECEIPT_GRACE_MS);
+      timer.unref();
+    };
+    signal.addEventListener('abort',onAbort,{once:true});
+  });
+  try{return await Promise.race([execute(),missing]);}
+  finally{signal.removeEventListener('abort',onAbort);clearTimeout(timer);}
+}
+
 /** PI's edit matcher throws these errors before its first writeFile call. */
 function isEditPreconditionFailure(error:unknown):error is Error {
   if(!(error instanceof Error))return false;
@@ -25,6 +45,7 @@ export function journalTools(journal:WorkerOperationJournal,ctx:ToolRunContext,e
     }};
     if(!effectful.has(tool.name)&&!tool.name.startsWith('mcp__'))return tool;
     return {...tool,async execute(...args){
+      ctx.signal?.throwIfAborted();
       args[2]?.throwIfAborted();
       const cancellation={signal:args[2],steering:false};
       active.add(cancellation);
@@ -40,9 +61,19 @@ export function journalTools(journal:WorkerOperationJournal,ctx:ToolRunContext,e
         try{
           let result:Awaited<ReturnType<ToolDefinition['execute']>>;
           try{
-            args[2]?.throwIfAborted();
+            const deadline=tool.name==='http_request'?AbortSignal.timeout(60_000):undefined;
+            const signals=[ctx.signal,args[2],deadline].filter((s):s is AbortSignal=>!!s);
+            const signal=signals.length?AbortSignal.any(signals):undefined;
+            signal?.throwIfAborted();
             entered=true;
-            result=await tool.execute(...args);
+            const update=args[3];
+            if(update)args[3]=chunk=>{if(!signal?.aborted)update(chunk);};
+            args[2]=signal;
+            result=await awaitToolReceipt(signal,()=>tool.execute(...args));
+            // A domain tool can translate cancellation into a normal error result.
+            // Never treat that as proof of completion on a host stop or deadline.
+            ctx.signal?.throwIfAborted();
+            deadline?.throwIfAborted();
           }catch(error){
             // Native cancellation has settled and returned an explicit error. It is
             // not a lost executor receipt, nor proof that prior effects rolled back.
@@ -72,10 +103,17 @@ export function journalTools(journal:WorkerOperationJournal,ctx:ToolRunContext,e
           await journal.finish(receipt.id,saved,result.isError===true);
           return result;
         }catch(error){
-          const detail=interruption(error,phase,ctx.signal?.aborted?ctx.signal:args[2],tool.name);
+          const detail=interruption(error,entered?phase:'before_execution',ctx.signal?.aborted?ctx.signal:args[2],tool.name);
           let persistenceError='';
           try{await journal.uncertain(receipt.id,detail);}catch(failure){persistenceError=`\n中断说明保存失败：${failure instanceof Error?failure.message:String(failure)}`;}
-          throw new Error(interruptionText(receipt.id,detail,false)+persistenceError,{cause:error});
+          const text=interruptionText(receipt.id,detail,false)+persistenceError;
+          // A live PI turn can consume an error result and finish its summary.
+          // Keep host/SDK cancellation and journal failures on the exception path.
+          if(ctx.signal?.aborted||cancellation.signal?.aborted||persistenceError)
+            throw new Error(text,{cause:error});
+          return {isError:true,content:[{type:'text',text}],
+            details:{outcome:'operation_uncertain',operation_id:receipt.id,phase:detail.phase,reason:detail.reason,
+              side_effects:'unknown',automatic_retry:false}};
         }
       }finally{active.delete(cancellation);}
     }};

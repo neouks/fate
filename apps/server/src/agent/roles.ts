@@ -46,6 +46,7 @@ export { applyToolBindings, disabledBuiltinTools } from './tool-bindings.js';
 
 import { mkdirSync } from "node:fs";
 import path from "node:path";
+import { ModelResponseError } from '../pi/diagnostic.js';
 import { AgentRunner, type RunnerActivity, type ToolGuard, type ToolGuardContext } from "../pi/runner.js";
 import { type ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { Database } from "../db/index.js";
@@ -186,6 +187,8 @@ export interface WorkerRunResult {
   stopReason?: "completed" | "aborted" | "budget";
   budgetReason?: 'turn_limit' | 'duration_limit' | 'token_limit';
   settlementReason?: import('../pi/runner.js').GuardSettlementReason;
+  settlementDetail?: string;
+  failureSource?: 'host'|'model';
   failure?: string;
   lastAssistantText: string | undefined;
   usage: RunUsage;
@@ -372,11 +375,12 @@ async function runWorkerSession(input:WorkerRunInput,active:NativeRunSession):Pr
     await input.onRunner?.({ get phase(){return runner.phase;},abort: () => runner.abort(),steer:message=>runner.steer(message) });
     const res = await runner.prompt(firstUser);
     await runner.acknowledgeNativeActivities();
-    return { ...res, usage: counter.usage() };
+    return { ...res, settlementDetail:runner.settlementDetail, usage: counter.usage() };
   } catch (error) {
     // Preserve already-metered usage and domain writes on provider/compaction failures.
     return {aborted:input.signal?.aborted===true,stopReason:input.signal?.aborted?'aborted':undefined,
-      settlementReason:runner.settlementReason,lastAssistantText:undefined,failure:error instanceof Error?error.message:String(error),usage:counter.usage()};
+      settlementReason:runner.settlementReason,settlementDetail:runner.settlementDetail,
+      failureSource:error instanceof ModelResponseError?'model':'host',lastAssistantText:undefined,failure:error instanceof Error?error.message:String(error),usage:counter.usage()};
   } finally { await runner.dispose(); }
 }
 

@@ -165,7 +165,7 @@ const sessionStatusIcons = {
   done: { label: "已完成", icon: CheckIcon, color: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" },
   stopped: { label: "已停止", icon: CircleSlashIcon, color: "bg-amber-500/10 text-amber-700 dark:text-amber-300" },
   blocked: { label: "执行失败", icon: XIcon, color: "bg-red-500/10 text-red-700 dark:text-red-300" },
-  exhausted: { label: "步数耗尽", icon: ZapOffIcon, color: "bg-violet-500/10 text-violet-700 dark:text-violet-300" },
+  exhausted: { label: "预算耗尽", icon: ZapOffIcon, color: "bg-violet-500/10 text-violet-700 dark:text-violet-300" },
 } satisfies Record<SessionStatus, { label: string; icon: typeof CheckIcon; color: string }>;
 
 function statusIcon(status: SessionStatus, executionCancelled = false) {
@@ -292,6 +292,7 @@ function SessionItem({
   s,
   active,
   displayTitle,
+  stopTitle,
   unread,
   onClick,
   onCancel,
@@ -305,6 +306,7 @@ function SessionItem({
   s: Session;
   active: boolean;
   displayTitle: string;
+  stopTitle?: string;
   unread?: number;
   onClick: () => void;
   onCancel?: () => void;
@@ -384,7 +386,9 @@ function SessionItem({
           </span>
         )}
       </Button>
-      </TooltipTrigger><TooltipContent side="right" collisionPadding={12} className="max-h-[70dvh] max-w-[min(48rem,calc(100vw-2rem))] overflow-y-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">{s.intent_id && `#${s.intent_id} · `}{displayTitle}</TooltipContent></Tooltip>
+      </TooltipTrigger><TooltipContent side="right" collisionPadding={12} className="max-h-[70dvh] max-w-[min(48rem,calc(100vw-2rem))] overflow-y-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">{s.intent_id && `#${s.intent_id} · `}{displayTitle}
+        {stopTitle && <p className="mt-1">结束原因 · {stopTitle}</p>}
+      </TooltipContent></Tooltip>
       {onDelete && (
         <Button
           variant="ghost"
@@ -1172,17 +1176,22 @@ export function SessionsTab({
   const sessionMeta = React.useMemo(() => {
     const map = new Map<
       string,
-      { title: string; json: unknown; executionCancelled: boolean; executionCancelReason: string }
+      { title: string; json: unknown; stopTitle?: string; executionCancelled: boolean; executionCancelReason: string }
     >();
     for (const node of allIntents) {
       let title = `Intent ${node.id}`;
       let parsedPayload: unknown = node.payload;
       let executionCancelled = false;
+      let stopTitle: string | undefined;
       let executionCancelReason = "";
       if (node.payload) {
         try {
           const p = JSON.parse(node.payload);
           parsedPayload = p;
+          const diagnostic = p?.execution_stop?.diagnostic;
+          if (typeof diagnostic?.title === "string" && ["blocked", "paused", "stopped", "exhausted"].includes(node.state)) {
+            stopTitle = diagnostic.title;
+          }
           if (p?.summary) title = String(p.summary);
           if (p?.cancelled_by_user) {
             executionCancelled = true;
@@ -1193,7 +1202,7 @@ export function SessionsTab({
         }
       }
       const json = { ...node, payload: parsedPayload };
-      map.set(node.id, { title, json, executionCancelled, executionCancelReason });
+      map.set(node.id, { title, json, stopTitle, executionCancelled, executionCancelReason });
     }
     return map;
   }, [allIntents]);
@@ -1780,6 +1789,7 @@ export function SessionsTab({
                           s={s}
                           active={!relatedSession && s.id === active.id}
                           displayTitle={meta?.title ?? s.title}
+                          stopTitle={meta?.stopTitle}
                           unread={store[keyForSession(s)]?.unread}
                           onClick={() => {
                             if (focused || invalidFocus) clearFocus();

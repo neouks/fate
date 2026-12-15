@@ -59,7 +59,7 @@ function serializeResult(value:unknown):string {
 }
 const deserializeResult=(value:unknown):unknown=>encodedResult(value)?JSON.parse(value.json):value;
 export class OperationUncertainError extends Error {
-  constructor(public operationID:number,detail?:string){super(detail??`operation:${operationID} 的实际执行结果未知；本次调用未执行，不自动重放。先读取操作记录并保存已确认的观察；无法核对时以阻塞结果结束本意图。`);}
+  constructor(public operationID:number,detail?:string){super(detail??`operation:${operationID} 的实际执行结果未知，本次调用未执行。请核对已有记录，不自动重放。`);}
 }
 
 // A live terminal is still usable by its owner, but cannot survive a new execution epoch.
@@ -211,7 +211,7 @@ export async function readOperations(ctx:ToolRunContext,args:{asset_id?:number;s
       ref:`operation:${r.id}`,id:Number(r.id),intent_id:Number(r.intent_id)};
   }));
   return {items,next_cursor:rows.length>limit?items.at(-1)!.id:null,
-    note:'工具返回与事实发布是不同状态；操作记录不会自动创建事实。uncertain 必须核对后才能继续，不能根据摘要猜测成功。'};
+    note:'工具返回与事实发布是不同状态。uncertain 不会结束当前会话，可继续读取已有记录。外部结果核对前不得重放或推断成功。'};
 }
 
 /** Explicit operator action, never called by an Agent. Requires a quiescent paused task. */
