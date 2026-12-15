@@ -1,5 +1,5 @@
 export type ContextRole = 'planner' | 'worker';
-export const CONTEXT_DEFAULTS = {planner:96_000,worker:64_000} as const;
+export const CONTEXT_DEFAULTS = {planner:104_000,worker:72_000} as const;
 
 /** Separate working-set targets; never override the provider's real capacity. */
 export function roleContextPolicy(role:ContextRole,contextWindow:number,configured?:string|null) {
