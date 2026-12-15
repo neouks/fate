@@ -15,7 +15,9 @@ import type {WorkerTokenBudget} from '../db/worker-token-budget.js';
 import {NATIVE_NESTED_TOOL_ACTIVITY,nativeStreamID,withNativeActivity,type NativeActivityIdentity,type NativeActivityReference} from './native-activity.js';
 import {compactToolDeclaration,compactWireToolDeclarations} from '../agent/compact-tool-declarations.js';
 import { platformMcpExtension,declaredToolNames,mcpAuthorizationInstructions } from './platform-mcp.js';
-import {nativeCompactionExtension,type CompactionHealth} from './native-compaction.js';
+import {ModelResponseError,diagnosticText,isRequestTimeout} from './diagnostic.js';
+import {roleContextPolicy} from '../agent/context-policy.js';
+import type {CompactionObserver} from './usage-meter.js';
 import {validatePlatformRunner,type PlatformPolicy} from './platform-policy.js';
 import {requestSize,systemPromptSize,textSize} from '../agent/prompt-diagnostics.js';
 import {compactHostTaskContext,createToolOrder,hostTaskContext,sharedHostContext,TOOL_ORDER_ENTRY} from './request-prefix.js';
@@ -64,13 +66,16 @@ export type PiModel = NonNullable<CreateAgentSessionOptions['model']>;
 /** 思考级别（等价 pi-agent-core 的 ThinkingLevel） */
 export type PiThinkingLevel = Extract<AgentSessionEvent, { type: 'thinking_level_changed' }>['level'];
 
+interface CompactionHealth {error?:Error; requests:number; completed:number; failed:number; cancelled?:number;}
+
 export interface RunnerModelPolicy {
+  redactError?(message:string):string;
   isStreaming?(): boolean;
-  cacheEconomyModel?(): {id:string;provider:string;flashPricing:boolean;contextWindow:number;maxTokens:number} | undefined;
+  bindContextWindow?(listener:(size:number)=>void):()=>void;
   onResponse(message: unknown): Promise<void>;
   retrySettings?(): import('@earendil-works/pi-coding-agent').RetrySettings;
   failover(signal?: AbortSignal): Promise<boolean>;
-  setPurpose?(purpose: 'conversation' | 'compaction'): void;
+  setPurpose?(purpose:'conversation'|'compaction',observer?:CompactionObserver):void;
   setRuntimeID?(id: string): void;
   setScope?(scope: import('../db/usage-ledger.js').UsageScope): void;
   finish?(): Promise<void>;
@@ -179,11 +184,7 @@ export interface AgentRunnerOptions {
   turnID?:string;
   mainSegment?:number;
   compactionSettings?: {reserveTokens?:number;keepRecentTokens?:number};
-  contextPolicy?: ReturnType<typeof import('../agent/context-policy.js').roleContextPolicy>;
-  /** Soft summary length target; never a provider output limit. */
-  summaryTargetTokens?:number;
-  /** Adds role-specific retention requirements to native SDK compaction. */
-  compactionInstructions?: string;
+  contextPolicy?: ReturnType<typeof roleContextPolicy>;
   /** Platform storage at the awaited native compaction boundary. Never another model loop. */
   onSessionCompacted?: (manager:SessionManager)=>Promise<void>;
   canonicalSessionPath?:string;
@@ -272,6 +273,7 @@ export class AgentRunner {
 	private closing: ClosingState = { active: false };
   private wrapupContext!: (reason: WrapupContext['reason']) => WrapupContext;
 	private budgetReason: RunResult['budgetReason'];
+  private unbindContextWindow?:()=>void;
   private compactionHealth:CompactionHealth={requests:0,completed:0,failed:0};
 	private modelError: string | undefined;
   private hostContextFailure: {error?:Error} = {};
@@ -369,21 +371,62 @@ export class AgentRunner {
       const entry = sessionManager.getBranch().findLast(item => item.type === 'custom' && item.customType === TOOL_ORDER_ENTRY);
       return entry?.type === 'custom' ? entry.data : undefined;
     }, order => { sessionManager.appendCustomEntry(TOOL_ORDER_ENTRY, order); });
+    // A native summary may consume the last request after turn_start.
+    // Settle as a budget stop before PI opens the next conversation stream.
+    const checkAfterCompaction=(context:{abort():void})=>{
+      if(opts.runtimeKind==='compaction'||finalResponse.done||turns+compactionHealth.requests<requestLimit())return;
+      closing.reason??='turn_limit';
+      context.abort();
+    };
     const diagnosticsExtension: ExtensionFactory = api => {
       api.on('session_compact',async(_event,context)=>{
-        if(opts.nativeMinimal){compactionHealth.completed++;opts.modelPolicy?.setPurpose?.('conversation');}
-        if(!opts.onSessionCompacted)return;
-        try{await activityDelivery.drain();await opts.onSessionCompacted(sessionManager);}
-        catch(error){
-          hostContextFailure.error=new Error(`原生会话归档失败，已停止本次执行：${error instanceof Error?error.message:String(error)}`,{cause:error});
+        opts.modelPolicy?.setPurpose?.('conversation');
+        try{
+          if(opts.onSessionCompacted){
+            await activityDelivery.drain();
+            await opts.onSessionCompacted(sessionManager);
+          }
+          compactionHealth.completed++;
+          checkAfterCompaction(context);
+        }catch(error){
+          compactionHealth.failed++;
+          hostContextFailure.error=new Error('原生会话归档失败，已停止本次执行：'+diagnosticText(error),{cause:error});
           context.abort();
         }finally{invalidateNativeEntries();}
       });
-      if(opts.nativeMinimal){
-        // Observe native compaction without replacing PI's summary or cut point.
-        api.on('session_before_compact',()=>{opts.modelPolicy?.setPurpose?.('compaction');});
-        api.on('session_compact_failed',()=>{compactionHealth.failed++;opts.modelPolicy?.setPurpose?.('conversation');});
-      }
+      // Observe only. PI owns preparation, summarization, retries and persistence.
+      api.on('session_before_compact',()=>{
+        opts.modelPolicy?.setPurpose?.('compaction',{
+          start(){
+            if(turns+compactionHealth.requests>=requestLimit())throw new Error('模型请求预算已用尽');
+            compactionHealth.requests++;
+          },
+          payload:payload=>opts.onRequestSize?.(requestSize(payload),'compaction'),
+          usage:u=>activityDelivery.emit(()=>opts.onActivity?.({kind:'usage',input:u.input,output:u.output,cacheRead:u.cacheRead,cacheWrite:u.cacheWrite})),
+        });
+      });
+      api.on('session_compact_failed',(event,context)=>{
+        opts.modelPolicy?.setPurpose?.('conversation');
+        if(event.aborted){compactionHealth.cancelled=(compactionHealth.cancelled??0)+1;return;}
+        if(compactionHealth.error)return;
+        const message=event.errorMessage||'PI 未提供失败原因';
+        const detail=diagnosticText(opts.modelPolicy?.redactError?.(message)??message);
+        compactionHealth.failed++;
+        const reason=/generation hit the token cap/i.test(detail)?'摘要达到输出上限，PI 未保存截断内容'
+          :/\b(?:ENOSPC|EACCES|EPERM|EIO|EROFS)\b/.test(detail)?'检查点写入或会话刷新失败'
+          :'PI 压缩失败';
+        // PI retains the old projection after a failed threshold summary.
+        // Let PI proceed on truncation or timeout. Never mask persistence failures.
+        if(event.reason==='threshold'&&/summarization failed:/i.test(detail)
+            &&(/generation hit the token cap/i.test(detail)||isRequestTimeout(detail))){
+          const text=(isRequestTimeout(detail)?'自动压缩请求超时':'自动压缩摘要达到输出上限')+'，PI 保留原始会话。';
+          activityDelivery.emit(()=>opts.onActivity?.({kind:'host_status',phase:'compaction_failed',text}));
+          checkAfterCompaction(context);
+          return;
+        }
+        compactionHealth.error=new Error(reason+'：'+detail);
+        context.abort();
+      });
       api.on('before_agent_start',async (event,context)=>{
         // Empty customPrompt falls back to PI's coding preamble. Use the SDK's
         // explicit opaque-prompt option so an intentionally empty prompt stays empty.
@@ -524,7 +567,7 @@ export class AgentRunner {
       });
       api.on('before_provider_request', async (event,context) => {
         if(finalResponse.done){context.abort();return event.payload;}
-        if(hostContextFailure.error){context.abort();return event.payload;}
+        if(hostContextFailure.error||compactionHealth.error){context.abort();return event.payload;}
         if(closing.active)enterClosing();
         const payload=opts.contextLayout?orderTools(compactWireToolDeclarations(event.payload)):event.payload;
         await opts.onRequestSize?.(requestSize(payload));
@@ -742,13 +785,12 @@ export class AgentRunner {
 
 
 		const compactionHealth:CompactionHealth={requests:0,completed:0,failed:0};
-    const compactionExtension=opts.platform&&!opts.nativeMinimal?nativeCompactionExtension(opts,compactionHealth,()=>requestLimit()-turns-compactionHealth.requests):undefined;
 		const loader = new DefaultResourceLoader({
 			cwd: opts.cwd,
 			agentDir: opts.agentDir,
 			settingsManager: settings,
 			noExtensions: true,
-			extensionFactories: [webAccessLifecycle(opts.customTools),activityExtension, diagnosticsExtension, modelPolicyExtension, compactionExtension, guardExtension, wrapupExtension, budgetExtension, mcpFactory,
+			extensionFactories: [webAccessLifecycle(opts.customTools),activityExtension, diagnosticsExtension, modelPolicyExtension, guardExtension, wrapupExtension, budgetExtension, mcpFactory,
         // Native scripts use the normal nested-tool pipeline, including Fate's
         // authorization, operation journal and activity hooks. Model calls stay
         // in Fate's metered model router, not in the script model catalog.
@@ -825,6 +867,18 @@ export class AgentRunner {
     runner.wrapupContext = wrapupContext;
     runner.compactionHealth=compactionHealth;
 		try {
+      const policy=opts.contextPolicy;
+      if(policy?.mode==='working_set'){
+        let currentWindow=0;
+        runner.unbindContextWindow=opts.modelPolicy?.bindContextWindow?.(size=>{
+          if(size===currentWindow)return;
+          const updated=roleContextPolicy(policy.role,size,String(policy.requested));
+          if(updated.mode!=='working_set')throw new Error('模型上下文窗口不可用');
+          settings.applyOverrides({compaction:{enabled:true,...updated.compactionSettings}});
+          opts.contextPolicy=updated;
+          currentWindow=size;
+        });
+      }
 			await session.bindExtensions(opts.humanInput?{mode:'rpc',uiContext:humanInputUI(session.extensionRunner.getUIContext(),opts.humanInput,opts.signal?AbortSignal.any([opts.signal,runner.inputAbort.signal]):runner.inputAbort.signal,waiting=>{runner.humanWaiting=waiting;if(waiting)runner.activeClock?.pause();else runner.activeClock?.resume();},()=>{if(runner.phase!=='running'||runner.durationClosingDue)throw new Error('已进入收尾或完成，不能请求人工输入');},()=>{if(!runner.correction.pending)void runner.abort();})}:{}); // Fires session_start: native MCP connects here.
       if(opts.toolAllowlist){
         // Old sessions may persist an incomplete or settlement-only loadout.
@@ -1032,7 +1086,14 @@ export class AgentRunner {
     });
 		try {
 			await this.assertSkillInput(text);
-      await this.session.prompt(text,{images});
+      try{
+        await this.session.prompt(text,{images});
+      }catch(error){
+        // PI may reject the prompt when a checkpoint cannot be persisted.
+        // Retain the specific checkpoint failure unless the host cancelled.
+        if(!this.opts.signal?.aborted)this.assertCompactionHealthy();
+        throw error;
+      }
       while(this.correction.pending){
         // PI must finish cancellation and persist tool receipts before a new request.
         await this.correction.aborting;
@@ -1159,16 +1220,21 @@ export class AgentRunner {
     return true;
   }
 
-  private assertCompactionHealthy(){if(this.compactionHealth.error)throw new Error(`会话压缩失败，可恢复重试：${this.compactionHealth.error.message}`);}
+  private assertCompactionHealthy(){if(this.compactionHealth.error)throw new Error(`会话压缩失败：${this.compactionHealth.error.message}`);}
 
   async compact():Promise<void>{
     if(this.hostContextFailure.error)throw this.hostContextFailure.error;
     this.compactionHealth.error=undefined;
+    this.opts.signal?.throwIfAborted();
+    const cancel=()=>this.session.abortCompaction();
+    this.opts.signal?.addEventListener('abort',cancel,{once:true});
     try{await this.session.compact();}catch(error){throw this.compactionHealth.error??error;}
+    finally{this.opts.signal?.removeEventListener('abort',cancel);}
     this.assertCompactionHealthy();
     if(this.hostContextFailure.error)throw this.hostContextFailure.error;
   }
 
+  get contextPolicy(){return this.opts.contextPolicy;}
   get compactionDiagnostics(){
     const {error: _error,cancelled=0,...counts}=this.compactionHealth;
     return {...counts,cancelled};
@@ -1205,6 +1271,7 @@ export class AgentRunner {
 	async dispose(): Promise<void> {
     this.inputAbort.abort();
     this.activeClock?.close();
+    this.unbindContextWindow?.();
 		try { await this.session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' }); }
 		finally {
       this.session.dispose();

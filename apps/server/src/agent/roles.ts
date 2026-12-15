@@ -23,11 +23,11 @@ import {readPlannerDispatchPage} from '../db/planner-receipts.js';
 import {createPlannerStateReader} from './planner-live-state.js';
 import {WorkerOperationJournal} from '../db/operation-journal.js';
 import {journalTools} from '../pi/operation-tools.js';
-import {contextNeedBoundary,CONTEXT_RETENTION_RULES} from './context-needs.js';
+import {contextNeedBoundary} from './context-needs.js';
 import {terminalExtension,TERMINAL_TOOLS} from '../pi/terminal.js';
 import { applyToolBindings, disabledBuiltinTools } from './tool-bindings.js';
 import { CONTEXT_LAYOUT_VERSION } from './prompt-context.js';
-import {plannerSessionFile,lockPlannerSession,selectPlannerDelivery,selectIndexedPlannerDelivery,plannerCurrentState,plannerInvalidations,PLANNER_COMPACTION_RULES} from './planner-memory.js';
+import {plannerSessionFile,lockPlannerSession,selectPlannerDelivery,selectIndexedPlannerDelivery,plannerCurrentState,plannerInvalidations} from './planner-memory.js';
 import {syncPlannerHistory,type PlannerHistorySnapshot} from '../db/planner-history.js';
 import {recoverPlannerActiveSession,preparePlannerActiveSession,type PlannerActiveSession} from './planner-active-session.js';
 import {prepareAgentRunSession,acquireNativeWriter,type NativeRunSession} from './native-run-session.js';
@@ -305,7 +305,6 @@ async function runWorkerSession(input:WorkerRunInput,active:NativeRunSession):Pr
     contextLayout: CONTEXT_LAYOUT_VERSION,
     contextPolicy,
     compactionSettings:contextPolicy.compactionSettings,
-    summaryTargetTokens:contextPolicy.summaryTargetTokens,
     reserveSettlementTurns: 2,
     stopOnFinalResponse: true,
     contextPrefix:()=>constraints.context(),
@@ -317,7 +316,6 @@ async function runWorkerSession(input:WorkerRunInput,active:NativeRunSession):Pr
       const needs=await contextNeedBoundary(ctx);
       return [await priorityHintContext(ctx),JSON.stringify({stopped_acceptance:stopped}),needs].filter(Boolean).join('\n');
     },
-    compactionInstructions:CONTEXT_RETENTION_RULES,
     intentID:intent.id,
     cwd: runDir,
     agentDir: path.join(dataDir, "pi-agent"),
@@ -530,8 +528,6 @@ async function runPlannerSession(input:PlannerRoundInput,history?:PlannerHistory
     archiveDiagnostics:active?.diagnostics,
     contextPolicy,
     compactionSettings:contextPolicy.compactionSettings,
-    summaryTargetTokens:contextPolicy.summaryTargetTokens,
-    compactionInstructions:PLANNER_COMPACTION_RULES+'\n'+CONTEXT_RETENTION_RULES,
     wrapup: async ({reason}) => {
       if(reason!=='settled')return {prompt:(input.wrapupPromptOverride??(input.terminalOnly?PLANNER_TASK_TIMEOUT_WRAPUP:prc.wrapupPrompt||PLANNER_WRAPUP))};
       return undefined;

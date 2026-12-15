@@ -116,8 +116,8 @@ async function createAdmittedRunner(db:Database,taskID:number,role:string,option
    const updated=await db.query(`UPDATE runtime_role_configs SET effective=effective||jsonb_build_object(
     'last_request_size',$2::jsonb,'first_request_size',COALESCE(effective->'first_request_size',$2::jsonb),
     'request_count',COALESCE((effective->>'request_count')::int,0)+1,
-    'last_request_purpose',$3::text,'active_tools',$4::jsonb,'tools_observed_at',clock_timestamp(),'prompt_diagnostics',$5::jsonb,
-    'compaction_request_count',COALESCE((effective->>'compaction_request_count')::int,0)+CASE WHEN $3='compaction' THEN 1 ELSE 0 END) WHERE id=$1 AND finished_at IS NULL AND expires_at>clock_timestamp() RETURNING id`,[id,JSON.stringify(size),purpose??'conversation',JSON.stringify(runner.activeToolNames),JSON.stringify(runner.promptDiagnostics)]);
+    'last_request_purpose',$3::text,'active_tools',$4::jsonb,'tools_observed_at',clock_timestamp(),'prompt_diagnostics',$5::jsonb,'context_policy',$6::jsonb,
+    'compaction_request_count',COALESCE((effective->>'compaction_request_count')::int,0)+CASE WHEN $3='compaction' THEN 1 ELSE 0 END) WHERE id=$1 AND finished_at IS NULL AND expires_at>clock_timestamp() RETURNING id`,[id,JSON.stringify(size),purpose??'conversation',JSON.stringify(runner.activeToolNames),JSON.stringify(runner.promptDiagnostics),JSON.stringify(runner.contextPolicy??null)]);
    if(!updated.rowCount){controller.abort('执行器已过期');throw new Error('执行器已过期，禁止发起模型请求');}
   },
   guard:async g=>{
@@ -155,7 +155,7 @@ async function createAdmittedRunner(db:Database,taskID:number,role:string,option
    await assertMcpAccess(db,role,server,method,tool);
    await options.mcpGuard?.(server,method,tool);
   }});
- Object.assign(effective,{run_kind:options.runtimeKind??'agent',tools_observed_at:new Date().toISOString(),context_policy:options.contextPolicy,active_tools:runner.activeToolNames,prompt_diagnostics:runner.promptDiagnostics,prompt_source:configured.prompt_source,prompt_version:configured.prompt_version});
+ Object.assign(effective,{run_kind:options.runtimeKind??'agent',tools_observed_at:new Date().toISOString(),context_policy:runner.contextPolicy,active_tools:runner.activeToolNames,prompt_diagnostics:runner.promptDiagnostics,prompt_source:configured.prompt_source,prompt_version:configured.prompt_version});
   await db.query('UPDATE runtime_role_configs SET effective=$2::jsonb WHERE id=$1',[id,JSON.stringify(effective)]);
   if(options.nativeActivityRuntime)await registerNativeActivityRun(db,id,runner,options.nativeActivity!,options.flushNativeSession);
  }

@@ -85,17 +85,3 @@ export function boundarySnapshot(messages: Messages, state: string): CustomMessa
  return {type:'custom_message',customType:HOST_BOUNDARY_SNAPSHOT,display:false,
   content:'【宿主状态更新】以下完整快照替代此前宿主状态；空快照仅撤回此前快照内提示及状态，不撤回用户消息或纠偏。\n'+(state||'（空）'),details:{state}};
 }
-
-/** Only compaction removes obsolete state entries. Normal requests retain their exact prefix. */
-export function compactBoundarySnapshots(messages:Messages):Messages {
- const last=messages.findLastIndex(isBoundary);
- return messages.flatMap((message,index)=>{
-  if(!isBoundary(message))return [message];
-  if(index!==last)return [];
-  const details=message.role==='custom'?message.details as BoundaryDetails|undefined:undefined;
-  const value=details?.format?structured(details.state):undefined;
-  if(value===undefined)return [message];
-  const full=snapshot(value);
-  return [{...message,content:full.content,details:full.details} as Messages[number]];
- });
-}

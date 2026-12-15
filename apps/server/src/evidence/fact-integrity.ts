@@ -1,7 +1,6 @@
 import {normalizeWritebackScope,writebackScopeSchema,type WritebackScope} from '../tools/writeback-scope.js';
 
 export const EVIDENCE_INTERPRETATION = 'confirmed 仅表示报告已保存，不代表宿主核实其语义。结论仅适用于 scope.tested 和 limitations；not_tested 仍为未知。推断、未知、摘要或索引不能单独证明不存在。';
-export const EVIDENCE_SUMMARY_RULE = '保留观察类型、已测范围、身份及请求条件、限制和未测范围。不得将局部失败、拒绝或未观察到泛化为全局不可用或不存在。无法完整保留条件时只保留原文引用并标记需要重读，不输出无条件结论。摘要不是新增事实，不能代替原始证据。';
 export const factScopeSchema = {
   ...writebackScopeSchema,
   description:'必填结论适用范围。三个字段均需非空；不知道时明确写未知，不得猜测或把计划当实测。',

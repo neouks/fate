@@ -9,9 +9,8 @@ import {readSessionPreferences,saveSessionPreferences,preferencePatch,thinkingOp
 import {makeModelResolver,resolveModelProfiles} from '../../pi/modelResolver.js';
 import {systemRolePrompt} from '../../agent/prompts.js';
 import {mainSessionFile,workerSessionFile} from '../../agent/roles.js';
-import {plannerSessionFile,lockPlannerSession,PLANNER_COMPACTION_RULES} from '../../agent/planner-memory.js';
+import {plannerSessionFile,lockPlannerSession} from '../../agent/planner-memory.js';
 import {roleContextPolicy} from '../../agent/context-policy.js';
-import {CONTEXT_RETENTION_RULES} from '../../agent/context-needs.js';
 import {syncPlannerHistory} from '../../db/planner-history.js';
 import {preparePlannerActiveSession,recoverPlannerActiveSession,type PlannerActiveSession} from '../../agent/planner-active-session.js';
 import {prepareAgentRunSession,acquireNativeWriter,type NativeRunSession} from '../../agent/native-run-session.js';
@@ -85,8 +84,7 @@ export function registerSessionControls(app:FastifyInstance){
    const cwd=t.conversationID?path.dirname(t.file):ensureTaskWorkspace(app.dataDir,t.taskID!,{role:t.role,intentID:t.intentID});await mkdir(cwd,{recursive:true});
    job.runner=await createTrackedRunner(app.db,t.taskID??0,t.role,{...source,cwd,agentDir:path.join(app.dataDir,'pi-agent'),
     runtimeKind:'compaction',nativeMinimal:t.role==='pi',systemPrompt:await systemRolePrompt(app.db,t.role),toolAllowlist:[],customTools:[],resumeSessionPath:active.file,canonicalSessionPath:t.file,
-    contextPolicy,compactionSettings:contextPolicy?.compactionSettings,summaryTargetTokens:contextPolicy?.summaryTargetTokens,
-    compactionInstructions:contextPolicy?[t.role==='planner'?PLANNER_COMPACTION_RULES:'',CONTEXT_RETENTION_RULES].filter(Boolean).join('\n'):undefined,
+    contextPolicy,compactionSettings:contextPolicy?.compactionSettings,
     flushNativeSession:active.flush,onSessionCompacted:async manager=>{
      if(t.sessionKey==='plan')await active!.rebase(manager,()=>syncPlannerHistory(app.db,t.taskID!,t.expID,t.file,signal));
      else await (active as NativeRunSession).compact(manager);

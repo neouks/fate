@@ -19,9 +19,6 @@ export const PLANNER_READING_RULES = `本任务使用持续规划会话。历史
 分段读取只证明已返回区间的内容；next_offset/next_cursor 非空时，不能断言全文已读、剩余部分无结论或无证据。读取相关片段足够作本轮判断时可以结束，但应保留未读范围，不补造全文结论。
 历史原文按需用 context_search(source=planner_session,include_content=true) 召回，查规划结论可加 roles=["assistant"]。original=true 且有 content/read_receipt 表示该原文已实际返回，不必再读；其他命中按 read/next_item 用 context_get 读取 session: 引用。历史不是新的事实，引用图节点时重新核对版本。覆盖度只代表接触记录，不证明测试完毕。保持现有直接派单语义，不等待额外完成协议。`;
 
-export const PLANNER_COMPACTION_RULES = `这是同一任务的持续 Planner 会话。保留任务目标、未完成待办及依赖、已派意图与派单理由、决定不再尝试的方向及其负面证据、阻塞和未解决问题。
-保留相关 asset ID、node ID、证据版本、会话条目引用与读取入口；区分实测、推断、否定和未知，不把旧状态或摘要当成当前事实。负面结论保留实际验证范围；未读区间及续读位置保留为未完成事项，不能摘要为已经读完。不要重复长工具输出；原文通过 context_search(source=planner_session)/context_get(session:...) 召回，图与资产详情用现有查询工具核实。不要遗漏否定结果而把已测方向当成未测试。`;
-
 export function plannerSessionFile(dataDir:string,expID:number){
   return path.resolve(dataDir,'sessions',`exp${expID}-planner.jsonl`);
 }

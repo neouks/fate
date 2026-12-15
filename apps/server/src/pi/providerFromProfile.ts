@@ -176,7 +176,7 @@ export function buildModelSource(profile: ProfileLike): Promise<ModelSource> {
     input: profile.supportsImages ? ["text", "image"] : ["text"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow,
-    maxTokens: profile.maxTokens > 0 ? profile.maxTokens : (profile.detectedMaxTokens ?? 0) > 0 ? profile.detectedMaxTokens! : 8192,
+    maxTokens: policy.outputCeiling ?? policy.outputLimit,
     // 思考档位：profile.thinking_type 非空即启用（pi 统一档位映射到 provider 原生参数）。
     reasoning: policy.deepseek || thinkingLevel !== "off",
     ...(policy.deepseek ? {thinkingLevelMap:{xhigh:'max'},compat:api==='openai-completions'

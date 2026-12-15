@@ -64,7 +64,13 @@ export class UsageObservation {
    inputTotal:inputTotal??0,totalTokens:(inputTotal??((c.input??0)+(c.cacheRead??0)+(c.cacheWrite??0)))+(c.output??0),_input_total_known:inputTotal!==undefined||notSent,_cache_read_known:(c.cacheRead!==undefined||notSent)&&consistent,_quality:quality,_known_fields:quality==='not_sent'?[...fields]:known,_source:'provider',_receipt_seq:1};
  }
 }
-export type MeterContext=UsageScope&{role:string;purpose:string};
+// Summary streams bypass the agent's normal message and payload events.
+export interface CompactionObserver {
+ start():void;
+ payload(value:unknown):void|Promise<void>;
+ usage(value:AssistantMessage['usage']):void;
+}
+export type MeterContext=UsageScope&{role:string;purpose:string;observer?:CompactionObserver};
 const sessionWire = createWireSessionIndex();
 export function meterProvider(db:Database,provider:Provider,profile:{id:number;name:string;model:string;apiKey?:string;sessionHeaderValue?:string},context:()=>MeterContext):Provider {
  const wireByPurpose=new Map<string,ReturnType<typeof createWireDiagnostics>>();
@@ -74,7 +80,7 @@ export function meterProvider(db:Database,provider:Provider,profile:{id:number;n
    const value=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;
   }
   return (model:Model<any>,messages:any,options:SimpleStreamOptions={})=>{
-   const stream=createAssistantMessageEventStream(),scope={...context()},requestID=randomUUID(),observation=new UsageObservation();
+   const stream=createAssistantMessageEventStream(),{observer,...scope}=context(),requestID=randomUUID(),observation=new UsageObservation();
    let auditID=0,attempted=false,saved=false,sequence=0;
    let maxTokens=options.maxTokens;
    let budgetCeiling:number|undefined;
@@ -93,12 +99,14 @@ export function meterProvider(db:Database,provider:Provider,profile:{id:number;n
     const durable=await saveUsageReceipt(db,{requestID,auditID,status,finishedAt:new Date().toISOString(),usage:{...usage,...reservation(),
       ...(estimate?{_cost_estimate:estimate}:{}),_response_shape:summarizeResponseShape(message),_stop_reason:message.stopReason,_receipt_seq:++sequence}});
     if(!durable)throw new UsageStorageUnavailable();
+    observer?.usage(message.usage);
     const detail=message.errorMessage??(message.stopReason==='length'?'模型响应达到输出上限':undefined);
     if(detail)await db.query('UPDATE llm_request_attempts SET error=$2 WHERE request_id=$1',[requestID,redactLLMCredentials(detail,secrets).replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi,'$1[redacted]@').replace(/Bearer\s+[^\s]+/gi,'Bearer [redacted]').replace(/sk-[A-Za-z0-9_-]+/g,'[redacted]').slice(0,1000)]).catch(()=>undefined);
     await recording?.save(db,auditID,message,usage).catch(()=>console.warn('[llm-recording] 无法保存录制正文',requestID));
    };
    void(async()=>{
     try{
+     observer?.start();
      await assertUsageStorage(db,options.signal);
      const row=await db.transaction(async tx=>{
       if(scope.runtimeID&&!(await tx.query('SELECT id FROM runtime_role_configs WHERE id=$1 AND finished_at IS NULL AND expires_at>clock_timestamp() FOR SHARE',[scope.runtimeID])).rowCount)throw new Error('模型执行器已过期');
@@ -133,7 +141,7 @@ export function meterProvider(db:Database,provider:Provider,profile:{id:number;n
        if(!measure){measure=createWireDiagnostics();wireByPurpose.set(scope.purpose,measure);}
        wire=measure(payload);
       },
-      onPayload:async(payload:unknown,m:Model<any>)=>{const result=await options.onPayload?.(payload,m);attempted=true;return result;},
+      onPayload:async(payload:unknown,m:Model<any>)=>{const result=await options.onPayload?.(payload,m);await observer?.payload(result??payload);attempted=true;return result;},
       onResponse:async(r:any,m:Model<any>)=>{attempted=true;await options.onResponse?.(r,m);},
       onProviderStreamEvent:async(event:unknown,m:Model<any>)=>{const before=JSON.stringify(observation.counts);observation.observe(event,String(model.api));if(observation.seen&&JSON.stringify(observation.counts)!==before)await saveUsageReceipt(db,{requestID,auditID,status:'running',finishedAt:null,usage:snapshot()});await options.onProviderStreamEvent?.(event,m);}});
      for await(const event of inner){if(event.type==='done'||event.type==='error')await record(event.type==='done'?event.message:event.error);stream.push(event);}

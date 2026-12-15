@@ -8,12 +8,11 @@ import type { LLMProfile } from '../db/platform.js';
 import type { ModelResolver } from '../engine/engine.js';
 import type { ModelSource } from '../agent/roles.js';
 import { buildModelSource } from './providerFromProfile.js';
-import {meterProvider} from './usage-meter.js';
+import {meterProvider,type CompactionObserver} from './usage-meter.js';
 import {USAGE_STORAGE_ERROR} from './usage-outbox.js';
 import type {UsageScope} from '../db/usage-ledger.js';
 import {readWorkerTokenBudget} from '../db/worker-token-budget.js';
 import {readSessionPreferences,sessionProfile} from '../db/session-preferences.js';
-import {isOfficialDeepSeekFlash} from './deepseek-pricing.js';
 
 /** The management DTO and all role sessions use this same precedence and ordered chain. */
 export async function resolveModelProfiles(db:Database,taskID:number,role:string,context?:{conversationID?:number;profileID?:number;sessionKey?:string}) {
@@ -92,14 +91,17 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
     let prepared=await Promise.all(profiles.map(p=>sourceFor(p,taskID,role,context?.conversationID)));
     let sources=prepared.map(item=>item.source);
     let selectionHash=createHash('sha256').update(JSON.stringify([resolved.revision,resolved.source,prepared.map(item=>item.key)])).digest('hex');
+    const windowListeners=new Set<(size:number)=>void>();
+    const notifyWindow=()=>{for(const listener of windowListeners)listener(sources[index]!.model.contextWindow);};
     let lastResponse:AssistantMessage|undefined;
     let index=0,lastError='',lastResponseIndex=0,purpose:'conversation'|'compaction'='conversation';
     let runtimeID:string|undefined,scope:UsageScope={};
+    let observer:CompactionObserver|undefined;
     const runtime=await ModelRuntime.create({refreshOnCreate:false});
     const registered=new Map<number,string>();
     for(const [i,source] of sources.entries()){
       const provider=source.modelRuntime.getProvider(source.model.provider);if(!provider)throw new Error('模型 provider 未注册');
-      runtime.registerNativeProvider(meterProvider(db,provider,profiles[i]!,()=>({...scope,taskID,conversationID:context?.conversationID,role,purpose,runtimeID})));
+      runtime.registerNativeProvider(meterProvider(db,provider,profiles[i]!,()=>({...scope,taskID,conversationID:context?.conversationID,role,purpose,runtimeID,observer})));
       registered.set(profiles[i]!.id,prepared[i]!.key);
     }
     // Registration starts a background catalog refresh. A later registration can
@@ -120,7 +122,7 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
         if(registered.get(profile.id)===item.key)continue;
         const provider=item.source.modelRuntime.getProvider(item.source.model.provider);
         if(!provider)throw new Error('模型 provider 未注册');
-        runtime.registerNativeProvider(meterProvider(db,provider,profile,()=>({...scope,taskID,conversationID:context?.conversationID,role,purpose,runtimeID})));
+        runtime.registerNativeProvider(meterProvider(db,provider,profile,()=>({...scope,taskID,conversationID:context?.conversationID,role,purpose,runtimeID,observer})));
         registered.set(profile.id,item.key);
         changedProviders.push(provider.id);
       }
@@ -154,19 +156,22 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
         // PI's summarizer does not request reasoning. Inheriting the chat
         // profile here can spend the entire summary allowance on hidden
         // thinking and return no summary. Preserve chat settings separately.
+        // PI checks the physical model immediately after this route returns.
+        notifyWindow();
         return {model:source.model,thinkingLevel:purpose==='compaction'?'off':source.thinkingLevel??'off'};
       }});
     return {modelRuntime:runtime,model:runtime.getModel('fate-router',`task-${taskID}-${role}`)!,streaming:profiles[0]?.streaming!==false,modelPolicy:{
+      redactError(message){return cleanError(message,profiles);},
       isStreaming(){return profiles[index]?.streaming!==false;},
       retrySettings(){return nativeRetrySettings(profiles[index]?.retry?.connect,retryPolicy.connect);},
-      cacheEconomyModel(){
-        const profile=profiles[index]!, model=sources[index]!.model;
-        return {id:model.id,provider:model.provider,contextWindow:model.contextWindow,maxTokens:model.maxTokens,
-          flashPricing:isOfficialDeepSeekFlash(profile.model,profile.baseURL)};
+      bindContextWindow(listener){
+        listener(sources[index]!.model.contextWindow);
+        windowListeners.add(listener);
+        return ()=>{windowListeners.delete(listener);};
       },
       setRuntimeID(id){runtimeID=id;},
       setScope(value){scope={...value};},
-      setPurpose(value){purpose=value;},
+      setPurpose(value,hooks){purpose=value;observer=hooks;},
       workerTokenBudget:role==='worker'?()=>readWorkerTokenBudget(db,{...scope,taskID,role},
         Math.max(...sources.map(s=>s.model.contextWindow+s.model.maxTokens))):undefined,
       // Each stream persists its own receipt; the process background timer drains history.
@@ -207,6 +212,7 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
         }
         if(next>=sources.length)return false;
         index=next;
+        notifyWindow();
         return true;
       },
     }};

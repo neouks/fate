@@ -11,7 +11,6 @@ import {plannerHostValues} from '../db/planner-host-state.js';
 import type {ReadCoverage} from './planner-grounding.js';
 import {pagePlannerNeeds} from '../db/planner-needs.js';
 
-export const CONTEXT_RETENTION_RULES = `宿主按当前意图、变化的事实依据、未确认操作、未读区间排序上下文。context_search(source="needs") 给出缺口及可直接使用的读取参数；清单是有界窗口，不是整图，也不要求每轮读完整图。只读取支撑当前决定的相关字段，保留未读范围。原始事实、证据和会话按引用读取，保留版本及续读位置，不因摘要省略而认定不存在。operation:* 仅为工具执行记录，不是已发布事实；uncertain 不得自动重放，写回已有观察并说明阻塞。`;
 export interface ContextNeed {
   ref:string;priority:number;reason:string;version?:number;expected_version?:number;intent_id?:number;
   summary?:string;read:{tool:string;args:Record<string,unknown>};

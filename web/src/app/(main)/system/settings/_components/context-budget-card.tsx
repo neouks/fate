@@ -7,7 +7,6 @@ import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from "@/components/ui/card";
 import { Field, FieldGroup, FieldLabel, FieldDescription, FieldError } from "@/components/ui/field";
 import { api } from "@/lib/api";
-import type { Settings } from "@/lib/types";
 import { Input } from "@/components/ui/input";
 import { CONTEXT_BUDGET_KEYS, contextBudgetFromK, readContextBudgets, type ContextBudgetKey } from "@/lib/context-budget";
 
@@ -16,7 +15,6 @@ type Draft = Record<ContextBudgetKey, string>;
 
 export function ContextBudgetCard() {
   const [draft, setDraft] = useState<Draft | null>(null);
-  const [defaults, setDefaults] = useState<Settings["context_defaults_tokens"]>();
   const [workerLimit, setWorkerLimit] = useState("");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -28,7 +26,6 @@ export function ContextBudgetCard() {
     try {
       const settings = await api.settings();
       const values = readContextBudgets(settings);
-      setDefaults(settings.context_defaults_tokens);
       if (!Number.isSafeInteger(settings.worker_total_token_limit) || settings.worker_total_token_limit! < 0)
         throw new Error("服务未返回有效的 Worker 累计额度，请核对后端版本。");
       setWorkerLimit(String(settings.worker_total_token_limit));
@@ -66,14 +63,13 @@ export function ContextBudgetCard() {
     <CardContent>
       <FieldGroup>
         {CONTEXT_BUDGET_KEYS.map(key => {
-          const threshold = defaults?.[key === "planner_context_budget_tokens" ? "planner" : "worker"];
           const error = draft !== null && contextBudgetFromK(draft[key]) === null;
           return <Field key={key} data-invalid={error} data-disabled={loading || saving || !!loadError}>
             <FieldLabel htmlFor={key}>{labels[key]}</FieldLabel>
-            <Input id={key} inputMode="decimal" value={draft?.[key] ?? ""} placeholder={loading ? "加载中…" : "填 0 使用自动策略"}
+            <Input id={key} inputMode="decimal" value={draft?.[key] ?? ""} placeholder={loading ? "加载中…" : "填 0 使用 PI 自动压缩"}
               disabled={loading || saving || !!loadError} aria-invalid={error} aria-describedby={`${key}-help${error ? ` ${key}-error` : ""}`}
               onChange={event => { setDraft(previous => previous && { ...previous, [key]: event.target.value }); setSaved(false); }} />
-            <FieldDescription id={`${key}-help`}>填 0 使用自动策略{threshold ? `，基础阈值为 ${threshold / 1000}K` : ""}，可根据缓存情况延后压缩。填 8.192–1000K 使用固定阈值，关闭缓存延后。</FieldDescription>
+            <FieldDescription id={`${key}-help`}>填 0 时，PI 根据当前模型的上下文窗口自动触发压缩。填 8.192–1000K 可指定压缩阈值。</FieldDescription>
             {error && <FieldError id={`${key}-error`}>请输入 0 或 8.192–1000，最多三位小数；不能为空。</FieldError>}
           </Field>;
         })}
