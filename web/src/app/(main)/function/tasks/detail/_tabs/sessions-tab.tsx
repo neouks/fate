@@ -175,7 +175,7 @@ function statusIcon(status: SessionStatus, executionCancelled = false) {
   return (
     <span className={cn("inline-flex size-5 shrink-0 items-center justify-center rounded-full", color)}
       role="img" aria-label={label} title={label}>
-      <Icon className={cn("size-3.5", status === "running" && !executionCancelled && "motion-safe:animate-spin")} strokeWidth={2.25} />
+      <Icon className={cn("size-3.5", status === "running" && !executionCancelled && "animate-spin")} strokeWidth={2.25} />
     </span>
   );
 }
