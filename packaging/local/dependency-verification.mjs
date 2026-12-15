@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
-import {readFileSync} from 'node:fs';
+import {existsSync,readFileSync,realpathSync} from 'node:fs';
+import {createRequire} from 'node:module';
 import path from 'node:path';
 
 function readInstalledVersion(file) {
@@ -34,4 +35,19 @@ export function dependencyStampMatches(stamp,fingerprint,snapshot) {
     const saved=JSON.parse(stamp);
     return saved.fingerprint===fingerprint&&JSON.stringify(saved.snapshot)===JSON.stringify(snapshot);
   } catch {return false;}
+}
+
+// Direct versions alone cannot detect a flattened or broken pnpm link tree.
+// Resolve from the actual package directory, including packages with ESM-only exports.
+export function missingWorkspaceDependency(directory,snapshot) {
+  for(const [name] of snapshot.versions) {
+    const file=realpathSync.native(path.join(directory,'node_modules',name,'package.json'));
+    const pkg=JSON.parse(readFileSync(file,'utf8'));
+    const lookup=createRequire(file);
+    for(const child of Object.keys(pkg.dependencies??{})) {
+      if(Object.hasOwn(pkg.optionalDependencies??{},child))continue;
+      const paths=lookup.resolve.paths(child)??[];
+      if(!paths.some(folder=>existsSync(path.join(folder,child,'package.json'))))return `${name} → ${child}`;
+    }
+  }
 }

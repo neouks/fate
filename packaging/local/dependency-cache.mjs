@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {cpSync, existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync} from 'node:fs';
+import {copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync} from 'node:fs';
 import {homedir} from 'node:os';
 import path from 'node:path';
 
@@ -89,6 +89,46 @@ export function detachCachedModules(root,relatives,env=process.env) {
     assertNoForeignLink(source,target);
     if(currentLink(source,target))unlinkSync(source);
   }
+}
+
+// pnpm links each package to its own dependency set. Copying that tree across
+// volumes can turn Windows junctions into plain directories. Install at the
+// final path instead, keeping both halves of the previous workspace for rollback.
+export async function installCachedWorkspace(root, files, install, verify, env=process.env) {
+  const cache=dependencyCache(root,env);
+  const modules=['.','apps/server'];
+  for(const file of files) {
+    const destination=path.join(cache,file);
+    mkdirSync(path.dirname(destination),{recursive:true,mode:0o700});
+    copyFileSync(path.join(root,file),destination);
+  }
+  const prepared=[];
+  detachCachedModules(root,modules,env);
+  try {
+    for(const relative of modules) {
+      const {target}=modulesLocation(root,relative,env);
+      const backup=target+'.previous';
+      // A deployment lock excludes other installers. Recover an interrupted swap.
+      if(existsSync(backup)) {
+        rmSync(target,{recursive:true,force:true});
+        renameSync(backup,target);
+      }
+      if(existsSync(target))renameSync(target,backup);
+      prepared.push({target,backup});
+    }
+    await install(cache);
+    linkCachedModules(root,modules,env);
+    await verify();
+  } catch(error) {
+    detachCachedModules(root,modules,env);
+    for(const {target,backup} of prepared.reverse()) {
+      rmSync(target,{recursive:true,force:true});
+      if(existsSync(backup))renameSync(backup,target);
+    }
+    linkCachedModules(root,modules,env);
+    throw error;
+  }
+  for(const {backup} of prepared)rmSync(backup,{recursive:true,force:true});
 }
 
 export function restoreCachedModules(root,relatives,env=process.env) {

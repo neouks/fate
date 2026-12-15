@@ -28,7 +28,9 @@ jobs:
         with:
           python-version: '3.12'
       - name: Validate release archives
-        run: python -B packaging/release/check_delivery.py
+        run: |
+          node --test packaging/local/dependency-cache.test.mjs
+          python -B packaging/release/check_delivery.py
       - name: Prepare actual source release
         shell: python
         run: |
@@ -49,14 +51,25 @@ jobs:
                                  stdout=output, check=True)
               extract_source(tag_archive, work / 'tag-source', version)
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
-              env.write(f'FATE_RELEASE_ROOT={source}\nFATE_HOME={work / "home"}\n')
+              home = pathlib.Path(os.environ['APPDATA']) / 'Fate CI' / str(os.getpid()) if os.name == 'nt' else work / 'home'
+              env.write(f'FATE_RELEASE_ROOT={source}\nFATE_HOME={home}\n')
+      - name: Build packaged Windows source through the local cache and launcher
+        if: runner.os == 'Windows'
+        working-directory: ${{ env.FATE_RELEASE_ROOT }}
+        env:
+          FATE_NPM_REGISTRY: https://registry.npmjs.org/
+        run: |
+          node packaging/local/launcher.mjs build
+          npm run typecheck --prefix apps/server
       - name: Install and build packaged backend
+        if: runner.os != 'Windows'
         working-directory: ${{ env.FATE_RELEASE_ROOT }}
         run: |
           npx --yes pnpm@12.14.0 install --frozen-lockfile --filter '@fate/server...'
           npm run typecheck --prefix apps/server
           npm run build --prefix apps/server
       - name: Build packaged web export
+        if: runner.os != 'Windows'
         working-directory: ${{ env.FATE_RELEASE_ROOT }}
         env:
           HUSKY: '0'

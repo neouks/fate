@@ -3,8 +3,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync,
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import {detachCachedModules, linkCachedModules, publishModules, restoreCachedModules} from './dependency-cache.mjs';
-import {dependencySnapshot,dependencyStampMatches} from './dependency-verification.mjs';
+import {detachCachedModules, installCachedWorkspace, linkCachedModules, publishModules, restoreCachedModules} from './dependency-cache.mjs';
+import {dependencySnapshot,dependencyStampMatches,missingWorkspaceDependency} from './dependency-verification.mjs';
 import {linkBuildModules,prepareWorkspace} from './workspace.mjs';
 import {prepareLocalDefaults} from './defaults.mjs';
 import {runCommand as run} from './process-runner.mjs';
@@ -91,17 +91,26 @@ async function ensureDependencies(label, directory, files, modules, installedLoc
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
-  if (!force && dependencyStampMatches(saved,fingerprint,dependencySnapshot(directory,installedLock))) {
+  const current=force?null:dependencySnapshot(directory,installedLock);
+  const missing=directory===server&&current?missingWorkspaceDependency(directory,current):undefined;
+  if (missing)console.log(`后端缓存缺少间接依赖 ${missing}，将重新安装。`);
+  if (!missing && dependencyStampMatches(saved,fingerprint,current)) {
     console.log(`已核对${label}依赖版本与安装记录，复用已安装依赖。`);
     return;
   }
   console.log(`${label}依赖与锁文件记录不一致，正在重新安装…`);
+  function verify() {
+    const snapshot=dependencySnapshot(directory,installedLock);
+    if (!snapshot) throw new Error(`${label}依赖安装不完整`);
+    const missing=directory===server&&missingWorkspaceDependency(directory,snapshot);
+    if(missing)throw new Error(`后端依赖安装不完整，无法解析 ${missing}`);
+    writeFileSync(stamp,JSON.stringify({fingerprint,snapshot}));
+  }
+  if(directory===server)return installCachedWorkspace(root,files,install,verify);
   detachCachedModules(root,modules);
   try {
     await install();
-    const snapshot=dependencySnapshot(directory,installedLock);
-    if (!snapshot) throw new Error(`${label}依赖安装不完整`);
-    writeFileSync(stamp,JSON.stringify({fingerprint,snapshot}));
+    verify();
     publishModules(root,modules);
   } catch(error) {
     restoreCachedModules(root,modules);
@@ -113,10 +122,10 @@ async function build(force) {
   linkCachedModules(root,['.','apps/server','web']);
   const patches = readdirSync(path.join(root, 'patches')).filter(name => name.endsWith('.patch')).sort();
   await ensureDependencies('后端', server, [
-    'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'apps/server/package.json',
+    'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'apps/server/package.json', 'apps/server/scripts/prepare-pty.mjs',
     ...patches.map(name => `patches/${name}`),
-  ], ['.','apps/server'], path.join(root,'node_modules','.pnpm','lock.yaml'), () => installDependencies('npx', ['--yes', 'pnpm@12.14.0', 'install', '--frozen-lockfile',
-    '--prefer-offline', '--prod=false', '--reporter=append-only', '--filter', '@fate/server...'], root), force);
+  ], ['.','apps/server'], path.join(root,'node_modules','.pnpm','lock.yaml'), cache => installDependencies('npx', ['--yes', 'pnpm@12.14.0', 'install', '--frozen-lockfile',
+    '--prefer-offline', '--prod=false', '--reporter=append-only', '--filter', '@fate/server...'], cache), force);
   linkBuildModules(root);
   const staging=mkdtempSync(path.join(home,'build','.staging-'));
   try {

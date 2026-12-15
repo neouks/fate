@@ -59,7 +59,7 @@ def prepare_workspace(root, env):
     # Reuse the interpreter that actually launched Fate, including Windows py.exe
     # installations whose directory is absent from PATH.
     env["FATE_PYTHON_EXECUTABLE"] = sys.executable
-    env["npm_config_python"] = sys.executable
+    env.setdefault("PYTHON", sys.executable)
     env["PYTHONUTF8"] = "1"
     home = config_home(env)
     home.mkdir(parents=True, exist_ok=True, mode=0o700)
