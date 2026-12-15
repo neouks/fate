@@ -35,15 +35,23 @@ export function reuseWarmContext(opts:AgentRunnerOptions, entries:readonly Sessi
   if(!route||policy?.mode!=='working_set'||policy.budgetSource!=='automatic')return false;
   // Only a bounded extension of the working set. Explicit budgets, manual
   // checkpoints and overflow recovery remain under the SDK's original policy.
-  if(!Number.isFinite(tokens)||!Number.isFinite(window)||tokens<=0||remaining<=0||Number.isNaN(remaining)||
-      tokens>=Math.min(policy.thresholdTokens*3,Math.floor(window/2)))return false;
+  if(!Number.isFinite(tokens)||!Number.isFinite(window)||tokens<=0||remaining<=0||Number.isNaN(remaining))return false;
+  const capacity=Math.min(window,route.contextWindow);
+  const priceBased=route.flashPricing&&tokens<Math.min(policy.thresholdTokens*3,Math.floor(capacity/2));
+  // A new checkpoint can leave almost a full working set. Avoid immediately
+  // replacing it after the prefix warms up, even on unpriced relays. Leave room
+  // for the configured output and the next turn, including on a live switch.
+  const recoveryLimit=Math.min(policy.thresholdTokens+Math.min(8192,policy.thresholdTokens/8),
+    capacity*0.6,capacity-route.maxTokens-8192);
+  if(!priceBased&&!(tokens<recoveryLimit))return false;
   let completed=0;
+  let warm=false;
   for(let i=entries.length-1;i>=0;i--){
     const entry=entries[i]!;
     // A checkpoint creates a cold prefix. Give its first two successful calls
     // time to populate the cache before considering another threshold compaction.
     // Count persisted messages so restarting the runner cannot renew this grace.
-    if(entry.type==='compaction')return completed>0&&completed<=CACHE_RECOVERY_TURNS;
+    if(entry.type==='compaction')return completed>0&&completed<=CACHE_RECOVERY_TURNS&&(priceBased||warm);
     if(entry.type==='context_edit'||entry.type==='branch_summary'||entry.type==='model_change')return false;
     if(entry.type!=='message'||entry.message.role!=='assistant')continue;
     const message=entry.message;
@@ -54,6 +62,8 @@ export function reuseWarmContext(opts:AgentRunnerOptions, entries:readonly Sessi
     if(![input,cacheRead,cacheWrite].every(value=>Number.isFinite(value)&&value>=0)||total<=0||!Number.isFinite(ratio))return false;
     if(++completed>CACHE_RECOVERY_TURNS)return false;
     if(completed>1)continue;
+    warm=ratio>=0.9;
+    if(!priceBased)continue;
     // Compare a short continuation with a cold pass over the removed history.
     // The hit ratio also charges the portion likely to miss. Summary output
     // and re-caching are additional costs on the compaction side.

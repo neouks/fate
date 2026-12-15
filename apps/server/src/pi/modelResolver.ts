@@ -161,7 +161,8 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
       retrySettings(){return nativeRetrySettings(profiles[index]?.retry?.connect,retryPolicy.connect);},
       cacheEconomyModel(){
         const profile=profiles[index]!, model=sources[index]!.model;
-        return isOfficialDeepSeekFlash(profile.model,profile.baseURL)?{id:model.id,provider:model.provider}:undefined;
+        return {id:model.id,provider:model.provider,contextWindow:model.contextWindow,maxTokens:model.maxTokens,
+          flashPricing:isOfficialDeepSeekFlash(profile.model,profile.baseURL)};
       },
       setRuntimeID(id){runtimeID=id;},
       setScope(value){scope={...value};},

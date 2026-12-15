@@ -66,7 +66,7 @@ export type PiThinkingLevel = Extract<AgentSessionEvent, { type: 'thinking_level
 
 export interface RunnerModelPolicy {
   isStreaming?(): boolean;
-  cacheEconomyModel?(): {id: string; provider: string} | undefined;
+  cacheEconomyModel?(): {id:string;provider:string;flashPricing:boolean;contextWindow:number;maxTokens:number} | undefined;
   onResponse(message: unknown): Promise<void>;
   retrySettings?(): import('@earendil-works/pi-coding-agent').RetrySettings;
   failover(signal?: AbortSignal): Promise<boolean>;
