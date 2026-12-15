@@ -17,7 +17,7 @@ Git 工作区一键更新仅支持干净的 `main` 分支，拉取正式标签�
 
 ## Docker 部署
 
-在部署主机的原安装目录运行 `./fate.sh` 或 `fate.bat`，选择「在线更新 → Docker 部署」。旧版 Docker 独立包运行 `./start.sh --update`（Windows 运行 `start.bat --update`）。启动器读取最新正式 Release，拉取 `ghcr.io/neouks/fate:v版本号`，通过 Compose 就绪检查后才把镜像标签写入 `.env`。原数据卷与数据库配置沿用；拉取失败不会改写镜像配置，也不会删除数据卷。
+在部署主机的原安装目录运行 `./fate.sh` 或 `fate.bat`，选择「在线更新 → Docker 部署」。旧版 Docker 独立包运行 `./start.sh --update`（Windows 运行 `start.bat --update`）。启动器读取最新正式 Release，拉取 `ghcr.io/neouks/fate:v版本号`，通过 Compose 就绪检查后才把镜像标签写入 `.env`。原数据卷与数据库配置沿用；目标镜像无法拉取且本机无对应镜像时，更新停止，保留原配置和数据卷，不会用旧源码构建新标签。
 
 从 `v0.11.2` 或更早的 Docker 交付包升级时，先从最新 Release 下载 `fate-updater.py`，运行 `python3 fate-updater.py docker /绝对路径/原Docker交付包目录`。继续在原目录部署，才能沿用该 Compose 项目和数据卷；不要把新交付包解压到另一个目录后直接启动来代替升级。
 

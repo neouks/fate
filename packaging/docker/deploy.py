@@ -65,6 +65,17 @@ def normalize_platform(value):
     return '/'.join(parts[:2])
 
 
+def can_build_image(root, image):
+    if not (root / 'apps/server/src/index.ts').is_file():
+        return False
+    # An earlier Docker update can leave a newer image tag pinned in .env.
+    prefix = 'ghcr.io/neouks/fate:v'
+    if not image.startswith(prefix):
+        return True
+    manifest = json.loads((root / 'apps/server/package.json').read_text(encoding='utf-8'))
+    return image == prefix + manifest['version']
+
+
 def deploy(root, dotenv=None, env=None):
     root = Path(root).resolve()
     env = dict(os.environ if env is None else env)
@@ -138,7 +149,8 @@ def _deploy(root, dotenv, env):
             if not pulled:
                 print(f'复用本机架构匹配的镜像 {image}。', flush=True)
             continue
-        if not offline and name == 'fate' and (root / 'apps/server/src/index.ts').is_file():
+        if (not offline and env.get('FATE_DOCKER_UPDATE') != '1' and name == 'fate' and
+                can_build_image(root, image)):
             print('没有可用的匹配镜像，正在用当前源码构建…', flush=True)
             docker('build', '--platform', expected, '-f', str(root / 'packaging/docker/Dockerfile'),
                    '-t', image, str(root), timeout=1800)

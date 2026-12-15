@@ -351,6 +351,8 @@ def update_docker(root, dotenv, deploy, env=None):
     tag = latest_release()
     image = f"ghcr.io/neouks/fate:{tag}"
     env["FATE_IMAGE"] = image
+    # A unified archive also contains sources, but they belong to the OLD tag.
+    env["FATE_DOCKER_UPDATE"] = "1"
     deploy(root, dotenv, env)
     destination = dotenv.resolve() if dotenv.is_symlink() else dotenv
     destination.parent.mkdir(parents=True, exist_ok=True)

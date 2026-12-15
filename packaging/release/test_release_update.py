@@ -4,6 +4,8 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -11,6 +13,9 @@ from urllib.error import HTTPError
 from zipfile import ZipFile
 
 import online_update as updater
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "docker"))
+import deploy
 
 
 class ReleaseUpdateTest(unittest.TestCase):
@@ -86,3 +91,46 @@ class ReleaseUpdateTest(unittest.TestCase):
         self.assertTrue(updater.install_source(root, home, archive, "1.0.0", lambda *_: None))
         self.assertEqual(json.loads(current.read_text())["version"], "1.0.0")
         self.assertTrue((self.folder / "install.previous-v0.9.0").exists())
+
+    @patch.object(updater, "latest_release", return_value="v1.0.0")
+    def test_docker_image_update(self, _release):
+        root = self.folder
+        home = root / "home"
+        home.mkdir()
+        dotenv = updater.docker_config(root, home, {})
+        self.assertEqual(dotenv, home / ".env")
+        original = "FATE_PORT=8080\nFATE_IMAGE=old\n"
+        dotenv.write_text(original)
+        (root / "docker-compose.all-in-one.yml").touch()
+        source = root / "apps/server/src/index.ts"
+        source.parent.mkdir(parents=True)
+        source.touch()
+        (root / "apps/server/package.json").write_text('{"version":"0.9.0"}')
+        image = "ghcr.io/neouks/fate:v1.0.0"
+        self.assertFalse(deploy.can_build_image(root, image))
+        self.assertTrue(deploy.can_build_image(root, "ghcr.io/neouks/fate:v0.9.0"))
+
+        def docker(command, **options):
+            self.assertEqual(options["env"]["FATE_IMAGE"], image)
+            if command[1] == "info":
+                result = {"OSType": "linux", "Architecture": "amd64"}
+            elif "config" in command:
+                result = {"services": {"fate": {"image": image}}}
+            elif "pull" in command:
+                raise subprocess.CalledProcessError(1, command)
+            elif "inspect" in command:
+                return subprocess.CompletedProcess(command, 1)
+            elif command[-1] == "version":
+                result = {}
+            else:
+                self.fail(f"Unexpected Docker operation: {command}")
+            return subprocess.CompletedProcess(command, 0, json.dumps(result))
+
+        with patch.object(deploy.subprocess, "run", side_effect=docker), patch.object(deploy.time, "sleep"):
+            with self.assertRaisesRegex(RuntimeError, "没有可用"):
+                updater.update_docker(root, dotenv, deploy.deploy, {})
+        self.assertEqual(dotenv.read_text(), original)
+        updater.update_docker(root, dotenv, lambda *_: None, {})
+        self.assertEqual(dotenv.read_text(), f"FATE_PORT=8080\nFATE_IMAGE={image}\n")
+        (root / ".env").touch()
+        self.assertEqual(updater.docker_config(root, home, {}), root / ".env")
