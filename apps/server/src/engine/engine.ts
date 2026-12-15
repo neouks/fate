@@ -11,6 +11,7 @@ import {WorkerReleaseQueue} from './worker-release-queue.js';
 import {LiveStreamWriter,runnerActivityMetadata} from './live-stream.js';
 import {recoverExpiredRuntimes} from './runtime-config.js';
 import {workerStopReceipt,workerStopIsError,failureReason,persistedWorkerAbortCause,type WorkerStopReason} from './worker-outcome.js';
+import {OperationUncertainError,operationReviewMessage,pendingWorkerOperations} from '../db/operation-journal.js';
 import {ConversationService} from './conversations.js';
 import {normalizeContract,validateResult,type IntentResult} from '../agent/intent-contract.js';
 import {correctionIdentity,correctionMessage,stoppedWorkerCriteria,validateWorkerCorrection,type WorkerCorrection} from '../agent/worker-correction.js';
@@ -853,12 +854,15 @@ export class Engine {
       if(result?.settlementReason&&!cause&&!externallyStopped&&!alreadyCommitted){
         terminal='blocked';reason=result.settlementReason;acceptedResult=false;
       }
-      if(!cause&&!externallyStopped&&(await db.query("SELECT 1 FROM worker_operations WHERE intent_id=$1 AND status IN ('running','uncertain') LIMIT 1",[intent.id])).rowCount){
-        terminal='blocked';reason='operation_uncertain';acceptedResult=false;
-        summary='工具执行结果尚未核对，当前意图未确认完成；已保存的事实仍然保留。';
+      const interrupted=cause==='pause'||cause==='shutdown'||cause==='lease-lost';
+      const pending=await pendingWorkerOperations(db,intent.id,interrupted||terminal==='paused');
+      const awaitingReview=failure instanceof OperationUncertainError;
+      if(!cause&&!externallyStopped&&!alreadyCommitted&&(pending.length||awaitingReview)){
+        terminal=awaitingReview?'paused':'blocked';
+        reason='operation_uncertain';acceptedResult=false;summary='';
       }
-      const failureText=failure instanceof Error?failure.message:failure?String(failure):'';
-      const receipt=await workerStopReceipt(db,rt.expID,latest,reason,String(turn.metadata.turn_id),stopDetail||failureText||(reason==='invalid_result'?summary:''));
+      const failureText=awaitingReview?'':failure instanceof Error?failure.message:failure?String(failure):'';
+      const receipt=await workerStopReceipt(db,rt.expID,latest,reason,String(turn.metadata.turn_id),stopDetail||failureText||(reason==='invalid_result'?summary:''),pending);
       receipt.accepted_result=acceptedResult;
       if (!summary.trim()) summary = receipt.summary;
       else if (reason !== 'completed' && reason !== 'partial' && reason !== 'blocked') summary += `\n执行结束原因：${receipt.summary}`;
@@ -868,11 +872,12 @@ export class Engine {
       // Service replacement interrupts an attempt, not the intent. Preserve its
       // identity/session and bypass stale Planner-basis checks on re-claim.
       // A concurrent explicit pause/cancel always wins over shutdown recovery.
-      if(!externallyStopped && !acceptedResult && (cause==='pause'||cause==='shutdown'||cause==='lease-lost')){
-        terminal='open';
-        await db.query("UPDATE exploration_nodes SET owner='',payload=payload||'{\"resume_requested\":true}'::jsonb WHERE id=$1",[intent.id]);
+      if(!externallyStopped && !acceptedResult && (interrupted||awaitingReview&&!cause)){
+        terminal=pending.length||awaitingReview?'paused':'open';
+        await db.query(`UPDATE exploration_nodes SET owner='',payload=CASE WHEN $2 THEN payload-'resume_requested'
+          ELSE payload||'{"resume_requested":true}'::jsonb END WHERE id=$1`,[intent.id,terminal==='paused']);
       }
-      const id=await store.appendActivity({node_id:intent.id,worker:name,kind:'result',is_error:workerStopIsError(reason),metadata:{...turn.metadata,status:terminal==='open'?'paused':terminal,event_type:'outcome',execution_stop:receipt},summary:summary||`意图 #${intent.id} ${terminal}`,detail:summary,
+      const id=await store.appendActivity({node_id:intent.id,worker:name,kind:'result',is_error:terminal!=='paused'&&workerStopIsError(reason),metadata:{...turn.metadata,status:terminal==='open'?'paused':terminal,event_type:'outcome',execution_stop:receipt},summary:summary||`意图 #${intent.id} ${terminal}`,detail:summary,
         ...(u?{input_tokens:u.input,output_tokens:u.output,cache_read_tokens:u.cacheRead,cache_write_tokens:u.cacheWrite}:{})});
       if(alreadyCommitted)await db.query('UPDATE worker_settlements SET activity_id=$2 WHERE intent_id=$1 AND released_at IS NULL',[intent.id,id]);
       if(!externallyStopped&&!alreadyCommitted)await store.compareAndSetIntentState(intent.id,'running',terminal);
@@ -1176,6 +1181,8 @@ export class Engine {
       if(node.state==='running'&&active)return {running:true,duplicate:true,command_id:undefined};
       if(active||rt?.work.has(intentID))throw Object.assign(new Error('旧 Worker 尚未退出'),{statusCode:409});
       if(node.state!=='paused'||node.payload.cancelled_by_user===true)throw Object.assign(new Error('仅允许恢复已暂停的 Worker'),{statusCode:409});
+      const pending=await pendingWorkerOperations(db,intentID,true);
+      if(pending.length)throw Object.assign(new Error(operationReviewMessage(pending)),{statusCode:409,code:'WORKER_OPERATION_REVIEW_REQUIRED'});
       const existing=(await db.query("SELECT id FROM runtime_worker_resumes WHERE task_id=$1 AND intent_id=$2 AND status='pending'",[taskID,intentID])).rows[0];
       if(existing)return {running:false,duplicate:true,command_id:Number(existing.id)};
       const occupied=Number((await db.query(`SELECT count(*) n FROM engine_worker_slots s JOIN engine_task_leases l ON l.task_id=s.task_id AND l.token=s.token

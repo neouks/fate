@@ -1,5 +1,6 @@
 import type {Database} from '../db/index.js';
 import type {Node} from '../db/exploration.js';
+import {operationReviewMessage,pendingWorkerOperations} from '../db/operation-journal.js';
 
 import {TOKEN_LIMIT_REACHED, TOKEN_USAGE_UNCERTAIN, UNSETTLED_WORKER_USAGE} from '../db/worker-token-budget.js';
 
@@ -55,7 +56,7 @@ function redactStopDetail(detail:string){
 }
 
 /** A host receipt is not model evidence or an accepted execution_result. */
-export async function workerStopReceipt(db:Database,expID:number,node:Node,reason:WorkerStopReason,attemptID:string,detail='') {
+export async function workerStopReceipt(db:Database,expID:number,node:Node,reason:WorkerStopReason,attemptID:string,detail='',pending?:Awaited<ReturnType<typeof pendingWorkerOperations>>) {
   const result=node.payload.execution_result as Record<string,unknown>|undefined;
   const finalIDs=result?(Array.isArray(result.publish_ids)?result.publish_ids:
     (Array.isArray(result.criteria)?result.criteria as {fact_ids:number[]}[]:[]).flatMap(c=>c.fact_ids)):null;
@@ -65,8 +66,8 @@ export async function workerStopReceipt(db:Database,expID:number,node:Node,reaso
     AND n.state='confirmed' AND exploration_node_readable($1,n.id) ORDER BY n.id LIMIT 40`,[expID,node.id,finalIDs]);
   const saved=(await db.query('SELECT progress FROM worker_checkpoints WHERE intent_id=$1',[node.id])).rows[0]?.progress;
   const progress=(saved??node.payload.progress) as Record<string,unknown>|undefined;
-  const operations=(await db.query(`SELECT id,tool_name,status FROM worker_operations WHERE intent_id=$1
-    AND status IN ('running','uncertain') ORDER BY id LIMIT 20`,[node.id])).rows.map(r=>({ref:`operation:${r.id}`,tool:r.tool_name,status:r.status}));
+  pending??=await pendingWorkerOperations(db,node.id,reason==='intent_paused');
+  const operations=pending.map(r=>({ref:`operation:${r.id}`,tool:r.tool_name,status:r.status}));
   const error=redactStopDetail(detail);
   let summary=error.startsWith(labels[reason])?error:labels[reason]+(error?`：${error}`:'');
   // The audit contains the redacted provider error. An admission failure has
@@ -97,6 +98,6 @@ export async function workerStopReceipt(db:Database,expID:number,node:Node,reaso
   return {version:1,attempt_id:attemptID,reason,summary,
     recorded_at:new Date().toISOString(),progress_at:progress?.updated_at??null,
     fact_refs:refs.rows.map(r=>({node_id:Number(r.id),version:Number(r.content_version)})),
-    recovery:(operations.length?'先用 context_get 读取未知操作 '+operations.map(o=>o.ref).join(', ')+'；核对实际结果后再恢复，不能盲目重做。':activityRecovery+recovery).trim().slice(0,2000),
+    recovery:(pending.length?operationReviewMessage(pending):activityRecovery+recovery).trim().slice(0,2000),
     history,operations,accepted_result:false};
 }

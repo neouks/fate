@@ -266,6 +266,8 @@ async function runWorkerSession(input:WorkerRunInput,active:NativeRunSession):Pr
     hooks: input.hooks,
     signal: input.signal,
   });
+  const journal=new WorkerOperationJournal(ctx);
+  await journal.start();
   const constraints=new ConstraintBoundary(db,expID,text=>input.onActivity?.({kind:'host_status',phase:'constraints',text},{worker:workerName,intentID:intent.id}),'worker');
   const tools = await applyToolBindings(db, "worker", workerTools(ctx));
   const disabledBuiltin = await disabledBuiltinTools(db);
@@ -293,8 +295,6 @@ async function runWorkerSession(input:WorkerRunInput,active:NativeRunSession):Pr
   // PI retains process execution and output handling for task-tagged Bash.
   const execution=await executionTools(ctx,runDir,input);
   tools.push(...execution.tools);
-  const journal=new WorkerOperationJournal(ctx);
-  await journal.start();
   const executionJournal=journalTools(journal,ctx,new Set(['bash','write','edit','http_request','shell_open','shell_send',...execution.tools.map(t=>t.name)]));
   const runner = await createTrackedRunner(db,taskID,"worker",{
     resourceLease:input.resourceLease,nativeActivity:input.nativeActivity,

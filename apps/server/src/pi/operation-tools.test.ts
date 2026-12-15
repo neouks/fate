@@ -10,7 +10,7 @@ import {defineTool,type ToolDefinition} from '@earendil-works/pi-coding-agent';
 import {Database} from '../db/index.js';
 import {postgresDSN} from '../config/index.js';
 import {configuredBash,runProgram} from '../config/execution.js';
-import {WorkerOperationJournal,migrateOperationJournal,OperationUncertainError} from '../db/operation-journal.js';
+import {WorkerOperationJournal,migrateOperationJournal,OperationUncertainError,pendingWorkerOperations,resolveOperation} from '../db/operation-journal.js';
 import {runContext} from '../tools/context.js';
 import {journalTools} from './operation-tools.js';
 import {AgentRunner} from './runner.js';
@@ -53,6 +53,26 @@ test('Worker steering preserves cancellation receipts without poisoning later ca
  }
  type StoredOperation={status:string;replayed:boolean;result:{details?:{outcome?:string};content?:{text:string}[]}};
  const rows=async(id:number)=>(await db.query<StoredOperation>('SELECT * FROM worker_operations WHERE intent_id=$1 ORDER BY id',[id])).rows;
+
+ for(const state of ['running','uncertain','volatile'])await t.test(`recovery waits for operator review before opening a model turn (${state})`,async()=>{
+  const f=await fixture(),op=await f.journal.begin(state==='volatile'?'shell_open':'fixture','first',{});
+  if(state==='volatile')await f.journal.finish(op.id,{content:[{type:'text',text:'{"running":true,"session_id":"fixture"}'}]},false);
+  if(state==='uncertain')await f.journal.uncertain(op.id);
+  assert.equal((await pendingWorkerOperations(db,f.id,false)).length,state==='volatile'?0:1);
+  assert.equal((await pendingWorkerOperations(db,f.id,true)).length,1);
+  const resumed=new WorkerOperationJournal(f.ctx);
+  await assert.rejects(resumed.start(),error=>error instanceof OperationUncertainError&&error.operationID===op.id);
+  assert.equal((await rows(f.id))[0]!.status,'uncertain');
+  assert.equal(resumed.recoveryBlocked,true);
+  await assert.rejects(f.journal.finish(op.id,{},false),/代次已失效/);
+  await assert.rejects(resolveOperation(db,f.id,op.id,'confirmed','fixture','operator'),/已暂停/);
+  await db.query('UPDATE tasks SET paused=true WHERE id=$1',[f.id]);
+  await resolveOperation(db,f.id,op.id,'confirmed','fixture','operator');
+  await db.query('UPDATE tasks SET paused=false WHERE id=$1',[f.id]);
+  assert.equal((await pendingWorkerOperations(db,f.id,true)).length,0);
+  await new WorkerOperationJournal(f.ctx).start();
+  assert.equal((await rows(f.id)).length,1);
+ });
 
  await t.test('explicit correction returns a failed receipt, permits new calls and fences identical replay',async()=>{
   const f=await fixture(),started=deferred(),signal=new AbortController();

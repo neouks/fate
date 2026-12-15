@@ -62,6 +62,18 @@ export class OperationUncertainError extends Error {
   constructor(public operationID:number,detail?:string){super(detail??`operation:${operationID} 的实际执行结果未知；本次调用未执行，不自动重放。先读取操作记录并保存已确认的观察；无法核对时以阻塞结果结束本意图。`);}
 }
 
+// A live terminal is still usable by its owner, but cannot survive a new execution epoch.
+export async function pendingWorkerOperations(db:Database,intentID:number,recovering:boolean){
+  const {rows}=await db.query<{id:string;tool_name:string;status:string}>(`SELECT id,tool_name,status FROM worker_operations
+    WHERE intent_id=$1 AND (status IN ('running','uncertain') OR ($2 AND status='returned' AND volatile))
+    ORDER BY id LIMIT 20`,[intentID,recovering]);
+  return rows;
+}
+
+export function operationReviewMessage(operations:{id:string}[]){
+  return `操作 ${operations.map(o=>'operation:'+o.id).join(', ')} 的结果待核对。请暂停任务，等待执行器退出，由操作员核对并登记处理结论后再恢复 Worker。读取记录不会解除暂停。`;
+}
+
 async function operationInterruption(db:Database,row:Row):Promise<OperationInterruption>{
   const stored=(deserializeResult(row.result) as {interruption?:OperationInterruption}|null)?.interruption;
   if(stored?.source==='executor')return stored;
@@ -98,13 +110,21 @@ export class WorkerOperationJournal {
     if(!r.rowCount)throw new Error('操作记录的执行代次已失效');
   }
   async start(){
-    await this.ctx.db.transaction(async db=>{
+    const intentID=this.ctx.intentID;
+    if(!intentID)throw new Error('Worker 操作记录缺少意图 ID');
+    const pending=await this.ctx.db.transaction(async db=>{
       await this.owned(db);
       await db.query(`INSERT INTO worker_operation_epochs(intent_id,task_id,execution_id) VALUES($1,$2,$3)
         ON CONFLICT(intent_id) DO UPDATE SET execution_id=excluded.execution_id,updated_at=now()`,[this.ctx.intentID,this.ctx.taskID,this.executionID]);
       await db.query(`UPDATE worker_operations SET status='uncertain' WHERE intent_id=$1 AND
         (status='running' OR status='returned' AND volatile)`,[this.ctx.intentID]);
+      return pendingWorkerOperations(db,intentID,true);
     });
+    // Commit the new epoch and the uncertain status before stopping admission.
+    if(pending.length){
+      this.recoveryBlocked=true;
+      throw new OperationUncertainError(Number(pending[0]!.id),operationReviewMessage(pending));
+    }
   }
   async begin(tool:string,callID:string,args:unknown):Promise<{id:number;replay?:unknown}>{
     const fingerprint=operationFingerprint(tool,args);
