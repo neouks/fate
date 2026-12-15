@@ -1,0 +1,37 @@
+diff --git a/dist/api/anthropic-messages.js b/dist/api/anthropic-messages.js
+index e54a4db070ccad890d530adf8fcda5e8acc31cd9..f22961e168134a65408f10fcc667475864f3ce28 100644
+--- a/dist/api/anthropic-messages.js
++++ b/dist/api/anthropic-messages.js
+@@ -1405,25 +1405,15 @@ function convertTools(tools, isOAuthToken, supportsEagerToolInputStreaming, supp
+             ? undefined
+             : resolveJsonSchemaStrictSampling(tool, supportsStrictTools, isAnthropicStrictUnsupportedKeyword);
+         const parameters = getJsonSchemaToolParameters(tool, strict);
+-        const schema = parameters;
+-        // Keep the declared dialect so nested keywords (such as Draft 7 tuple items) are read correctly.
+-        // Keep shared definitions for property $refs and additionalProperties for extra arguments.
+-        // Other root keywords stay out: Anthropic rejects root anyOf/oneOf/allOf with a 400.
+-        const legacyInputSchema = {
++        // Preserve the validation contract in both strict and non-strict modes.
++        // A provider that rejects a schema must report that incompatibility;
++        // silently discarding root constraints changes which calls are valid.
++        const inputSchema = {
++            ...parameters,
+             type: "object",
+-            properties: schema.properties ?? {},
+-            required: schema.required ?? [],
+-            ...(schema.additionalProperties === undefined ? {} : { additionalProperties: schema.additionalProperties }),
+-            ...(schema.$schema === undefined ? {} : { $schema: schema.$schema }),
+-            ...(schema.$defs === undefined ? {} : { $defs: schema.$defs }),
+-            ...(schema.definitions === undefined ? {} : { definitions: schema.definitions }),
++            properties: parameters.properties ?? {},
++            required: parameters.required ?? [],
+         };
+-        const inputSchema = strict === true
+-            ? {
+-                ...parameters,
+-                ...legacyInputSchema,
+-            }
+-            : legacyInputSchema;
+         return {
+             name: isOAuthToken ? toClaudeCodeName(tool.name) : tool.name,
+             description: tool.description,
