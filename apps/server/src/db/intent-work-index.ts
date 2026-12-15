@@ -18,7 +18,7 @@ export async function workAssets(tx:Queryable,ids:Iterable<number>,lock=false):P
   return new Map(rows.map(a=>[Number(a.id),{...a,id:Number(a.id),type:String(a.type)} as WorkAsset]));
 }
 export function workResourceAsset(contract:unknown):number[]{
-  const match=/^asset:([1-9][0-9]*)$/.exec(String((contract as {work?:{resource?:string}}|undefined)?.work?.resource??''));
+  const match=/^asset:([1-9][0-9]*)$/.exec(String((contract as {work?:{resource?:string}}|undefined)?.work?.resource??'').trim());
   return match?[Number(match[1])]:[];
 }
 

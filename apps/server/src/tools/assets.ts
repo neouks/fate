@@ -1,6 +1,6 @@
 import {assetFilterProperties,resolveAssetFilter,type AssetFilter} from '../db/asset-context.js';
 import { domainTool } from "./define.js";
-import { ToolResultError } from "./errors.js";
+import { batchWriteError, ToolResultError } from "./errors.js";
 import type { ToolRunContext } from "./context.js";
 import { writeAssets } from "../db/asset-write.js";
 import { ASSET_TYPES, queryAssets, type AssetRow } from "../db/asset-query.js";
@@ -112,7 +112,10 @@ export function insertAssetsTool(ctx: ToolRunContext) {
 				const items = args.assets ?? args.items;
 				if (!Array.isArray(items) || !items.length)
 					throw new Error("assets 必须是非空数组");
+				if (c.role === "worker" && (!c.intentID || !c.workerName))
+					throw new Error("缺少 Worker 写回身份");
 				const receipt = await writeAssets(c.db, items, {
+					expID: c.expID,
 					taskID: c.taskID,
 					intentID: c.intentID,
 					agent: c.workerName ?? c.role,
@@ -121,8 +124,8 @@ export function insertAssetsTool(ctx: ToolRunContext) {
 					signal: c.signal,
 					assertOwnership: c.hooks.assertOwnership,
 				});
-        if (!receipt.inserted) throw new ToolResultError("本批资产均未保存；请按 errors 中的错误修正", receipt);
-        return receipt;
+				if (!receipt.inserted) throw batchWriteError("本批资产均未保存", receipt, receipt.errors);
+				return receipt;
 			},
 		},
 		ctx,

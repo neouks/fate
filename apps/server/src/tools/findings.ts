@@ -8,7 +8,7 @@ import {prepareReproduction,attachStepTraffic,reproductionSchema} from '../evide
 import {findingPublished} from '../db/worker-drafts.js';
 import {writeOrigin,writeAnchors,assertDirectWrite,sourceFields,sameSource} from './write-origin.js';
 import {bindEvidence} from "../evidence/store.js";
-import { graphSources, resolveGraphNode } from "../db/graph_view.js";
+import { FINDING_NODE_MATCHES_TASK,readableTaskSQL } from "../db/graph_view.js";
 // 漏洞工具：report_finding（worker 三通道写回之一）、list_findings、prove_goal（收官）。
 
 import { domainTool } from "./define.js";
@@ -78,7 +78,6 @@ export function reportFindingTool(ctx: ToolRunContext) {
         let created=false;
         const saved = await c.db.transaction(async db => {
         await c.hooks.assertOwnership?.(db);
-        await db.query('SELECT pg_advisory_xact_lock($1)', [-c.expID]);
         const s = db.exploration(c.expID);
         const origin = await writeOrigin({...c,db});
         const replay=await readFindingWriteReceipt(db,c,origin,args);
@@ -87,13 +86,14 @@ export function reportFindingTool(ctx: ToolRunContext) {
         if(args.finding_id!==undefined){
           const updated=await amendFinding({...c,db},origin,args);
           await saveFindingWriteReceipt(db,c,origin,args,updated);
+          c.signal?.throwIfAborted();
           created=updated.updated===true;
           return updated;
         }
         const anchors = await writeAnchors({...c,db},origin,args.asset_ids);
         if(c.toolCallID){
           const existing=(await db.query(`SELECT f.id,f.node_id,f.evidence_version,n.payload FROM findings f JOIN exploration_nodes n ON n.id=f.node_id
-            WHERE f.task_id=$1 AND f.tool_call_id=$2`,[c.taskID,c.toolCallID])).rows[0];
+            WHERE f.task_id=$1 AND f.tool_call_id=$2 AND n.exploration_id=$3 AND n.kind='finding'`,[c.taskID,c.toolCallID,c.expID])).rows[0];
           if(existing){
             const payload=existing.payload as Record<string,unknown>;
             if(!sameSource(c,origin,payload))throw new Error('工具调用编号已用于其他来源');
@@ -151,6 +151,7 @@ export function reportFindingTool(ctx: ToolRunContext) {
         const version=Number((await db.query('SELECT evidence_version FROM findings WHERE id=$1',[findingID])).rows[0]!.evidence_version);
         const receipt={finding_node_id:nodeID,finding_id:findingID,evidence_version:version,asset_ids:anchors,writeback:payload.writeback,created:true};
         await saveFindingWriteReceipt(db,c,origin,args,receipt);
+        c.signal?.throwIfAborted();
         return receipt;
         });
         // Nested callers leave delivery to the durable wakeup after their outer commit.
@@ -182,43 +183,24 @@ export function listFindingsTool(ctx: ToolRunContext) {
       readOnly: true,
       async run(args, c) {
         const limit = Math.min(Math.max(args.limit ?? 20, 1), 50);
-        let where = `f.task_id=$1`;
-        const params: unknown[] = [c.taskID];
-        if (args.include_inherited) {
-          where = `f.task_id = ANY($1::bigint[])`;
-          const src = await c.db.query<{ source_task_id: string }>(
-            `SELECT source_task_id FROM task_relations WHERE task_id=$1`,
-            [c.taskID],
-          );
-          params[0] = [c.taskID, ...src.rows.map((r) => Number(r.source_task_id))];
-        }
         const assetIDs=await resolveAssetFilter(c,args,args.include_inherited===true);
-        params.push(assetIDs??null);
-        where+=` AND ($2::bigint[] IS NULL OR EXISTS(SELECT 1 FROM exploration_context_assets a WHERE a.node_id=f.node_id AND a.asset_id=ANY($2))
-          OR EXISTS(SELECT 1 FROM unnest($2::bigint[]) id WHERE f.asset_ids @> jsonb_build_array(id)))`;
+        // Apply authorization before pagination, including legacy rows without a node.
         const res = await c.db.query(
-          `SELECT f.id, f.task_id, f.node_id, f.vulnclass, f.name, f.severity, f.summary, f.status, f.asset_ids, f.evidence_version, f.created_at
-           FROM findings f WHERE ${where} ORDER BY f.created_at DESC,f.id DESC LIMIT ${limit+1} OFFSET ${args.offset ?? 0}`,
-          params,
+          `SELECT f.id,f.task_id,f.node_id,f.vulnclass,f.name,f.severity,f.summary,f.status,f.asset_ids,f.evidence_version,f.created_at
+           FROM findings f JOIN tasks t ON t.id=f.task_id
+           WHERE ${readableTaskSQL('t','$1','$2')} AND ($3::boolean OR f.task_id=$1)
+             AND ${FINDING_NODE_MATCHES_TASK}
+             AND ($4::bigint[] IS NULL OR EXISTS(SELECT 1 FROM exploration_context_assets a WHERE a.node_id=f.node_id AND a.asset_id=ANY($4))
+               OR EXISTS(SELECT 1 FROM unnest($4::bigint[]) id WHERE f.asset_ids @> jsonb_build_array(id)))
+           ORDER BY f.created_at DESC,f.id DESC LIMIT $5 OFFSET $6`,
+          [c.taskID,c.expID,args.include_inherited===true,assetIDs??null,limit+1,args.offset??0],
         );
-        const sources=await graphSources(c.db,c.taskID),sourceByTask=new Map(sources.map(source=>[source.taskID,source]));
-        const visible=[] as typeof res.rows;
-        for(const row of res.rows.slice(0,limit)){
-          const ownerTask=Number(row.task_id),owner=ownerTask===c.taskID?{taskID:c.taskID,expID:c.expID}:sourceByTask.get(ownerTask);
-          if(!owner)continue;
-          try{
-            if(row.node_id!==null){await resolveGraphNode(c.db,c.taskID,c.expID,Number(row.node_id));}
-            else{
-            }
-            visible.push(row);
-          }catch{/* Unauthorized evidence is omitted from the role's projection. */}
-        }
         return {
           search_scope:{...assetScopeSummary(assetIDs),scope:assetIDs?'current_assets':'task'},
           has_more:res.rows.length>limit,
           next_offset:res.rows.length>limit?(args.offset??0)+limit:null,
           ...(res.rows.length>limit?{next:{...args,offset:(args.offset??0)+limit}}:{}),
-          findings: visible.map((r: Record<string, unknown>) => ({
+          findings: res.rows.slice(0,limit).map((r: Record<string, unknown>) => ({
             id: Number(r["id"]),
             node_id: r["node_id"] === null ? null : Number(r["node_id"]),
             vulnclass: r["vulnclass"],

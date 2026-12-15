@@ -277,7 +277,8 @@ async function runWorkerSession(input:WorkerRunInput,active:NativeRunSession):Pr
   // Keep role/Skill/tool prefixes stable. Refresh only platform assignment state
   // at request boundaries, including after compaction and session recovery.
   const anchored = await db.exploration(expID).anchorAssetIDs(intent.id);
-  const assets = anchored.length > 0 ? await db.assets().getByIDs(anchored) : [];
+  const assets = anchored.length > 0 ? await db.assets().getByIDs(anchored,taskID) : [];
+  if(assets.length!==anchored.length)throw new Error('意图引用的资产已移除或不属于当前任务');
   const assetsJSON=clampOutput(JSON.stringify({total:assets.length,items:assets.slice(0,20).map(a=>({id:a.id,type:a.type,url:a.url,method:a.method,host:a.domain||a.ip||a.app_name})),...(assets.length?{detail_tool:'asset_get'}:{})}));
   const system = await systemRolePrompt(db, "worker");
 

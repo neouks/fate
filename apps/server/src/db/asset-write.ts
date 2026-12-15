@@ -1,4 +1,5 @@
 import { domainToASCII } from "node:url";
+import { GraphWriteDenied, lockTaskGraph } from "./graph_view.js";
 import type { Database } from "./index.js";
 import {
 	normalizeURL,
@@ -225,6 +226,7 @@ export async function upsertAsset(
 	}
 }
 export interface AssetWriteOrigin {
+	expID?: number;
 	taskID: number;
 	intentID?: number;
 	agent: string;
@@ -240,7 +242,7 @@ export async function writeAssets(
 	origin: AssetWriteOrigin,
 ) {
 	const results: { index: number; id: number; type: string }[] = [],
-		errors: { index: number; error: string }[] = [];
+		errors: { index: number; error: string; error_code?: string }[] = [];
 	for (let index = 0; index < items.length; index++) {
 		origin.signal?.throwIfAborted();
 		try {
@@ -248,8 +250,14 @@ export async function writeAssets(
 			const result = await db.transaction(async (tx) => {
 				origin.signal?.throwIfAborted();
 				await origin.assertOwnership?.(tx);
-				if (origin.taskID > 0 && !(await tx.tasks().getTask(origin.taskID)))
+				if (origin.intentID !== undefined) {
+					if (!origin.expID || origin.user) throw new AssetInputError("意图写回缺少有效的任务上下文");
+					await lockTaskGraph(tx, origin.taskID, origin.expID, true);
+					await tx.exploration(origin.expID).lockWorkerIntent(origin.intentID, origin.agent);
+					origin.signal?.throwIfAborted();
+				} else if (origin.taskID > 0 && !(await tx.tasks().getTask(origin.taskID))) {
 					throw new AssetInputError("任务不存在");
+				}
 				const execution = `${origin.taskID}:${origin.intentID ?? 0}:${origin.agent}:${origin.session ?? ""}`;
 				if (origin.callID) {
 					await tx.query(
@@ -320,7 +328,8 @@ export async function writeAssets(
 			results.push(result);
 		} catch (e) {
 			if (origin.signal?.aborted) throw e;
-			errors.push({ index, error: e instanceof Error ? e.message : String(e) });
+			errors.push({ index, error: e instanceof Error ? e.message : String(e),
+				...(e instanceof GraphWriteDenied ? { error_code: "GRAPH_WRITE_DENIED" } : {}) });
 		}
 	}
 	return {

@@ -3,7 +3,9 @@ import {progressSummary,resultSummary,stopSummary} from '../agent/context-projec
 
 export async function pendingPlannerContext(db:Database,taskID:number,expID:number) {
   const fetched=(await db.query(`SELECT id,node_id,kind,subject_type,subject_id,subject_version,source_task_id,changed_fields
-    FROM exploration_context_events WHERE exploration_id=$1 AND acknowledged_at IS NULL ORDER BY id LIMIT 201`,[expID])).rows;
+    FROM exploration_context_events WHERE exploration_id=$1 AND acknowledged_at IS NULL
+      AND EXISTS(SELECT 1 FROM tasks t WHERE t.id=$2 AND t.exploration_id=$1 AND t.deleted_at IS NULL)
+    ORDER BY id LIMIT 201`,[expID,taskID])).rows;
   const events=fetched.slice(0,200);
   const ids=[...new Set(events.flatMap(e=>e.node_id===null?[]:[Number(e.node_id)]))];
   // The old path loaded full evidence/results for every pending node and again

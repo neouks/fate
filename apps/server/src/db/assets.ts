@@ -1842,11 +1842,12 @@ export class AssetStore {
 
   // ─── 查询 ─────────────────────────────────────────────────────────────────
 
-  async getByIDs(ids: number[]): Promise<Asset[]> {
+  async getByIDs(ids: number[], taskID?: number): Promise<Asset[]> {
     if (ids.length === 0) return [];
     const res = await this.db.query(
-      `${ASSET_SELECT_COLS} WHERE id IN(SELECT COALESCE(x.asset_id,w.id) FROM unnest($1::bigint[])w(id) LEFT JOIN asset_id_aliases x ON x.old_id=w.id) ORDER BY last_seen DESC, id DESC`,
-      [ids],
+      `${ASSET_SELECT_COLS} WHERE id IN(SELECT COALESCE(x.asset_id,w.id) FROM unnest($1::bigint[])w(id) LEFT JOIN asset_id_aliases x ON x.old_id=w.id)
+       AND ($2::bigint IS NULL OR task_asset_linked($2,id)) ORDER BY last_seen DESC, id DESC`,
+      [ids, taskID ?? null],
     );
     return res.rows.map((r) => mapAsset(r as Record<string, unknown>));
   }

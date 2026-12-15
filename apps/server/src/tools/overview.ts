@@ -3,7 +3,7 @@ import {assetScopeSummary,expandAssetScope} from '../db/asset-scope.js';
 import {assetCounts} from '../db/asset-query.js';
 import {ASSET_CONTEXT_GUIDANCE,currentAssetFocus,contextAssetBindings,contextAssetSummary,assetFilterProperties,resolveAssetFilter,type AssetFilter} from '../db/asset-context.js';
 import {executionSnapshot} from '../engine/coordinator.js';
-import { graphSources } from "../db/graph_view.js";
+import { FINDING_NODE_MATCHES_TASK,graphSources } from "../db/graph_view.js";
 import {progressSummary,resultSummary,stopSummary,progressProjectionSQL,resultProjectionSQL,stopProjectionSQL} from '../agent/context-projection.js';
 import {graphProjection,graphProjectionSection,nodeProjectionCounts} from '../db/graph-projection.js';
 // graph_overview：planner/worker/mainagent 的态势输入。
@@ -29,7 +29,7 @@ interface OverviewOptions {
 // payload aliases, and check the other end against the current task's view.
 async function intentLinks(c:ToolRunContext,ids:number[]){
   const result=await c.db.query(`SELECT n.id,
-    ARRAY(SELECT a.asset_id FROM exploration_anchors a WHERE a.node_id=n.id ORDER BY a.asset_id LIMIT 51) asset_ids,
+    ARRAY(SELECT a.asset_id FROM exploration_anchors a WHERE a.node_id=n.id AND task_asset_linked($3,a.asset_id) ORDER BY a.asset_id LIMIT 51) asset_ids,
     ARRAY(SELECT e.src_id FROM exploration_edges e JOIN exploration_nodes p ON p.id=e.src_id
       JOIN tasks t ON t.exploration_id=p.exploration_id
       WHERE e.exploration_id=$1 AND e.dst_id=n.id AND e.rel IN ('derived_from','spawns')
@@ -48,10 +48,10 @@ async function intentLinks(c:ToolRunContext,ids:number[]){
   }]));
 }
 
-async function authorizedFindingCount(c:ToolRunContext,worker:boolean){
-  const row=(await c.db.query(`SELECT count(*) total FROM findings f WHERE f.task_id=$1 AND
-    CASE WHEN f.node_id IS NOT NULL THEN exploration_node_readable($2,f.node_id)
-    ELSE true END`,[c.taskID,c.expID])).rows[0]!;
+async function authorizedFindingCount(c:ToolRunContext){
+  const row=(await c.db.query(`SELECT count(*) total FROM findings f JOIN tasks t ON t.id=f.task_id
+    WHERE t.id=$1 AND t.exploration_id=$2 AND t.deleted_at IS NULL AND ${FINDING_NODE_MATCHES_TASK}`,
+    [c.taskID,c.expID])).rows[0]!;
   return Number(row.total);
 }
 
@@ -88,7 +88,7 @@ async function buildGraphProjection(c:ToolRunContext,opts:OverviewOptions):Promi
   // A cache miss has one snapshot connection. Do not enqueue concurrent pg
   // queries on that same client (deprecated by the driver's public contract).
   const counts=await nodeProjectionCounts(c.db,c.taskID,c.expID);
-  const findingsCount=await authorizedFindingCount(c,opts.forWorker===true);
+  const findingsCount=await authorizedFindingCount(c);
   const {open:openCount,done:doneCount,facts:factsCount}=counts;
   const assetView=opts.forWorker||c.taskID<=0?{}:{asset_counts:await assetCounts(c.db,c.taskID),coverage:await c.db.taskScope().taskCoverage(c.taskID,c.expID)};
   if(opts.summaryOnly){

@@ -20,7 +20,13 @@ export async function graphProjectionRevision(db:Database,taskID:number,expID:nu
  * controls live. All misses run on one consistent DB snapshot; transactions
  * bypass the shared cache so uncommitted data can never escape or be reused. */
 export async function graphProjection<T>(db:Database,taskID:number,expID:number,key:string,build:(db:Database)=>Promise<T>):Promise<T>{
- if(db.transactionClient||taskID<=0)return build(db);
+ if(taskID<=0)return build(db);
+ if(db.transactionClient){
+  // Bypass cache reuse, never the task/graph identity check.
+  const owner=await db.query('SELECT 1 FROM tasks WHERE id=$1 AND exploration_id=$2 AND deleted_at IS NULL',[taskID,expID]);
+  if(!owner.rowCount)throw new Error('任务已删除或探索图归属变化');
+  return build(db);
+ }
  const cache=cacheFor(db),id=`${taskID}:${expID}:${key}`,stamp=await graphProjectionRevision(db,taskID,expID),entry=cache.entries.get(id);
  if(entry?.stamp===stamp){cache.hits++;cache.entries.delete(id);cache.entries.set(id,entry);return JSON.parse(entry.json) as T;}
  cache.misses++;

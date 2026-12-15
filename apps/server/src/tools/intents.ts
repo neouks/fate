@@ -13,6 +13,7 @@ import {ToolResultError} from './errors.js';
 import { KindIntent, RelDerivedFrom, nodeCancelledByUser } from "../db/exploration.js";
 import { normalizeContract, type IntentContract } from '../agent/intent-contract.js';
 import {workerCapabilities, validateWorkerToolNames} from '../agent/worker-capabilities.js';
+import {lockTaskGraph} from '../db/graph_view.js';
 import {priorPlannerDispatch,savePlannerDispatch,type SubmittedIntent} from '../db/planner-dispatch.js';
 
 interface IntentItem { summary: string; parent_id?: number|string; parent_ids?: (number|string)[]; asset_ids?: (number|string)[]; priority?: number; contract?:IntentContract; retry_of?:number;retry_kind?:string;retry_reason?:string; replaces_intent_id?:number }
@@ -109,6 +110,7 @@ export function addIntentTool(ctx: ToolRunContext) {
         const items = readIntentItems(args);
         const committed = await c.db.transaction(async db => {
           await c.hooks.assertOwnership?.(db);
+          await lockTaskGraph(db,c.taskID,c.expID);
           const receipt=await priorPlannerDispatch(db,c,{intents:items},items.length===1?items[0]:undefined);
           if(receipt?.prior)return {results:receipt.prior,replayed:true};
           const capabilities = await workerCapabilities({...c, db});

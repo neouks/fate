@@ -4,12 +4,12 @@ import {contextBindingReceipt} from '../db/asset-context.js';
 import {followUpSchema,normalizeFollowUp,type FollowUp} from '../agent/direction-review.js';
 import {writeOrigin,writeAnchors,assertDirectWrite,sourceFields,sameSource} from './write-origin.js';
 import {assertOriginalEvidence} from '../evidence/history-placeholder.js';
-import { resolveGraphNode, authorizedNodes } from "../db/graph_view.js";
+import { GraphWriteDenied, resolveGraphNode, authorizedNodes } from "../db/graph_view.js";
 // 探索图读写工具：record_fact（写通道纪律核心）、node_detail、
 // search_worker_traces / get_worker_trace（worker 间过程级信息交换）。
 
 import { domainTool } from "./define.js";
-import {ToolResultError} from "./errors.js";
+import {batchWriteError} from "./errors.js";
 import type { ToolRunContext } from "./context.js";
 import { KindFact, RelYields } from "../db/exploration.js";
 import {writebackReceipt,savedWritebackReceipt,type WritebackScope} from './writeback-scope.js';
@@ -112,6 +112,7 @@ export function recordFactTool(ctx: ToolRunContext) {
         await s.link(origin.id, RelYields, factID);
         if(args.important_reason)await s.appendActivity({node_id:factID,worker:'system',kind:'status',summary:args.summary,detail:args.important_reason.trim(),
           metadata:{event_type:'important_fact',source:c.role,important_fact:{fact_id:factID,...(origin.kind==='intent'?{intent_id:origin.id}:{}),reason:args.important_reason.trim()}}});
+        ctx.signal?.throwIfAborted();
         return { fact_id: factID,ref:`node:${factID}`,version:Number(saved.rows[0]!.content_version), anchored_assets: anchors.length,asset_ids:anchors,writeback:payload.writeback };
       });return {...result,...await contextBindingReceipt(ctx.db,ctx.expID,result.fact_id)};};
         if(args.facts===undefined)return save(args,ctx);
@@ -120,10 +121,11 @@ export function recordFactTool(ctx: ToolRunContext) {
         for(let i=0;i<args.facts.length;i++){
           ctx.signal?.throwIfAborted();
           try{results.push(await save(args.facts[i]!,{...ctx,toolCallID:ctx.toolCallID?`${ctx.toolCallID}:item:${i}`:undefined}));}
-          catch(error){results.push({fact_id:0,error:error instanceof Error?error.message:String(error)});}
+          catch(error){results.push({fact_id:0,error:error instanceof Error?error.message:String(error),
+            ...(error instanceof GraphWriteDenied?{error_code:'GRAPH_WRITE_DENIED'}:{})});}
         }
         const receipt={fact_ids:results.map(r=>r.fact_id),results};
-        if(results.every(r=>!r.fact_id))throw new ToolResultError('本批事实均未写回；请按 results 中的错误修正',receipt);
+        if(results.every(r=>!r.fact_id))throw batchWriteError('本批事实均未写回',receipt,results.filter(r=>'error' in r));
         return receipt;
       },
     },
@@ -159,7 +161,7 @@ export function nodeDetailTool(ctx: ToolRunContext) {
         const anchors = await s.anchorAssetIDs(args.node_id);
         const anchorAssets =
           anchors.length > 0
-            ? (await c.db.assets().getByIDs(anchors.slice(args.anchor_offset??0,(args.anchor_offset??0)+10))).map((a) => ({
+            ? (await c.db.assets().getByIDs(anchors.slice(args.anchor_offset??0,(args.anchor_offset??0)+10),c.taskID)).map((a) => ({
                 id: a.id,
                 type: a.type,
                 host: a.domain || a.ip || a.url || a.app_name || a.bundle_id,

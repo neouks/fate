@@ -1,3 +1,4 @@
+import {readableTaskSQL} from '../db/graph_view.js';
 import {expandAssetScope} from '../db/asset-scope.js';
 import {evidenceScopePreview} from '../evidence/fact-integrity.js';
 import {createHash} from 'node:crypto';
@@ -23,9 +24,8 @@ export async function contextNode(c:ToolRunContext,id:number){
     left(COALESCE(n.payload->>'summary',n.payload->>'text',''),300) summary,
     n.payload->'scope' scope,n.payload->>'observation_type' observation_type
     FROM exploration_nodes n JOIN tasks t ON t.exploration_id=n.exploration_id
-    WHERE n.id=$1 AND t.deleted_at IS NULL AND
-      (t.id=$2 OR t.id IN (SELECT source_task_id FROM task_relations WHERE task_id=$2))
-      AND exploration_node_readable(n.exploration_id,n.id)`,[id,c.taskID])).rows[0];
+    WHERE n.id=$1 AND ${readableTaskSQL('t','$2','$3')}
+      AND exploration_node_readable(n.exploration_id,n.id)`,[id,c.taskID,c.expID])).rows[0];
   if(!row)throw new Error('节点不存在或不属于当前授权范围');
   return {id:Number(row.id),kind:String(row.kind),state:String(row.state),version:Number(row.content_version),
     expID:Number(row.exploration_id),taskID:Number(row.task_id),summary:String(row.summary),scope:row.scope,observation_type:row.observation_type};
@@ -40,14 +40,13 @@ export async function contextNodeString(c:ToolRunContext,node:Awaited<ReturnType
  const row=(await c.db.query(`WITH selected AS MATERIALIZED (
   SELECT n.payload->$4::text value,n.kind='fact' AND n.payload->>'observation_type'='negative' negative
   FROM exploration_nodes n JOIN tasks t ON t.exploration_id=n.exploration_id
-  WHERE n.id=$1 AND n.content_version=$3 AND t.deleted_at IS NULL
-   AND (t.id=$2 OR t.id IN (SELECT source_task_id FROM task_relations WHERE task_id=$2))
+  WHERE n.id=$1 AND n.content_version=$3 AND ${readableTaskSQL('t','$2','$7')}
    AND exploration_node_readable(n.exploration_id,n.id)
  ), original AS MATERIALIZED (
   SELECT jsonb_typeof(value) value_type,CASE WHEN jsonb_typeof(value)='string' THEN value#>>'{}' END body,negative FROM selected
  ) SELECT value_type,substring(body FROM least($5::numeric,2147483646)::int+1 FOR $6::int) content,char_length(body) total,
   encode(sha256(convert_to(body,'UTF8')),'hex') source_hash,negative FROM original`,
- [node.id,c.taskID,node.version,tokens[1],offset,limit])).rows[0];
+ [node.id,c.taskID,node.version,tokens[1],offset,limit,c.expID])).rows[0];
  if(!row)throw new Error('节点版本或授权已变化，请重新读取');
  if(row.value_type!=='string')return;
  return {content:String(row.content),total:Number(row.total),source_hash:String(row.source_hash),negative:Boolean(row.negative)};

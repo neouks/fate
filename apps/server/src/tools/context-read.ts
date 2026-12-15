@@ -1,5 +1,5 @@
 import {evidenceScopePreview,EVIDENCE_INTERPRETATION} from '../evidence/fact-integrity.js';
-import {contextQueryProperties,contextQueryGroups,CONTEXT_SEARCH_MATCHES,type SearchMatch,type SearchTopic} from './context-search-query.js';
+import {contextQueryProperties,contextQueryGroups,CONTEXT_SEARCH_MATCHES,READABLE_DOCUMENT,type SearchMatch,type SearchTopic} from './context-search-query.js';
 import {assetScopeSummary} from '../db/asset-scope.js';
 import {contextItemLimitError} from './input-contracts.js';
 import {ASSET_CONTEXT_GUIDANCE,currentAssetFocus,contextAssetBindings,contextAssetSummary,resolveAssetFilter,assetFilterProperties,assertNodeAsset} from '../db/asset-context.js';
@@ -14,7 +14,7 @@ import {createHash} from 'node:crypto';
 import type {ToolRunContext} from './context.js';
 import {domainTool} from './define.js';
 import {ToolResultError} from './errors.js';
-import {graphSources,resolveGraphNode,authorizedNodes} from '../db/graph_view.js';
+import {readableTaskSQL,graphSources,resolveGraphNode,authorizedNodes} from '../db/graph_view.js';
 import {nodeDetailTool} from './graph.js';
 import {progressSummary,resultSummary,stopSummary,retryAttemptSummary} from '../agent/context-projection.js';
 import {searchPlannerHistory,getPlannerHistory,getPlannerHistoryContent,getPlannerDispatchOutput,PLANNER_HISTORY_ROLES} from './planner-history.js';
@@ -92,6 +92,7 @@ export async function searchContext(c:ToolRunContext,args:Search) {
       AND ($6='' OR (CASE WHEN n.kind='goal' THEN goal_display_state(n.id) ELSE n.state END)=$6)
       AND ($7::bigint[] IS NULL OR EXISTS(SELECT 1 FROM exploration_context_assets a WHERE a.node_id=n.id AND a.asset_id=ANY($7)))
       AND ($8::bigint=0 OR n.id=$8 OR EXISTS(SELECT 1 FROM exploration_edges e WHERE e.exploration_id=$1 AND e.src_id=$8 AND e.dst_id=n.id AND e.rel='yields'))
+      AND EXISTS(SELECT 1 FROM tasks t WHERE t.exploration_id=$1 AND ${readableTaskSQL('t','$12','$13')})
       AND exploration_node_readable($1,n.id) ORDER BY n.id ${order==='desc'?'DESC':'ASC'} LIMIT $9
     ) SELECT n.id,n.kind,CASE WHEN n.kind='goal' THEN goal_display_state(n.id) ELSE n.state END state,left(COALESCE(n.payload->>'summary',n.payload->>'text',''),300) summary,n.content_version,n.owner,n.payload->>'observation_type' observation_type,n.payload->'writeback' writeback,
       n.payload->'scope' evidence_scope,
@@ -102,11 +103,11 @@ export async function searchContext(c:ToolRunContext,args:Search) {
         d.chunk_start+position(term.value in lower(d.body))-1 match_offset
       FROM context_search_documents d CROSS JOIN jsonb_array_elements($10::jsonb) g
       CROSS JOIN LATERAL jsonb_array_elements_text(g) term(value)
-      WHERE d.node_id=n.id AND d.field<>'/payload' AND d.grams @> context_search_grams(term.value)
+      WHERE d.node_id=n.id AND ${READABLE_DOCUMENT} AND d.field<>'/payload' AND d.grams @> context_search_grams(term.value)
        AND position(term.value in lower(d.body))>0
       ORDER BY CASE d.field WHEN '/payload/summary' THEN 0 WHEN '/payload/detail' THEN 1 ELSE 2 END,d.field,d.chunk_start LIMIT 1
     ) hit ON true
- ORDER BY n.id ${order==='desc'?'DESC':'ASC'}`,[source.expID,after,upper,types,groups.length?'indexed':'',args.state??'',assetIDs??null,args.intent_id??0,limit+1,JSON.stringify(groups),args.observation_type??null]);
+ ORDER BY n.id ${order==='desc'?'DESC':'ASC'}`,[source.expID,after,upper,types,groups.length?'indexed':'',args.state??'',assetIDs??null,args.intent_id??0,limit+1,JSON.stringify(groups),args.observation_type??null,c.taskID,c.expID]);
   });
   const bindings=await contextAssetBindings(c.db,source.expID,result.rows.slice(0,limit).map(n=>Number(n.id)));
   const items=boundedContextPage(result.rows.slice(0,limit).map(n=>({ref:`node:${n.id}`,node_id:Number(n.id),version:Number(n.content_version),kind:n.kind,state:n.state,summary:n.summary,...contextAssetSummary(bindings.get(Number(n.id))),owner:String(n.owner??'').slice(0,100),...(['fact','finding'].includes(String(n.kind))?{...evidenceScopePreview(n.evidence_scope,n.observation_type),writeback:n.writeback??{scope_status:'legacy_unspecified'}}:{}),
@@ -148,7 +149,7 @@ function legacyContextGetTool(c:ToolRunContext){return domainTool<{ref:string;ve
     if(result.isError)throw new Error((result.content[0] as {text:string}).text);
     const detail=JSON.parse((result.content[0] as {text:string}).text);
     if(resolved.node.kind==='finding'){
-      const finding=(await db.query('SELECT id,name,severity,summary,evidence,report,status,evidence_version,report_evidence_version FROM findings WHERE node_id=$1',[id])).rows[0];
+      const finding=(await db.query('SELECT id,name,severity,summary,evidence,report,status,evidence_version,report_evidence_version FROM findings WHERE node_id=$1 AND task_id=$2',[id,resolved.taskID])).rows[0];
       const payload={...resolved.node.payload,finding_detail:finding??null},serialized=JSON.stringify(payload),offset=args.offset??0;
       const small=Buffer.byteLength(serialized)<8000;
       detail.node.payload=small?payload:undefined;
@@ -181,7 +182,7 @@ async function searchActivitiesAndNodes(c:ToolRunContext,args:Search){
     cursor.nodes=Number(r.nodes);cursor.activities=Number(r.activities);
   }
   const rows=(await c.db.query(`WITH candidates AS (
-    SELECT n.id,'node'::text category,n.kind,CASE WHEN n.kind='goal' THEN goal_display_state(n.id) ELSE n.state END state,n.payload->>'summary' summary,(n.payload::text||COALESCE((SELECT f.evidence||f.report FROM findings f WHERE f.node_id=n.id),'')) body,n.id node_id,n.content_version version,n.owner worker,false is_error,n.created_at
+    SELECT n.id,'node'::text category,n.kind,CASE WHEN n.kind='goal' THEN goal_display_state(n.id) ELSE n.state END state,n.payload->>'summary' summary,(n.payload::text||COALESCE((SELECT f.evidence||f.report FROM findings f WHERE f.node_id=n.id AND f.task_id=$13 AND n.kind='finding'),'')) body,n.id node_id,n.content_version version,n.owner worker,false is_error,n.created_at
       FROM exploration_nodes n WHERE n.exploration_id=$1 AND n.id<=$2 AND n.kind=ANY($4::text[])
     UNION ALL
     SELECT a.id,'activity',a.kind,n.state,a.summary,COALESCE(a.detail,a.summary),a.node_id,n.content_version,a.worker,a.is_error,a.created_at
@@ -193,8 +194,9 @@ async function searchActivitiesAndNodes(c:ToolRunContext,args:Search){
     AND ($8='' OR c.state=$8) AND ($9::bigint=0 OR c.node_id=$9 OR c.category='node' AND EXISTS(
       SELECT 1 FROM exploration_edges e WHERE e.exploration_id=$1 AND e.src_id=$9 AND e.dst_id=c.node_id AND e.rel='yields'))
     AND ($10::bigint[] IS NULL OR EXISTS(SELECT 1 FROM exploration_context_assets a WHERE a.node_id=c.node_id AND a.asset_id=ANY($10)))
+    AND EXISTS(SELECT 1 FROM tasks t WHERE t.id=$13 AND t.exploration_id=$1 AND t.deleted_at IS NULL)
     AND exploration_node_readable($1,c.node_id) ORDER BY ${cursor.order==='desc'?'c.created_at DESC,c.id DESC,c.category DESC':'c.id,c.category'} LIMIT $11`,
-    [c.expID,cursor.nodes,cursor.activities,types,cursor.after,cursor.kind,args.q??'',args.state??'',args.intent_id??0,assetIDs??null,limit+1,cursor.time??null])).rows;
+    [c.expID,cursor.nodes,cursor.activities,types,cursor.after,cursor.kind,args.q??'',args.state??'',args.intent_id??0,assetIDs??null,limit+1,cursor.time??null,c.taskID])).rows;
   const page=boundedContextPage(rows.slice(0,limit)),last=page.at(-1);
   return {source_task_id:c.taskID,read_only:true,items:page.map(r=>({ref:`${r.category}:${r.id}`,kind:r.category==='activity'?'activity':r.kind,activity_kind:r.category==='activity'?r.kind:undefined,intent_id:r.category==='activity'?Number(r.node_id):undefined,state:r.state,version:Number(r.version),summary:Array.from(String(r.summary??'')).slice(0,300).join(''),is_error:r.is_error,worker:r.worker})),
     search_scope:{types,activity_included:true,...assetScopeSummary(assetIDs),...(!page.length?{note:'当前查询未命中已索引的图谱或活动；原生会话可能包含尚未投影到活动中的原始记录。'}:{})},
@@ -303,7 +305,10 @@ export function contextGetTool(c:ToolRunContext){return domainTool<RecallArgs>({
           if(view==='summary'){const {result,...meta}=data as Record<string,unknown>;data=meta;}
         }else if(match[1]==='activity'){
           await recallPermission(ctx,'get_worker_trace');
-          const a=(await ctx.db.query("SELECT * FROM activity WHERE id=$1 AND node_id IS NOT NULL AND kind NOT IN ('thinking','usage','round')",[id])).rows[0];
+          const a=(await ctx.db.query(`SELECT a.* FROM activity a
+            JOIN exploration_nodes n ON n.id=a.node_id AND n.exploration_id=a.exploration_id AND n.kind='intent'
+            JOIN tasks t ON t.exploration_id=a.exploration_id
+            WHERE a.id=$1 AND a.kind NOT IN ('thinking','usage','round') AND ${readableTaskSQL('t','$2','$3')}`,[id,ctx.taskID,ctx.expID])).rows[0];
           if(!a)throw new Error('活动不存在');
           const resolved=await resolveGraphNode(ctx.db,ctx.taskID,ctx.expID,Number(a.node_id));
           if(resolved.node.kind!=='intent')throw new Error('仅支持 Worker 活动');
@@ -348,7 +353,7 @@ export function contextGetTool(c:ToolRunContext){return domainTool<RecallArgs>({
               data={execution_stop:r.node.payload.execution_stop,execution_result:r.node.payload.execution_result,
                 activity:(await ctx.db.query("SELECT id,kind,summary,detail,is_error,metadata FROM activity WHERE exploration_id=$1 AND node_id=$2 AND kind='result' AND (metadata->>'event_type'='outcome' OR metadata->>'event_type' IS NULL) ORDER BY id DESC LIMIT 1",[r.expID,id])).rows[0]??null};
             }else if(view==='detail'){
-              data={...r.node,anchors:await ctx.db.exploration(r.expID).anchorAssetIDs(id),...(r.node.kind==='finding'?{finding_detail:(await ctx.db.query('SELECT id,name,severity,summary,evidence,report,status,evidence_version,report_evidence_version FROM findings WHERE node_id=$1',[id])).rows[0]??null}:{})};
+              data={...r.node,anchors:await ctx.db.exploration(r.expID).anchorAssetIDs(id),...(r.node.kind==='finding'?{finding_detail:(await ctx.db.query('SELECT id,name,severity,summary,evidence,report,status,evidence_version,report_evidence_version FROM findings WHERE node_id=$1 AND task_id=$2',[id,r.taskID])).rows[0]??null}:{})};
             }else throw new Error('未知视图');
             }
             }

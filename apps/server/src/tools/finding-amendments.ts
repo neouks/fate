@@ -36,7 +36,7 @@ export async function findDuplicate(c:ToolRunContext,origin:Node,args:FindingWri
   for(;;){
     const rows=(await c.db.query(`SELECT f.id,f.node_id,f.summary,f.evidence,f.asset_ids,f.evidence_version,n.payload
       FROM findings f JOIN exploration_nodes n ON n.id=f.node_id
-      WHERE f.task_id=$1 AND lower(btrim(f.vulnclass))=$2 AND f.id>$3 AND finding_readable(f.id)
+      WHERE f.task_id=$1 AND n.kind='finding' AND lower(btrim(f.vulnclass))=$2 AND f.id>$3 AND finding_readable(f.id)
       ORDER BY f.id LIMIT 100`,[c.taskID,norm(args.vulnclass),after])).rows;
     if(!rows.length)break;
     for(const row of rows){
@@ -94,7 +94,7 @@ export function mergeFindingReproduction(old:Reproduction|null,addition:Reproduc
 export async function amendFinding(c:ToolRunContext,origin:Node,args:FindingWriteArgs) {
   const db=c.db;
   const f=(await db.query(`SELECT f.*,n.payload FROM findings f JOIN exploration_nodes n ON n.id=f.node_id
-    WHERE f.id=$1 AND f.task_id=$2 AND n.exploration_id=$3 AND finding_readable(f.id) FOR UPDATE OF f`,[args.finding_id,c.taskID,c.expID])).rows[0];
+    WHERE f.id=$1 AND f.task_id=$2 AND n.exploration_id=$3 AND n.kind='finding' AND finding_readable(f.id) FOR UPDATE OF f`,[args.finding_id,c.taskID,c.expID])).rows[0];
   if(!f)throw new ToolResultError('漏洞不存在或不属于当前任务；来源任务只读，请核对漏洞记录编号', {code:'FINDING_NOT_WRITABLE'});
   if(Number(f.evidence_version)!==args.evidence_version)throw new ToolResultError('证据版本已变化，请重新读取后补正，不要重新报洞',{
     code:'FINDING_VERSION_CONFLICT',finding_id:Number(f.id),evidence_version:Number(f.evidence_version),
@@ -146,8 +146,12 @@ export async function readFindingWriteReceipt(db:Database,c:ToolRunContext,origi
   const row=(await db.query('SELECT * FROM finding_write_receipts WHERE task_id=$1 AND call_id=$2',[c.taskID,c.toolCallID])).rows[0];
   if(!row)return;
   if(row.source_key!==findingSourceKey(c,origin)||row.request_hash!==findingRequestHash(args))throw new Error('工具调用编号已被不同来源或参数使用');
-  if(!(await db.query('SELECT 1 FROM findings WHERE id=$1 AND task_id=$2 AND finding_readable(id)',[row.finding_id,c.taskID])).rowCount)throw new Error('原漏洞已不可读取');
-  return {...row.result as Record<string,unknown>,replayed:true};
+  const result=row.result as Record<string,unknown>;
+  if(!(await db.query(`SELECT 1 FROM findings f JOIN exploration_nodes n ON n.id=f.node_id
+    WHERE f.id=$1 AND f.task_id=$2 AND n.exploration_id=$3 AND n.kind='finding'
+      AND n.id=$4 AND finding_readable(f.id)`,[row.finding_id,c.taskID,c.expID,result.finding_node_id])).rowCount)
+    throw new Error('原漏洞已不可读取或关联已变化');
+  return {...result,replayed:true};
 }
 export async function saveFindingWriteReceipt(db:Database,c:ToolRunContext,origin:Node,args:FindingWriteArgs,result:Record<string,unknown>){
   if(c.toolCallID)await db.query(`INSERT INTO finding_write_receipts(task_id,call_id,source_key,request_hash,finding_id,result)

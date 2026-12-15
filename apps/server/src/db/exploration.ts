@@ -1,4 +1,5 @@
 import {workIdentity,directionIdentity} from '../agent/work-identity.js';
+import {GraphWriteDenied,readableTaskSQL} from './graph_view.js';
 import {ensureIntentWorkIndex,workIndexKeys,workAssets,workResourceAsset} from './intent-work-index.js';
 // 探索图 store：节点/边/锚点、意图指纹去重、advisory-lock 队列领取、状态机、activity 写入。
 // 忠实平移自 Go 版 db/exploration.go + db/worker_queue.go 的核心路径；
@@ -121,8 +122,26 @@ export interface Activity {
 
 // ─── SQL 片段（db/main_execution.go / db/execution_mode.go）─────────────────
 
-function intentAssetAllowedSQL(task: string, asset: string, _node: string): string {
-  return `task_asset_linked(${task},${asset})`;
+// Structured work can reference an asset even without a corresponding anchor.
+// Use the same restriction for existing rows, including after source removal.
+export const INTENT_ASSETS_ALLOWED = `EXISTS (
+  SELECT 1 FROM tasks scope_task
+  WHERE scope_task.exploration_id=exploration_nodes.exploration_id AND scope_task.deleted_at IS NULL
+    AND NOT EXISTS (SELECT 1 FROM exploration_anchors ea WHERE ea.node_id=exploration_nodes.id
+      AND NOT task_asset_linked(scope_task.id,ea.asset_id))
+    AND CASE WHEN btrim(exploration_nodes.payload #>> '{contract,work,resource}') ~ '^asset:[1-9][0-9]*$'
+      THEN task_asset_linked(scope_task.id,CASE WHEN length(btrim(exploration_nodes.payload #>> '{contract,work,resource}'))<=22
+        THEN substring(btrim(exploration_nodes.payload #>> '{contract,work,resource}') FROM 7)::bigint END)
+      ELSE true END
+)`;
+
+async function checkGraphAssets(tx:QueueTx,expID:number,ids:number[]){
+  if(!ids.length)return;
+  if(ids.some(id=>!Number.isSafeInteger(id)||id<=0))throw new Error('资产编号无效');
+  const denied=await tx.query(`SELECT 1 FROM unnest($2::bigint[]) AS a(id) WHERE NOT EXISTS(
+    SELECT 1 FROM tasks t WHERE t.exploration_id=$1 AND task_asset_linked(t.id,a.id)
+  ) LIMIT 1`,[expID,ids]);
+  if(denied.rowCount)throw new Error('资产不存在或不属于当前任务及直接来源任务');
 }
 
 const INTENT_DISPATCH_PREDICATE =
@@ -242,6 +261,7 @@ export class ExplorationStore {
     const raw = jsonbClean(JSON.stringify(payload));
     const { tx, release } = await this.beginQueue();
     try {
+      await checkGraphAssets(tx,this.expID,kind===KindIntent?[...anchors,...workResourceAsset(payload.contract)]:anchors);
       const res = await tx.query<{ id: string }>(
         `INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
          VALUES ($1, $2, $3::jsonb, $4, $5, $6) RETURNING id`,
@@ -348,8 +368,10 @@ export class ExplorationStore {
         if(Number(source.report_revision)>0)ref.report_revision=Number(source.report_revision);
         else delete ref.report_revision;
       }
+      const referencedAssets=[...anchors,...workResourceAsset(contract)];
+      await checkGraphAssets(tx,this.expID,referencedAssets);
       await ensureIntentWorkIndex(tx,this.expID);
-      const assetMap=await workAssets(tx,[...anchors,...workResourceAsset(contract)],true);
+      const assetMap=await workAssets(tx,referencedAssets,true);
       const identity=workIdentity(contract,summary,anchors,assetMap),keys=workIndexKeys(identity,summary);
       type IndexedIntent={id:string;state:string;payload:Record<string,unknown>;identity_key:string;prose_key:string;has_work:boolean};
       // Only dispatch/cancellation/retry fields are needed. A historical result
@@ -448,7 +470,13 @@ export class ExplorationStore {
 
   async anchor(nodeID: number, assetID: number): Promise<void> {
     if (nodeID <= 0 || assetID <= 0) return;
-    await this.queueExec(`INSERT INTO exploration_anchors(node_id, asset_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, nodeID, assetID);
+    const valid=await this.queueExec(`WITH permitted AS (
+      SELECT n.id FROM exploration_nodes n JOIN tasks t ON t.exploration_id=n.exploration_id
+      WHERE n.exploration_id=$1 AND n.id=$2 AND task_asset_linked(t.id,$3)
+    ), saved AS (
+      INSERT INTO exploration_anchors(node_id, asset_id) SELECT id,$3 FROM permitted ON CONFLICT DO NOTHING
+    ) SELECT id FROM permitted`,this.expID,nodeID,assetID);
+    if(!valid)throw new Error('节点或资产不属于当前任务的可写范围');
   }
 
   async anchorAssetIDs(nodeID: number): Promise<number[]> {
@@ -494,11 +522,22 @@ export class ExplorationStore {
   }
 
   async link(from: number, rel: string, to: number): Promise<void> {
-    await this.queueExec(
-      `INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id) VALUES ($1,$2,$3,$4)
-       ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHING`,
-      this.expID, from, rel, to,
-    );
+    // Only a goal proof may reference a direct source. Its destination
+    // always belongs to this graph. A duplicate valid edge remains a no-op.
+    const valid=await this.queueExec(`WITH permitted AS (
+      SELECT dst.exploration_id,src.id src_id,dst.id dst_id
+      FROM exploration_nodes dst JOIN exploration_nodes src ON src.id=$2
+      WHERE dst.id=$4 AND dst.exploration_id=$1 AND (
+        src.exploration_id=$1 OR ($3='proves' AND dst.kind='goal' AND src.kind IN ('fact','finding')
+          AND EXISTS(SELECT 1 FROM tasks t JOIN task_relations r ON r.task_id=t.id
+            JOIN tasks parent ON parent.id=r.source_task_id
+            WHERE t.exploration_id=$1 AND t.deleted_at IS NULL AND parent.deleted_at IS NULL
+              AND parent.exploration_id=src.exploration_id)))
+    ), saved AS (
+      INSERT INTO exploration_edges(exploration_id,src_id,rel,dst_id)
+      SELECT exploration_id,src_id,$3,dst_id FROM permitted ON CONFLICT DO NOTHING
+    ) SELECT src_id FROM permitted`,this.expID,from,rel,to);
+    if(!valid)throw new Error('探索图关系的来源或目标不在当前任务授权范围内');
   }
 
   // ─── 状态机 ───────────────────────────────────────────────────────────────
@@ -602,6 +641,32 @@ export class ExplorationStore {
 
   // ─── 读取 ─────────────────────────────────────────────────────────────────
 
+  // Resolve ownership and read the payload in the same statement. A revoked
+  // source relationship cannot authorize a later fetch by global node ID.
+  async readVisibleNode(taskID:number,id:number) {
+    const row=(await this.db.query(`SELECT ${NODE_COLS},n.exploration_id,owner_task.task_id
+      FROM exploration_nodes n JOIN (
+        SELECT t.id task_id,t.exploration_id graph_id FROM tasks t WHERE ${readableTaskSQL('t','$1','$2')}
+      ) owner_task ON owner_task.graph_id=n.exploration_id
+      WHERE n.id=$3 AND exploration_node_readable(n.exploration_id,n.id)`,
+      [taskID,this.expID,id])).rows[0];
+    return row ? {node:this.mapNode(row),taskID:Number(row.task_id),expID:Number(row.exploration_id)} : null;
+  }
+
+  /** The transaction must hold the task lock. Fence late writes against
+   * cancellation, result submission and reassignment before any side effect. */
+  async lockWorkerIntent(id:number,worker:string|undefined):Promise<Node> {
+    if(!this.db.transactionClient||!worker)throw new Error('缺少 Worker 写回身份或事务');
+    await this.db.query('SELECT pg_advisory_xact_lock($1)',[-this.expID]);
+    const row=(await this.db.query(`SELECT ${NODE_COLS} FROM exploration_nodes
+      WHERE exploration_id=$1 AND id=$2 AND kind='intent' FOR UPDATE`,[this.expID,id])).rows[0];
+    if(!row||row.state!=='running'||row.owner!==worker)throw new GraphWriteDenied('意图未在当前 Worker 运行或归属已改变');
+    const intent=this.mapNode(row);
+    if(intent.payload.cancelled_by_user===true)throw new GraphWriteDenied('执行意图已取消');
+    if(intent.payload.execution_result)throw new GraphWriteDenied('意图结果已提交，不能追加写回');
+    return intent;
+  }
+
   async getNode(id: number): Promise<Node | null> {
     const res = await this.db.query<Record<string, unknown>>(
       `SELECT ${NODE_COLS} FROM exploration_nodes WHERE exploration_id=$1 AND id=$2`,
@@ -658,8 +723,7 @@ export class ExplorationStore {
     const res = await this.db.query<{ ok: boolean }>(
       `SELECT EXISTS(SELECT 1 FROM exploration_nodes
        WHERE exploration_id=$1 AND kind='intent' AND state='open' AND payload->>'cancelled_by_user' IS DISTINCT FROM 'true'
-       AND NOT EXISTS(SELECT 1 FROM exploration_anchors ea JOIN tasks t ON t.exploration_id=$1
-       WHERE ea.node_id=exploration_nodes.id AND NOT ${intentAssetAllowedSQL("t.id", "ea.asset_id", "exploration_nodes")})) AS ok`,
+       AND ${INTENT_ASSETS_ALLOWED}) AS ok`,
       [this.expID],
     );
     return res.rows[0]?.ok === true;
@@ -753,8 +817,9 @@ export class ExplorationStore {
     try {
       const meta=(await tx.query<{manual:boolean;mode:string;met:boolean;goal_operator:string|null}>(`SELECT e.worker_queue_manual manual,
         task_goals_satisfied(e.id) met, COALESCE(t.execution_mode,'managed') mode,t.goal_operator
-        FROM explorations e LEFT JOIN tasks t ON t.exploration_id=e.id AND t.deleted_at IS NULL
-        WHERE e.id=$1`,[this.expID])).rows[0];
+        FROM explorations e JOIN tasks t ON t.exploration_id=e.id AND t.deleted_at IS NULL
+        WHERE e.id=$1 AND t.archived_at IS NULL AND t.status='running' AND NOT t.paused AND NOT t.queued
+        FOR SHARE OF t SKIP LOCKED`,[this.expID])).rows[0];
       if(!meta){await tx.commit();return null;}
       if(meta.mode!==EXECUTION_MANUAL&&meta.goal_operator==='OR'&&meta.met){await tx.commit();return null;}
       const q={executionMode:meta.mode};
@@ -771,8 +836,7 @@ export class ExplorationStore {
         AND payload->>'needs_replanning' IS DISTINCT FROM 'true'
         AND (NOT $4::boolean OR origin IS DISTINCT FROM 'planner' OR payload->>'resume_requested'='true' OR payload->>'dispatch_source'='mainagent')
         AND ($2::bigint IS NULL OR (${rank},id)>($2::bigint,$3::bigint))
-        AND NOT EXISTS (SELECT 1 FROM exploration_anchors ea JOIN tasks t ON t.exploration_id=exploration_nodes.exploration_id AND t.deleted_at IS NULL
-          WHERE ea.node_id=exploration_nodes.id AND NOT ${intentAssetAllowedSQL("t.id","ea.asset_id","exploration_nodes")})
+        AND ${INTENT_ASSETS_ALLOWED}
         ${INTENT_DISPATCH_PREDICATE}
         ORDER BY ${rank},id LIMIT 64`,[this.expID,cursor?.rank??null,cursor?.id??null,meta.mode!==EXECUTION_MANUAL&&meta.met]);
       if(!page.rows.length)break;
@@ -799,8 +863,7 @@ export class ExplorationStore {
         const res = await tx.query(
           `UPDATE exploration_nodes SET state='running',owner=$1,payload=payload || jsonb_build_object('dispatch_requested',true)
            WHERE id=$2 AND exploration_id=$3 AND state='open' AND payload->>'cancelled_by_user' IS DISTINCT FROM 'true'
-           AND NOT EXISTS (SELECT 1 FROM exploration_anchors ea JOIN tasks t ON t.exploration_id=exploration_nodes.exploration_id AND t.deleted_at IS NULL
-            WHERE ea.node_id=exploration_nodes.id AND NOT ${intentAssetAllowedSQL("t.id", "ea.asset_id", "exploration_nodes")})${INTENT_DISPATCH_PREDICATE}`,
+           AND ${INTENT_ASSETS_ALLOWED}${INTENT_DISPATCH_PREDICATE}`,
           [owner, n.id, this.expID],
         );
         if ((res.rowCount ?? 0) === 1) {

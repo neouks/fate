@@ -36,6 +36,15 @@ export function contextQueryGroups(args:{q?:string;match?:SearchMatch;topic?:Sea
  return groups;
 }
 
+// An old index entry is never proof of ownership. Check the live finding
+// and graph for both the match and the excerpt selected for display.
+export const READABLE_DOCUMENT=`(d.source_key='node' OR EXISTS (
+  SELECT 1 FROM findings f JOIN tasks t ON t.id=f.task_id
+  JOIN exploration_nodes indexed ON indexed.id=f.node_id AND indexed.exploration_id=t.exploration_id
+  WHERE f.node_id=d.node_id AND d.source_key='finding:'||f.id
+    AND indexed.kind='finding' AND t.deleted_at IS NULL AND t.exploration_id=$1
+))`;
+
 /** Groups AND, alternatives OR. Exact substring verification prevents n-gram false positives.
  * The GIN predicate is independent of graph JSON; authorization is always applied to joined nodes.
  */
@@ -46,6 +55,6 @@ export const CONTEXT_SEARCH_MATCHES=`search_matches AS MATERIALIZED (
   AND position(term.value in lower(d.body))>0
  JOIN exploration_nodes scoped ON scoped.id=d.node_id AND scoped.exploration_id=$1
  WHERE ($7::bigint[] IS NULL OR EXISTS(SELECT 1 FROM exploration_context_assets a WHERE a.node_id=d.node_id AND a.asset_id=ANY($7)))
-  AND exploration_node_readable($1,d.node_id)
+  AND ${READABLE_DOCUMENT} AND exploration_node_readable($1,d.node_id)
  GROUP BY d.node_id HAVING count(DISTINCT g.group_id)=jsonb_array_length($10::jsonb)
 )`;

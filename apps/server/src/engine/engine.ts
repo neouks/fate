@@ -1,3 +1,4 @@
+import {INTENT_ASSETS_ALLOWED} from '../db/exploration.js';
 import {PriorityHintListener} from './priority-hint-listener.js';
 import {acquireRuntimeResources,withRuntimeResources,runtimeResourceMetrics,type RuntimeResourceLease} from './runtime-resources.js';
 import {ExecutionControlStop,executionControlReason} from '../agent/execution-control.js';
@@ -955,7 +956,8 @@ export class Engine {
         (selectingRunning&&n.state!=='running'))throw Object.assign(new Error(`意图 #${intentID} 不可下发或订阅`),{statusCode:409});
       if(segment!==undefined && (!Number.isSafeInteger(segment)||segment<0||(segment>0&&!(await db.query('SELECT 1 FROM main_sessions WHERE exploration_id=$1 AND seq=$2',[task.exploration_id,segment])).rowCount)))
         throw Object.assign(new Error('主会话不存在'),{statusCode:404});
-      if((await db.query('SELECT 1 FROM exploration_anchors WHERE node_id=$1 AND NOT task_asset_linked($2,asset_id)',[intentID,taskID])).rowCount)
+      if(!(await db.query(`SELECT 1 FROM exploration_nodes WHERE id=$1 AND exploration_id=$2
+        AND ${INTENT_ASSETS_ALLOWED}`,[intentID,task.exploration_id])).rowCount)
         throw Object.assign(new Error('意图资产不属于当前任务'),{statusCode:409});
       if(n.state==='open')await db.query(`UPDATE exploration_nodes SET payload=payload||jsonb_build_object('dispatch_requested',true,
         'dispatch_source','mainagent') WHERE id=$1`,[intentID]);

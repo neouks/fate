@@ -1,22 +1,23 @@
 import type {ToolRunContext} from './context.js';
+import {lockTaskGraph} from '../db/graph_view.js';
 import type {Node} from '../db/exploration.js';
 
 /** Worker writes descend from its intent. An explicitly bound Pentest writes
  * descend from a conversation hint, which can never enter the Worker queue. */
 export async function writeOrigin(c:ToolRunContext):Promise<Node>{
+ c.signal?.throwIfAborted();
+ await lockTaskGraph(c.db,c.taskID,c.expID,c.role==='worker');
  const store=c.db.exploration(c.expID);
- await c.db.query('SELECT pg_advisory_xact_lock($1)',[-c.expID]);
- if(c.intentID){
-  await c.db.query('SELECT id FROM exploration_nodes WHERE exploration_id=$1 AND id=$2 FOR UPDATE',[c.expID,c.intentID]);
-  const intent=await store.getNode(c.intentID);
-  if(!intent||intent.kind!=='intent'||intent.payload.cancelled_by_user===true)throw new Error('执行意图不存在或已取消');
-  if(c.role==='worker'&&(intent.state!=='running'||!c.workerName||intent.owner!==c.workerName))throw new Error('意图未在当前 Worker 运行或归属已改变');
-  if(intent.payload.execution_result)throw new Error('意图结果已提交，不能追加写回');
+ if(c.role==='worker'){
+  if(!c.intentID)throw new Error('Worker 缺少意图编号');
+  const intent=await store.lockWorkerIntent(c.intentID,c.workerName);
+  c.signal?.throwIfAborted();
   return intent;
  }
+ if(c.intentID)throw new Error('非 Worker 会话不能以意图身份写回');
+ await c.db.query('SELECT pg_advisory_xact_lock($1)',[-c.expID]);
  if(c.role==='mainagent'&&c.mainSegment!==undefined&&c.hooks.assertOwnership){
   await c.hooks.assertOwnership(c.db);
-  if(!(await c.db.query('SELECT 1 FROM tasks WHERE id=$1 AND exploration_id=$2 AND deleted_at IS NULL',[c.taskID,c.expID])).rowCount)throw new Error('Main 任务上下文失效');
   const previous=(await c.db.query("SELECT id FROM exploration_nodes WHERE exploration_id=$1 AND kind='hint' AND payload->>'source_main_segment'=$2 ORDER BY id LIMIT 1",[c.expID,String(c.mainSegment)])).rows[0];
   const id=previous?Number(previous.id):await store.addNode('hint',{summary:`Main 会话分段 #${c.mainSegment} 的执行记录`,source_main_segment:c.mainSegment,source_task_id:c.taskID},0,'consumed','mainagent',[]);
   return (await store.getNode(id))!;
