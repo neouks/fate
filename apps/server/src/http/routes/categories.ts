@@ -148,15 +148,7 @@ export function registerCategoryRoutes(app: FastifyInstance): void {
         return { ok: true, status: pause.status, command_id: pause.command_id };
       }
       if (action === "resume") {
-        const res = await app.db.query<{ status: string }>(
-          `UPDATE tasks SET paused=false,
-             status=CASE WHEN status IN ('done','failed','timeout') THEN status ELSE 'running' END
-           WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL RETURNING status`,
-          [id],
-        );
-        if (res.rows.length === 0) return { ok: false, error: "任务不存在" };
-        // 引擎未装载该任务时 resume 内部会先 run（重新装载），与 tasks.ts 的单任务语义一致。
-        await engineNoop(app.engine.resume(id));
+        await app.engine.resume(id);
         const after=await app.db.tasks().getTask(id);
         return { ok: true, status: after?.paused?"paused":after?.queued?"queued":after?.status,queued:after?.queued===true };
       }

@@ -1,4 +1,5 @@
 import {INTENT_ASSETS_ALLOWED} from '../db/exploration.js';
+import {confirmPause,hasLocalExecutors} from './pause-control.js';
 import {PriorityHintListener} from './priority-hint-listener.js';
 import {acquireRuntimeResources,withRuntimeResources,runtimeResourceMetrics,type RuntimeResourceLease} from './runtime-resources.js';
 import {ExecutionControlStop,executionControlReason} from '../agent/execution-control.js';
@@ -70,7 +71,7 @@ const GOALS_SATISFIED = '目标完成条件已满足（有效证据验收通过�
 
 interface WorkHandle {
   turnID: string;
-  abort: (cause: AbortCause, detail?:string) => Promise<void>;
+  abort: (cause: AbortCause, detail?:string) => void;
   runner:Promise<SteeringRunner>;
   readyRunner?: SteeringRunner;
   settled?: boolean;
@@ -401,17 +402,13 @@ export class Engine {
   private async hasActiveTaskLease(taskID:number){
     return !!(await this.db.control().query('SELECT 1 FROM engine_task_leases WHERE task_id=$1 AND expires_at>now()',[taskID])).rowCount;
   }
-  private async hasActiveMainSession(taskID:number){
-    return !!(await this.db.control().query("SELECT 1 FROM runtime_session_leases WHERE key LIKE $1 AND expires_at>now() LIMIT 1",[`main:${taskID}:%`])).rowCount;
-  }
-  private async acknowledgePendingPauses(taskID:number,owner:string|null,detail:string){
-    await this.db.control().query(`UPDATE runtime_task_commands SET status='acknowledged',acknowledged_at=now(),executor_owner=$2,detail=$3
-      WHERE task_id=$1 AND command='pause' AND status='pending'`,[taskID,owner,detail]);
+  private pauseStillDraining(taskID:number){
+    return this.starting.has(taskID)||hasLocalExecutors(this.rt(taskID))||this.mainChatRunning(taskID);
   }
   private async reconcilePauseWithoutOwner(taskID:number){
     if(await this.hasActiveTaskLease(taskID))return;
-    await this.stopMainChat(taskID);
-    if(!(await this.hasActiveMainSession(taskID)))await this.acknowledgePendingPauses(taskID,null,'no active task executor; session stop confirmed');
+    await this.requestMainStop(taskID);
+    if(!this.pauseStillDraining(taskID))await confirmPause(this.db.control(),taskID,null,null);
   }
   private maintaining=new Set<number>();
   private async maintainRuntime(rt:TaskRuntime){
@@ -434,12 +431,16 @@ export class Engine {
         rt.paused=true;rt.plannerAbort?.abort('pause');
         // The pause transition cancels existing chats. Later user-driven Main
         // reads/edits on an already paused task must survive the lease heartbeat.
-        if(enteringPause)await this.stopMainChat(rt.taskID);
-        await this.cancelAllWorks(rt,'pause');await this.starting.get(rt.taskID)?.catch(()=>undefined);
-        while(rt.plannerReserved)await new Promise(resolve=>setTimeout(resolve,25));
-        const live=(await this.db.control().query('SELECT paused,queued FROM tasks WHERE id=$1',[rt.taskID])).rows[0];
-        if(live&&!live.paused&&!live.queued){rt.paused=false;return;}
-        if(!(await this.hasActiveMainSession(rt.taskID))){await this.acknowledgePendingPauses(rt.taskID,this.coordinator.owner,'task workers and sessions stopped');rt.started=false;rt.stopped=true;await this.coordinator.release(rt.taskID,rt.lease);this.notify(rt.taskID);return;}
+        this.requestWorkerStops(rt,'pause');
+        if(enteringPause)await this.requestMainStop(rt.taskID);
+        // The state loop checks again on its next tick. Never park it on a
+        // runner, startup promise or planner reservation that may not settle.
+        if(this.pauseStillDraining(rt.taskID))return;
+        if(!await confirmPause(this.db.control(),rt.taskID,this.coordinator.owner,rt.lease))return;
+        rt.started=false;rt.stopped=true;
+        await this.coordinator.release(rt.taskID,rt.lease);
+        this.notify(rt.taskID);
+        return;
       }
       else if(rt.paused){rt.paused=false;this.notify(rt.taskID);}
       if(task.stop_on_goal){
@@ -452,7 +453,7 @@ export class Engine {
       for(const [id,handle] of running){
         if(rt.work.get(id)!==handle)continue;
         const node=states.get(id);
-        if(node?.state!=='running'&&!node?.legacy_result)await handle.abort(node?.state==='paused'?'cancel':'kill');
+        if(node?.state!=='running'&&!node?.legacy_result)handle.abort(node?.state==='paused'?'cancel':'kill');
       }
       if(!rt.paused&&!rt.stopped&&!rt.settling){
         const pending=await this.db.control().query("SELECT id,intent_id FROM runtime_worker_resumes WHERE task_id=$1 AND status='pending' ORDER BY id LIMIT 16",[rt.taskID]);
@@ -745,7 +746,7 @@ export class Engine {
     const handle: WorkHandle = {
       turnID: turn.turnID,
       runner:new Promise(resolve=>{ready=resolve;}),
-      abort: async (c, detail='') => {
+      abort: (c, detail='') => {
         if(controller.signal.aborted)return; // Keep the first actual cancellation cause.
         cause = c;
         stopDetail = detail;
@@ -778,7 +779,7 @@ export class Engine {
         maxDurationMs: this.cfg.workerMaxDurationMs,
         egressAddr: this.egressAddr,
         egressScope:`worker:${intent.id}:${rt.lease}`,
-        hooks: this.engineHooks(rt),
+        hooks: this.engineHooks(rt,undefined,controller.signal),
         extraGuard: async g => {
           try { await this.coordinator.assert(rt.taskID,rt.lease!); } catch { return {block:true,reason:"执行租约已失效"}; }
           return;
@@ -932,7 +933,7 @@ export class Engine {
       {
         const receipt=await workerStopReceipt(db,Number(task.exploration_id),n,action==='pause'?'intent_paused':'user_cancelled',randomUUID(),reason);
         await db.query("UPDATE exploration_nodes SET payload=payload||jsonb_build_object('execution_stop',$3::jsonb) WHERE exploration_id=$1 AND id=$2",[Number(task.exploration_id),intentID,JSON.stringify(receipt)]);
-        await db.exploration(Number(task.exploration_id)).appendActivity({node_id:intentID,worker:'system',kind:'result',summary:`停止请求已提交：${receipt.summary}`,detail:`停止请求已提交：${receipt.summary}\n恢复位置：${receipt.recovery}`,metadata:{event_type:'lifecycle',status:'stop_requested',execution_stop:receipt}});
+        await db.exploration(Number(task.exploration_id)).appendActivity({node_id:intentID,worker:'system',kind:'status',summary:`停止请求已提交：${receipt.summary}`,detail:`停止请求已提交：${receipt.summary}\n恢复位置：${receipt.recovery}`,metadata:{event_type:'lifecycle',status:'stop_requested',execution_stop:receipt}});
       }
       await db.query(`UPDATE exploration_nodes SET state=$3,completed_at=CASE WHEN $4 THEN now() ELSE NULL END,
         content_version=content_version+1,blocked_reason=NULL,
@@ -940,10 +941,10 @@ export class Engine {
         WHERE id=$1 AND exploration_id=$2`, [intentID,Number(task.exploration_id),state,action==='cancel'||action==='delete',reason]);
     });
     const handle = this.rt(taskID)?.work.get(intentID);
-    if (handle) await handle.abort(action==='pause' ? 'cancel' : 'kill',`user: ${reason}`);
+    if (handle) handle.abort(action==='pause' ? 'cancel' : 'kill',`user: ${reason}`);
     this.notify(taskID);
     void this.publishFeedback(taskID).catch(()=>{});
-    const waiting=!!(await this.db.control().query('SELECT 1 FROM engine_worker_slots s JOIN engine_task_leases l ON l.task_id=s.task_id AND l.token=s.token WHERE s.task_id=$1 AND (s.intent_id=$2 OR s.intent_id IS NULL) AND l.expires_at>now()',[taskID,intentID])).rowCount;
+    const waiting=!!handle||!!(await this.db.control().query('SELECT 1 FROM engine_worker_slots s JOIN engine_task_leases l ON l.task_id=s.task_id AND l.token=s.token WHERE s.task_id=$1 AND (s.intent_id=$2 OR s.intent_id IS NULL) AND l.expires_at>now()',[taskID,intentID])).rowCount;
     return { id: intentID, state, status: waiting?'waiting_for_executor':state, execution_confirmed:!waiting, cancelled_by_user: action==='cancel'||action==='delete', cancel_reason: reason, deleted: action==='delete' };
   }
 
@@ -997,28 +998,25 @@ export class Engine {
   }
 
   async pause(taskID: number): Promise<{status:'paused'|'waiting_for_executor'|'superseded';command_id:number}> {
-    await this.db.control().query(`INSERT INTO runtime_task_commands(task_id,command) VALUES($1,'pause') ON CONFLICT(task_id,command) WHERE status='pending' DO NOTHING`,[taskID]);
-    const command=await this.db.control().query<{id:string;status:string}>(`SELECT id,status FROM runtime_task_commands WHERE task_id=$1 AND command='pause' ORDER BY id DESC LIMIT 1`,[taskID]);
-    const commandID=Number(command.rows[0]?.id);
+    // applyTaskPause already committed the command. Never recreate a pause
+    // that a scheduler tick may have acknowledged before this call.
+    const command=(await this.db.control().query(`SELECT c.id,c.status,t.paused FROM runtime_task_commands c
+      JOIN tasks t ON t.id=c.task_id WHERE c.task_id=$1 AND c.command='pause' ORDER BY c.id DESC LIMIT 1`,[taskID])).rows[0];
+    if(!command)throw Object.assign(new Error('未找到暂停请求'),{statusCode:409});
+    const commandID=Number(command.id);
+    if(!command.paused)return {status:'superseded',command_id:commandID};
+    if(command.status==='acknowledged')return {status:'paused',command_id:commandID};
     const rt = this.rt(taskID);
     if (rt) { rt.paused = true; rt.plannerAbort?.abort("pause"); }
     this.graphMaintenance.cancel(taskID);
-    // Do not block the control response indefinitely on an uncooperative tool.
-    // Acknowledgment is written only after every local executor has settled.
-    void (async()=>{
-      await this.stopMainChat(taskID);
-      if(rt){await this.cancelAllWorks(rt,'pause');await rt.plannerBusy?.catch(()=>undefined);await this.starting.get(taskID)?.catch(()=>undefined);while(rt.plannerReserved)await new Promise(resolve=>setTimeout(resolve,25));}
-      // Lease row locks can wait behind an in-flight write/renewal. They are
-      // needed to acknowledge actual exit, not to accept the durable request.
-      // Check ownership after exit so a lease change while stopping is seen.
-      let ownsTaskLease=false;
-      if(rt?.lease){try{await this.coordinator.assert(taskID,rt.lease,this.db.control());ownsTaskLease=true;}catch{/* another instance may now own this task */}}
-      if(!(await this.hasActiveMainSession(taskID))&&(ownsTaskLease||!(await this.hasActiveTaskLease(taskID))))
-        await this.acknowledgePendingPauses(taskID,ownsTaskLease?this.coordinator.owner:null,'task workers and sessions stopped');
-    })().catch(()=>{});
-    const state=await this.db.control().query<{status:string;detail:string}>(`SELECT status,detail FROM runtime_task_commands WHERE id=$1`,[commandID]);
-    if(state.rows[0]?.detail==='superseded by explicit task resume')return {status:'superseded',command_id:commandID};
-    if(state.rows[0]?.status==='acknowledged')return {status:'paused',command_id:commandID};
+    if(rt)this.requestWorkerStops(rt,'pause');
+    // The owner's state loop is the sole local confirmer. The scheduler also
+    // reconciles pauses on tasks that have no live owner after a restart.
+    void this.requestMainStop(taskID).then(async()=>{
+      if(!this.pauseStillDraining(taskID)&&!await this.hasActiveTaskLease(taskID))
+        await confirmPause(this.db.control(),taskID,null,null);
+    }).catch(error=>this.emitActivity(taskID,{worker:'system',kind:'status',isError:true,
+      summary:`暂停确认失败，将重新检查：${String(error)}`}));
     return {status:'waiting_for_executor',command_id:commandID};
   }
 
@@ -1035,6 +1033,13 @@ export class Engine {
       await this.coordinator.setManualStatus(taskID,'done');
       void (this.rt(taskID)?this.stop(taskID):this.stopMainChat(taskID)).catch(error=>this.emitActivity(taskID,{worker:'system',kind:'status',isError:true,
         summary:`任务已手工完成；执行器停止清理待重试：${String(error)}`}));
+      return;
+    }
+    if(status==='paused'&&task.status==='running'){
+      if(!task.paused){
+        await this.db.control().tasks().applyTaskPause(taskID);
+        await this.pause(taskID);
+      }
       return;
     }
     if(status==='running'){
@@ -1109,7 +1114,7 @@ export class Engine {
     if (!handle) {
       throw new Error(`意图 #${intentID} 不在当前执行器运行，尚未确认停止`);
     }
-    await handle.abort("kill",`${source}: ${reason}`);
+    handle.abort("kill",`${source}: ${reason}`);
     await handle.done;
   }
 
@@ -1317,16 +1322,25 @@ export class Engine {
     return {status};
   }
 
-  async stopMainChat(taskID: number): Promise<void> {
+  private async requestMainStop(taskID:number){
     await this.db.control().query("UPDATE runtime_session_leases SET stop_requested=true WHERE key LIKE $1",[`main:${taskID}:%`]);
     const chats = [...this.chats].filter(([key]) => key.startsWith(`${taskID}:`)).map(([, chat]) => chat);
     for (const chat of chats) chat.controller.abort("user");
+    return chats;
+  }
+
+  async stopMainChat(taskID: number): Promise<void> {
+    const chats=await this.requestMainStop(taskID);
     await Promise.race([Promise.allSettled(chats.map((chat) => chat.done)),new Promise<void>(resolve=>{const timer=setTimeout(resolve,10_000);timer.unref();})]);
+  }
+
+  private requestWorkerStops(rt:TaskRuntime,cause:AbortCause){
+    for(const handle of rt.work.values())handle.abort(cause);
   }
 
   private async cancelAllWorks(rt: TaskRuntime, cause: AbortCause): Promise<void> {
     const works = [...rt.work.values()];
-    await Promise.all(works.map((w) => w.abort(cause)));
+    this.requestWorkerStops(rt,cause);
     await Promise.allSettled(works.map((w) => w.done));
     await Promise.allSettled(rt.executions);
   }
@@ -1483,16 +1497,18 @@ export class Engine {
 
   // ─── 杂项 ─────────────────────────────────────────────────────────────────
 
-  private engineHooks(rt: TaskRuntime, segment?: number) {
+  private engineHooks(rt: TaskRuntime, segment?: number, workerSignal?:AbortSignal) {
     const token=rt.lease;
     return {
       platform: this,
       assertOwnership: segment===undefined && token ? async(tx:Database)=>{
+        workerSignal?.throwIfAborted();
         if(rt.stopped)throw new ExecutionControlStop('stopped');
         if(rt.paused)throw new ExecutionControlStop('paused');
         await this.coordinator.assert(rt.taskID,token,tx);
         const task=(await tx.query('SELECT paused,queued,status FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR SHARE',[rt.taskID])).rows[0];
         if(rt.stopped)throw new ExecutionControlStop('stopped');
+        workerSignal?.throwIfAborted();
         if(rt.paused||task?.paused)throw new ExecutionControlStop('paused');
         if(task?.queued)throw new ExecutionControlStop('queued');
         if(!task||task.status!=='running')throw new Error('任务已结束或执行权限已撤销');

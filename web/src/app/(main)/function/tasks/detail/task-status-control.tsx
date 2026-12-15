@@ -24,9 +24,10 @@ export function TaskStatusControl({ task, disabled, onUpdated }: { task: Task; d
     submitting.current = true;
     setBusy(true);
     try {
-      await api.setTaskStatus(task.id, pending);
+      const result = await api.setTaskStatus(task.id, pending);
       setPending(null);
-      toast.success("任务状态已更新");
+      if (result.pause_pending) toast.info("暂停请求已提交，等待执行器退出");
+      else toast.success("任务状态已更新");
     } catch (error) {
       toast.error((error as Error).message);
     } finally {

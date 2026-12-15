@@ -355,8 +355,8 @@ function TaskDetailInner() {
     controlLabel = "恢复";
   }
   if (task.pause_pending) {
-    controlLabel = "等待停止确认";
-    controlIcon = <Spinner />;
+    controlLabel = task.pause_overdue ? "停止未确认" : "等待停止确认";
+    controlIcon = task.pause_overdue ? <PauseIcon /> : <Spinner />;
   }
   const archiveTrigger = (
     <Button
@@ -458,6 +458,12 @@ function TaskDetailInner() {
           </Button>
         </div>
       </header>
+      {(task.pause_overdue || !!task.unconfirmed_workers?.length) && (
+        <div role="status" className="border-b bg-amber-500/10 px-4 py-2 text-xs text-amber-800 dark:text-amber-300">
+          {task.pause_overdue && "停止确认超时，已停止派发，后台仍在检查执行器退出状态。"}
+          {!!task.unconfirmed_workers?.length && `Worker ${task.unconfirmed_workers.map(id => "#" + id).join("、")} 有工具未返回完整回执，外部执行结果待核对，不会自动重放。`}
+        </div>
+      )}
       <div className="min-h-0 flex-1 overflow-hidden">
         <section hidden={tab !== "sessions"} className="flex h-full min-h-0 flex-col">
           <div hidden={section !== "chat"} className="min-h-0 flex-1">
@@ -468,6 +474,7 @@ function TaskDetailInner() {
             processOpen={processOpen && tab === "sessions" && section === "chat" && panel !== "settings"}
             onProcessOpenChange={setProcessOpen}
             onPlannerStateChange={setPlannerState}
+            pausePending={task.pause_pending}
             workerExecutionAllowed={!task.paused && !task.queued && !task.pause_pending && task.status === "running"}
           />
           </div>

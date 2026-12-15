@@ -1,3 +1,4 @@
+import {PAUSE_CONFIRM_MS} from '../../engine/pause-control.js';
 import {parseTaskGateMode} from '../../safety/task-gate-policy.js';
 import {registerHumanInputRoutes} from './human-input.js';
 import {registerGoalAcceptanceRoutes} from './goal-acceptance.js';
@@ -35,6 +36,8 @@ async function engineNoop(p: unknown): Promise<void> {
 }
 
 const DISPLAY_STATE_COLUMNS = `task_display_status(id) AS status, task_display_reason(id) AS status_reason,
+  EXISTS(SELECT 1 FROM runtime_task_commands c WHERE c.task_id=tasks.id AND c.command='pause'
+    AND c.status='pending' AND c.requested_at<=now()-interval '${PAUSE_CONFIRM_MS} milliseconds') AS pause_overdue,
   (SELECT min(dep.id) FROM task_relations r JOIN tasks dep ON dep.id=r.task_id
    WHERE r.source_task_id=tasks.id AND dep.deleted_at IS NULL AND dep.archived_at IS NULL) AS archive_blocker`;
 
@@ -50,7 +53,14 @@ export function registerTaskRoutes(app: FastifyInstance): void {
     dto.status_reason=statusRow?.status_reason??'';
     dto.execution_status=dto.status;
     dto.pause_pending=dto.status==='pausing';
+    dto.pause_overdue=dto.pause_pending&&statusRow?.pause_overdue===true;
+    if(dto.pause_overdue)dto.execution_status='stop_unconfirmed';
     dto.paused=dto.status==='paused';
+    if(!batch&&(dto.paused||dto.pause_pending)){
+      const pending=await app.db.query(`SELECT DISTINCT intent_id FROM worker_operations
+        WHERE task_id=$1 AND status='uncertain' ORDER BY intent_id LIMIT 10`,[task.id]);
+      dto.unconfirmed_workers=pending.rows.map(row=>String(row.intent_id));
+    }
     dto.queued=dto.status==='queued';
     if (statusRow?.archive_blocker != null) dto.archive_blocked_by_task_id = String(statusRow.archive_blocker);
     dto.scheduling=batch?batch.snapshot(task.id):await executionSnapshot(app.db,task.id);

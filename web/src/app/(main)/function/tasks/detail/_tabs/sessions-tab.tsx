@@ -272,7 +272,7 @@ function intentStatus(state: string): SessionStatus {
 }
 
 // Intent state survives executor loss. Only the fenced worker slot proves live execution.
-function intentToSession(n: TaskNode): Session {
+function intentToSession(n: TaskNode, pausePending: boolean): Session {
   const label = (n.payload ?? "").trim();
   const state = intentStatus(n.state === "running" && n.executor_active === false ? "open" : n.state);
   return {
@@ -281,6 +281,7 @@ function intentToSession(n: TaskNode): Session {
     title: label || `Intent ${n.id}`,
     status: state,
     live: !n.inherited && n.executor_active === true,
+    stopping: !n.inherited && n.executor_active === true && (pausePending || state === "paused" || state === "stopped"),
     last_activity: n.ts,
     intent_id: n.id,
     source_task_id: n.source_task_id,
@@ -317,7 +318,10 @@ function SessionItem({
   controlling?: boolean;
   executionCancelled?: boolean;
 }) {
-  const icon = executionCancelled ? (
+  const exiting = s.stopping;
+  const icon = exiting ? (
+    <Spinner role="img" aria-label="等待执行器退出" />
+  ) : executionCancelled ? (
     statusIcon(s.status, true)
   ) : s.role === "worker" ? (
     statusIcon(s.status)
@@ -328,7 +332,7 @@ function SessionItem({
   const cancellable =
     s.role === "worker" &&
     !s.inherited &&
-    !executionCancelled &&
+    !executionCancelled && !exiting &&
     (s.status === "pending" || s.status === "running" || s.status === "paused");
   return (
     <div
@@ -369,9 +373,9 @@ function SessionItem({
         >
           {displayTitle}
         </span>
-        {executionCancelled && (
+        {(exiting || executionCancelled) && (
           <Badge variant="outline" className="shrink-0">
-            已取消执行
+            {exiting ? "正在停止" : "已取消执行"}
           </Badge>
         )}
         {!active && unread ? (
@@ -379,7 +383,7 @@ function SessionItem({
             {unread > 99 ? "99+" : unread}
           </span>
         ) : null}
-        {s.live && (
+        {s.live && !exiting && (
           <span className="inline-flex items-center gap-1 rounded bg-blue-500/15 px-1.5 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
             <span className="size-1 animate-pulse rounded-full bg-blue-500" />
             实时
@@ -467,12 +471,14 @@ export function SessionsTab({
   processOpen, onProcessOpenChange,
   onPlannerStateChange,
   workerExecutionAllowed = true,
+  pausePending = false,
 }: {
   taskId: string;
   visible?: boolean;
   processOpen: boolean;
   onProcessOpenChange: (open: boolean) => void;
   workerExecutionAllowed?: boolean;
+  pausePending?: boolean;
   onPlannerStateChange?: (state:{taskId:string;todos:PlannerTodo[]|null;connected:boolean})=>void;
 }) {
   const humanInputs=useHumanInputs(taskId);
@@ -628,7 +634,8 @@ export function SessionsTab({
           else toast.info(`Worker #${session.intent_id} 状态已更新`, notice);
         } else {
           // 取消 = 停止意图并附原因（不销毁意图与产出）；保留会话，状态置为 stopped。
-          toast.success(`Worker #${session.intent_id} 已取消执行`, notice);
+          if (result.execution_confirmed === false) toast.info(`Worker #${session.intent_id} 正在停止，等待执行器退出`, notice);
+          else toast.success(`Worker #${session.intent_id} 已取消执行`, notice);
           setCancelReason("");
         }
       } catch (error) {
@@ -658,7 +665,7 @@ export function SessionsTab({
         }
       }
       setSelectedWorkers((previous) => new Set([...previous].filter((id) => !succeeded.has(id))));
-      const label = action === "cancel" ? "取消执行" : "提交恢复请求";
+      const label = action === "cancel" ? "提交取消请求" : "提交恢复请求";
       if (succeeded.size) toast.success(`${succeeded.size} 个 Worker 已${label}`);
       if (failures.length)
         toast.error(`${failures.length} 个 Worker 操作失败，已保留选择`, { description: failures.join("；") });
@@ -1166,8 +1173,8 @@ export function SessionsTab({
   }, [intentAssets, olderIntentAssets]);
 
   const workerSessions = React.useMemo(
-    () => allIntents.filter((item) => !deletedWorkerIds.current.has(item.id)).map(intentToSession),
-    [allIntents],
+    () => allIntents.filter((item) => !deletedWorkerIds.current.has(item.id)).map(item => intentToSession(item, pausePending)),
+    [allIntents, pausePending],
   );
   const intentsHasMore = hasLoadedOlderIntentsPage ? olderIntentsHasMore : firstIntentsHasMore;
 
@@ -1248,7 +1255,7 @@ export function SessionsTab({
   // chat conversations) — you can talk in any of them, newest-first.
   const selectableWorkers = workerSessions.filter(
     (worker) =>
-      !worker.inherited &&
+      !worker.inherited && !worker.stopping &&
       worker.intent_id &&
       (["pending", "running", "paused"].includes(worker.status) || sessionMeta.get(worker.id)?.executionCancelled),
   );
@@ -1429,7 +1436,7 @@ export function SessionsTab({
 
   const activeTokens = tokenForSession(activeKey);
 
-  const workerExiting=allIntents.some(n=>n.id===active.intent_id&&n.executor_active===true&&n.state!=="running");
+  const workerExiting = active.stopping === true;
   // Cache the loaded record span, but keep elapsed time moving until actual exit.
   const runSpan = React.useMemo(() => {
     let min = Infinity,
@@ -1802,7 +1809,7 @@ export function SessionsTab({
                           onSelect={
                             workerSelectionMode &&
                             s.role === "worker" &&
-                            !s.inherited &&
+                            !s.inherited && !s.stopping &&
                             s.intent_id &&
                             (["pending", "running", "paused"].includes(s.status) || meta?.executionCancelled)
                               ? (checked) => toggleWorkerSelection(s.intent_id!, checked)
@@ -1810,7 +1817,7 @@ export function SessionsTab({
                           }
                           executionCancelled={meta?.executionCancelled}
                           onDelete={
-                            !s.inherited && s.intent_id && (s.status === "pending" || meta?.executionCancelled)
+                            !s.inherited && !s.stopping && s.intent_id && (s.status === "pending" || meta?.executionCancelled)
                               ? () => setDeleteWorkers([{ ...s, title: meta?.title ?? s.title }])
                               : undefined
                           }
@@ -1897,7 +1904,7 @@ export function SessionsTab({
               {active.inherited && active.source_task_id && (
                 <Badge variant="outline">来源任务 #{active.source_task_id} · 只读历史</Badge>
               )}
-              {active.live && (
+              {active.live && !workerExiting && (
                 <span className="inline-flex items-center gap-1 rounded bg-blue-500/15 px-1.5 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
                   <span className="size-1 animate-pulse rounded-full bg-blue-500" />
                   实时
@@ -1937,9 +1944,9 @@ export function SessionsTab({
                 <div className="flex items-start gap-2 border-b bg-muted/30 px-4 py-2.5 text-xs">
                   <CircleSlashIcon className="mt-0.5 size-3.5 shrink-0 text-violet-400 dark:text-violet-300" />
                   <div className="min-w-0">
-                    <span className="font-medium">Worker 已取消执行</span>
+                    <span className="font-medium">{workerExiting ? "已请求停止，等待执行器退出" : "Worker 已取消执行"}</span>
                     <span className="text-muted-foreground">
-                      （规划者已收到通知，意图与产出保留）
+                      （意图与产出保留）
                     </span>
                     {dm.executionCancelReason && (
                       <p className="mt-1 break-words text-foreground">

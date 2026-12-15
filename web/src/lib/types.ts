@@ -24,6 +24,8 @@ export interface Task {
   last_activity_unix?: number; // unix seconds of the last activity (0/undef if none)
   paused?: boolean;
   pause_pending?: boolean;
+  pause_overdue?: boolean;
+  unconfirmed_workers?: string[];
   status_reason?: string;
   execution_status?: string;
   queued?: boolean;
@@ -1054,6 +1056,7 @@ export interface Session {
   title: string;
   status: SessionStatus;
   live: boolean;
+  stopping?: boolean;
   last_activity: string;
   intent_id?: string;
   source_task_id?: string;

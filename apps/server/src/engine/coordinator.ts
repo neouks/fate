@@ -46,6 +46,8 @@ export class Coordinator {
     await tx.query('SELECT pg_advisory_xact_lock($1)',[ADMISSION_LOCK]);
     const task=(await tx.query('SELECT * FROM tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL FOR UPDATE',[taskID])).rows[0];
     if(!task)throw Object.assign(new Error('task not found'),{statusCode:404});
+    if(task.paused&&(await tx.query("SELECT 1 FROM runtime_task_commands WHERE task_id=$1 AND command='pause' AND status='pending'",[taskID])).rowCount)
+      throw Object.assign(new Error('暂停尚未确认，暂不能恢复任务'),{statusCode:409});
     const reopening=['done','failed','timeout'].includes(String(task.status));
     // Reopening is an explicit user action. Old accepted goals must not cancel
     // the new work (especially OR), nor restart autonomous exploration.
@@ -67,11 +69,6 @@ export class Coordinator {
       queue_mode=CASE WHEN $3 THEN 'bootstrap' WHEN status IN ('done','failed','timeout') THEN '' ELSE queue_mode END,completed_at=NULL,status_reason='',
       first_run_at=CASE WHEN status IN ('done','failed','timeout') THEN NULL ELSE first_run_at END,
       deadline_at=CASE WHEN status IN ('done','failed','timeout') THEN NULL WHEN NOT $2 AND paused_at IS NOT NULL THEN deadline_at+(now()-paused_at) ELSE deadline_at END,paused_at=CASE WHEN $2 THEN COALESCE(paused_at,now()) ELSE NULL END WHERE id=$1`,[taskID,queued,bootstrap]);
-    // An explicit resume supersedes a pause that has not yet been acknowledged by
-    // its executor. Leaving it pending lets a later scheduler pass stop a session
-    // after the task has already resumed.
-    if(task.paused===true)await tx.query(`UPDATE runtime_task_commands SET status='acknowledged',acknowledged_at=now(),detail='superseded by explicit task resume'
-      WHERE task_id=$1 AND command='pause' AND status='pending'`,[taskID]);
     return !queued;
   }
 

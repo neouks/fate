@@ -614,6 +614,13 @@ export class TaskStore {
         [id],
       );
       const row = res.rows[0];
+      // A repeated click while draining refers to the original deadline.
+      if(!row){
+        const existing=(await tx.query(`SELECT c.id,t.queue_mode FROM tasks t JOIN runtime_task_commands c ON c.task_id=t.id
+          WHERE t.id=$1 AND t.paused AND t.deleted_at IS NULL AND t.archived_at IS NULL
+            AND c.command='pause' AND c.status='pending'`,[id])).rows[0];
+        if(existing)return {queueMode:String(existing.queue_mode??''),commandID:Number(existing.id)};
+      }
       if (!row) throw new TaskLifecycleConflictError(`task ${id} is unavailable for pause`);
       await tx.query(`INSERT INTO runtime_task_commands(task_id,command) VALUES($1,'pause')
         ON CONFLICT(task_id,command) WHERE status='pending' DO NOTHING`, [id]);
