@@ -1,5 +1,6 @@
 """Open the Fate deployment and release menu."""
 
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import shutil
@@ -31,57 +32,54 @@ def main():
     operation = choose("请选择操作", [("部署", "deploy"), ("在线更新", "online_update"),
                                        ("发布 Release", "release")])
     sys.path.insert(0, str(ROOT / "packaging" / "local"))
-    from workspace import prepare_workspace
+    from workspace import config_home, prepare_workspace
 
     env = os.environ.copy()
-    home = prepare_workspace(ROOT, env)
+    home = config_home(env)
+    sys.path.insert(0, str(ROOT / "packaging" / "release"))
     if operation == "release":
-        sys.path.insert(0, str(ROOT / "packaging" / "release"))
         from release_bundle import TARGETS, package_release
 
         target = choose("目标系统与架构", [(label, key) for key, label, _, _ in TARGETS])
-        kind = choose("交付类型", [("Docker 交付包", "docker"), ("本地源码构建包", "source")])
-        archive = package_release(ROOT, target, kind, home / "artifacts" / "releases")
+        timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        archive = package_release(ROOT, target, home / "artifacts" / "releases" / timestamp)
         print(f"已生成 Release 交付包：{archive}（{archive.stat().st_size / 1048576:.2f} MiB）")
-        if kind == "docker":
-            print("解压后运行启动脚本，目标机器需安装 Docker 并可访问镜像仓库。")
-        else:
-            print("解压后运行 fate 脚本，目标机器按需安装 Node.js 和项目依赖。")
+        print(f"SHA-256 校验文件：{archive.name}.sha256")
+        print("解压后运行 fate.sh 或 fate.bat，选择本地部署或 Docker 部署。")
         return
 
-    if operation == "online_update":
-        sys.path.insert(0, str(ROOT / "packaging" / "release"))
-        from online_update import update_docker, update_source
+    updating = operation == "online_update"
+    mode = choose("更新部署方式" if updating else "部署方式", [
+        ("本地源码部署" if updating else "本地部署", "local"), ("Docker 部署", "docker")])
+    if mode == "docker":
+        if not shutil.which("docker"):
+            raise ValueError("请先安装 Docker 和 Compose v2。")
+        sys.path.insert(0, str(ROOT / "packaging" / "docker"))
+        from deploy import deploy
+        from online_update import docker_config, update_docker
 
-        mode = choose("更新部署方式", [("本地源码部署", "local"), ("Docker 部署", "docker")])
-        if mode == "local":
-            if update_source(ROOT, home):
-                from node_runtime import ensure_node, user_cache_dir
-                node = ensure_node(user_cache_dir(env) / "node-runtime", env)
-                env["FATE_ROOT"] = str(ROOT)
-                subprocess.run([node, str(ROOT / "packaging/local/launcher.mjs"), "run"],
-                               cwd=ROOT, env=env, check=True)
+        dotenv = docker_config(ROOT, home, env)
+        if updating:
+            update_docker(ROOT, dotenv, deploy, env)
         else:
-            if not shutil.which("docker"):
-                raise ValueError("请先安装 Docker 和 Compose v2。")
-            sys.path.insert(0, str(ROOT / "packaging" / "docker"))
-            from deploy import deploy
-            update_docker(ROOT, home / ".env", deploy, env)
+            deploy(ROOT, dotenv, env)
         return
 
-    mode = choose("部署方式", [("本地部署", "local"), ("Docker 部署", "docker")])
-    def run(*command, **options):
-        return subprocess.run([str(part) for part in command], cwd=ROOT, env=env, check=True, **options)
-
-    if mode == "local":
-        sys.path.insert(0, str(ROOT / "packaging" / "local"))
+    prepare_workspace(ROOT, env)
+    from node_runtime import ensure_node, user_cache_dir
+    if updating:
+        from online_update import update_source
+        if not update_source(ROOT, home):
+            return
+        action = "run"
+    else:
         from database import configure_database
-        from node_runtime import ensure_node, user_cache_dir
-
         env = configure_database(ROOT, env)
-        node = ensure_node(user_cache_dir(env) / "node-runtime", env)
-        env["FATE_ROOT"] = str(ROOT)
-        launcher = ROOT / "packaging/local/launcher.mjs"
+
+    node = ensure_node(user_cache_dir(env) / "node-runtime", env)
+    env["FATE_ROOT"] = str(ROOT)
+    launcher = ROOT / "packaging/local/launcher.mjs"
+    if not updating:
         status = subprocess.run([node, str(launcher), "check"], cwd=ROOT, env=env, check=False)
         if status.returncode == 0:
             action = choose("本地服务", [
@@ -92,26 +90,17 @@ def main():
         else:
             print("正在检查依赖并编译缺少的部署产物…", flush=True)
             action = "update"
-        if os.name == "nt":
-            # The server receives Ctrl+C from the same console and drains its journals.
-            with subprocess.Popen([node, str(launcher), action], cwd=ROOT, env=env) as service:
-                try:
-                    code = service.wait()
-                except KeyboardInterrupt:
-                    code = service.wait()
-            if code:
-                raise subprocess.CalledProcessError(code, service.args)
-        else:
-            run(node, launcher, action)
-        return
-
-    if not shutil.which("docker"):
-        raise ValueError("请先安装 Docker 和 Compose v2。")
-    env["FATE_DATA_DIR"] = str(home / "data")
-    sys.path.insert(0, str(ROOT / "packaging" / "docker"))
-    from deploy import deploy
-    deploy(ROOT, home / ".env", env)
-
+    if os.name == "nt":
+        # The server receives Ctrl+C from the same console and drains its journals.
+        with subprocess.Popen([node, str(launcher), action], cwd=ROOT, env=env) as service:
+            try:
+                code = service.wait()
+            except KeyboardInterrupt:
+                code = service.wait()
+        if code:
+            raise subprocess.CalledProcessError(code, service.args)
+    else:
+        subprocess.run([node, str(launcher), action], cwd=ROOT, env=env, check=True)
 
 
 if __name__ == "__main__":

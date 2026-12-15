@@ -4,16 +4,20 @@
 
 ## 安装与启动
 
-从 [GitHub Releases](https://github.com/neouks/fate/releases) 下载与系统、架构对应的交付包：
+从 [GitHub Releases](https://github.com/neouks/fate/releases) 按部署主机选择一个 ZIP。每个包都支持本地部署与 Docker 部署，另附同名 `.zip.sha256` 校验文件。
 
-| 交付方式 | 文件 | 环境 |
-| --- | --- | --- |
-| 本地源码 | `fate-source-平台.zip` | Python 3.8+、PostgreSQL 16+；启动器准备 Node.js 和项目依赖 |
-| Docker | `fate-docker-平台.zip` | Python 3.8+、Docker Engine / Docker Desktop、Compose v2 |
+| 系统 | x64 / AMD64 | ARM64 | 解压后运行 |
+| --- | --- | --- | --- |
+| Windows | `windows_amd64.zip` | `windows_arm64.zip` | `fate.bat` |
+| macOS | `darwin_amd64.zip` | `darwin_arm64.zip` | `./fate.sh` |
+| Linux | `linux_amd64.zip` | `linux_arm64.zip` | `./fate.sh` |
 
-每个 ZIP 都附带 SHA-256 校验文件。Windows、Linux、macOS 均提供 x64 和 ARM64 包；Docker 使用 Linux 容器。
+安装 Python 3.8+ 后运行脚本，选择「部署」，再选择部署方式。
 
-源码部署：Linux/macOS 运行 `./fate.sh`，Windows 运行 `fate.bat`，选择“部署 → 本地部署”，填写端口和数据库配置。Docker 交付包运行 `./start.sh` 或 `start.bat`；从源码目录也可以选择 Docker 部署。
+- **本地部署**需要 PostgreSQL 16+。按提示填写端口和数据库配置，启动器准备 Node.js 和项目依赖。
+- **Docker 部署**需要 Docker Engine 或 Docker Desktop 及 Compose v2。镜像含数据库，启动时单独拉取，使用 Linux 容器。
+
+已有安装请在原目录使用「在线更新」，详见[升级与旧版兼容](docs/updating.md)。
 
 首次访问页面设置管理员密码，没有内置默认登录密码。已有依赖与构建产物可直接运行；更新代码后选择更新构建。首次安装所需编译器、Git Bash 和浏览器共享库见[平台兼容性](docs/platform-compatibility.md)。
 

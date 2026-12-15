@@ -1,0 +1,88 @@
+"""Offline compatibility checks for Release downloads and Docker updates."""
+
+import hashlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
+from zipfile import ZipFile
+
+import online_update as updater
+
+
+class ReleaseUpdateTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.folder = Path(temporary.name)
+        self.requests = []
+        self.files = {}
+
+    def fetch(self, request, timeout):
+        name = request.full_url.rsplit("/", 1)[1]
+        self.requests.append(name)
+        if name not in self.files:
+            raise HTTPError(request.full_url, 404, "Not Found", {}, io.BytesIO())
+        return io.BytesIO(self.files[name])
+
+    def download(self, target="windows_amd64"):
+        return updater.download_source("v1.0.0", target, self.folder, self.fetch)
+
+    def test_host_and_both_release_layouts(self):
+        for system, prefix, old in (("Windows", "windows", "win32"), ("Darwin", "darwin", "darwin"),
+                                    ("Linux", "linux", "linux")):
+            for machine, arch, legacy in (("AMD64", "amd64", "x64"), ("x86_64", "amd64", "x64"),
+                                          ("ARM64", "arm64", "arm64"), ("aarch64", "arm64", "arm64")):
+                with self.subTest(system=system, machine=machine), patch("platform.system", return_value=system), \
+                        patch("platform.machine", return_value=machine):
+                    target = updater.host_target()
+                    self.assertEqual(target, f"{prefix}_{arch}")
+                    new = target + ".zip"
+                    previous = f"fate-source-{old}-{legacy}.zip"
+                    for name in (new, previous):
+                        self.requests.clear()
+                        checksum = hashlib.sha256(b"content").hexdigest()
+                        self.files = {name: b"content", name + ".sha256": f"{checksum}  {name}\n".encode()}
+                        self.assertEqual(self.download(target).name, name)
+                        expected = [new + ".sha256"] if name == previous else []
+                        self.assertEqual(self.requests, expected + [name + ".sha256", name])
+
+    def test_tag_archive_for_missing_checksums(self):
+        self.files["v1.0.0"] = b"tag"
+        self.assertEqual(self.download("win32-x64").read_bytes(), b"tag")
+        self.assertEqual(self.requests, ["windows_amd64.zip.sha256", "fate-source-win32-x64.zip.sha256", "v1.0.0"])
+
+    def test_never_bypass_published_checksum(self):
+        name = "windows_amd64.zip"
+        for checksum in ("bad", "0" * 64 + "  linux_amd64.zip", "0" * 64 + "  " + name):
+            self.files = {name: b"corrupt", name + ".sha256": checksum.encode()}
+            with self.assertRaises(RuntimeError):
+                self.download()
+            self.assertFalse((self.folder / name).exists())
+        self.files.pop(name)
+        with self.assertRaises(HTTPError) as failure:
+            self.download()
+        failure.exception.close()
+        self.assertEqual(set(self.requests), {name, name + ".sha256"})
+
+    def test_source_install_and_rollback(self):
+        root, home = self.folder / "install", self.folder / "home"
+        current = root / "apps/server/package.json"
+        current.parent.mkdir(parents=True)
+        current.write_text('{"version":"0.9.0"}')
+        archive = self.folder / "windows_amd64.zip"
+        with ZipFile(archive, "w") as bundle:
+            for file in ("apps/server/package.json", "web/package.json"):
+                bundle.writestr(file, '{"version":"1.0.0"}')
+            bundle.writestr("packaging/local/launcher.mjs", "")
+        def fail(*args):
+            raise RuntimeError("build failed")
+        with self.assertRaisesRegex(RuntimeError, "build failed"):
+            updater.install_source(root, home, archive, "1.0.0", fail)
+        self.assertEqual(json.loads(current.read_text())["version"], "0.9.0")
+        self.assertTrue(updater.install_source(root, home, archive, "1.0.0", lambda *_: None))
+        self.assertEqual(json.loads(current.read_text())["version"], "1.0.0")
+        self.assertTrue((self.folder / "install.previous-v0.9.0").exists())

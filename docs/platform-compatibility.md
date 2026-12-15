@@ -28,6 +28,6 @@ Linux 本地默认使用 Chromium 沙箱。系统禁止用户命名空间时，�
 
 ## 发布验证
 
-`source-compat.yml` 在 Windows、Linux、macOS 的 x64/ARM64 runner 上生成并解压真实源码包，在中文和空格路径安装依赖、构建前后端、检查启动器及初始化默认 MCP、Skill 和浏览器依赖。
+`source-compat.yml` 在 Windows、Linux、macOS 的 x64/ARM64 runner 上生成并解压真实交付包，在中文和空格路径安装依赖、构建前后端、检查启动器及初始化默认 MCP、Skill 和浏览器依赖。
 
 两种 Linux 架构的容器发布检查使用真实镜像和隔离持久卷，验证首次启动、健康接口、重启以及平滑停止。代码仓库已移除测试套件，不再宣称这些发布检查覆盖所有功能回归。每次发布应以该提交的 CI 结果和实际下载文件为准。

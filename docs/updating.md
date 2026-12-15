@@ -6,7 +6,7 @@ Docker 容器无法直接控制宿主机的 Compose 和数据卷；Docker 部署
 
 ## 本地源码部署
 
-在 Release 源码交付包目录运行 `fate.sh`（Windows 运行 `fate.bat`），选择“在线更新 → 本地源码部署”。更新前先停止正在运行的 Fate 服务。启动器下载与本机系统架构对应的源码包及 SHA-256 校验文件，核对版本后替换源码并编译。构建失败会恢复原源码和原构建产物；成功后启动新版本。旧源码保留在安装目录同级的 `.previous-v旧版本` 目录，确认运行正常后可以自行归档。
+在 Release 安装目录运行 `fate.sh`（Windows 运行 `fate.bat`），选择“在线更新 → 本地源码部署”。更新前先停止正在运行的 Fate 服务。启动器下载与本机系统架构对应的源码包及 SHA-256 校验文件，核对版本后替换源码并编译。构建失败会恢复原源码和原构建产物；成功后启动新版本。旧源码保留在安装目录同级的 `.previous-v旧版本` 目录，确认运行正常后可以自行归档。
 
 从 `v0.11.2` 或更早的 Release 安装升级时，旧启动菜单尚无“在线更新”。先从最新 Release 下载 `fate-updater.py`，在部署主机运行 `python3 fate-updater.py source /绝对路径/旧版Fate安装目录`，更新完成后运行新版 `fate.sh` 或 `fate.bat`。自定义配置目录时加 `--home /绝对路径/配置目录`。
 
@@ -17,7 +17,7 @@ Git 工作区一键更新仅支持干净的 `main` 分支，拉取正式标签�
 
 ## Docker 部署
 
-从源码启动的部署，在部署主机运行 `fate.sh` 或 `fate.bat`，选择“在线更新 → Docker 部署”。Docker 交付包运行 `./start.sh --update`（Windows 运行 `start.bat --update`）。启动器读取最新正式 Release，拉取 `ghcr.io/neouks/fate:v版本号`，通过 Compose 就绪检查后才把镜像标签写入 `.env`。原数据卷与数据库配置沿用；拉取失败不会改写镜像配置，也不会删除数据卷。
+在部署主机的原安装目录运行 `./fate.sh` 或 `fate.bat`，选择「在线更新 → Docker 部署」。旧版 Docker 独立包运行 `./start.sh --update`（Windows 运行 `start.bat --update`）。启动器读取最新正式 Release，拉取 `ghcr.io/neouks/fate:v版本号`，通过 Compose 就绪检查后才把镜像标签写入 `.env`。原数据卷与数据库配置沿用；拉取失败不会改写镜像配置，也不会删除数据卷。
 
 从 `v0.11.2` 或更早的 Docker 交付包升级时，先从最新 Release 下载 `fate-updater.py`，运行 `python3 fate-updater.py docker /绝对路径/原Docker交付包目录`。继续在原目录部署，才能沿用该 Compose 项目和数据卷；不要把新交付包解压到另一个目录后直接启动来代替升级。
 
@@ -25,4 +25,8 @@ Git 工作区一键更新仅支持干净的 `main` 分支，拉取正式标签�
 
 ## 发布文件
 
-每个正式版本的 GitHub Release 附带六个平台的 `fate-source-平台.zip` 和 `fate-docker-平台.zip`，以及各自的 `.zip.sha256` 校验文件。Docker 镜像同时按版本标签发布；若镜像发布工作流失败，Release 页面可见不等于镜像已可用，应以镜像工作流和实际拉取结果为准。
+每个正式版本发布六个 `系统_架构.zip` 及对应的 `.zip.sha256`。详见 [平台与文件名](../README.md#安装与启动)。更新器优先查找新包，再尝试旧版 `fate-source-平台.zip`。取得校验文件后，下载或校验失败会终止更新。
+
+v0.15.0 的本地更新器找不到旧包名时，会从 GitHub 官方标签归档过渡到新版，需要能访问 `codeload.github.com`。若该域名不可达，可按上面的独立更新器方式升级。新旧两套校验文件都无法取得时，新更新器同样会尝试标签归档并核对版本。
+
+Docker 镜像同时按版本标签发布；若镜像发布工作流失败，Release 页面可见不等于镜像已可用，应以镜像工作流和实际拉取结果为准。

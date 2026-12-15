@@ -129,7 +129,7 @@ export default function AboutPanel() {
             {updateJob && <p role="status" className="mt-3 text-sm text-muted-foreground">{updateMessage || "正在更新服务…"}</p>}
             {installError && <p role="alert" className="mt-3 text-sm text-destructive">更新失败：{installError}</p>}
             {update?.updateAvailable && data.deployment === "docker" && <p className="mt-3 text-muted-foreground text-sm">
-              Docker 部署请在主机运行交付包的 start.sh --update（Windows 使用 start.bat --update）。
+              在部署主机的原安装目录运行 fate.sh 或 fate.bat，选择「在线更新 → Docker 部署」。旧版 Docker 独立包仍使用 start.sh --update 或 start.bat --update。
             </p>}
           </CardContent>
         </Card>

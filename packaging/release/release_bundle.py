@@ -1,6 +1,7 @@
-"""Create small Docker and source deployment bundles for a target host."""
+"""Build one checksummed local and Docker deployment archive per host."""
 
-from datetime import datetime, timezone
+import hashlib
+import json
 import os
 import re
 from pathlib import Path
@@ -9,12 +10,12 @@ import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 TARGETS = (
-    ("linux-x64", "Linux x64", "linux/amd64", "start.sh"),
-    ("linux-arm64", "Linux ARM64", "linux/arm64", "start.sh"),
-    ("darwin-x64", "macOS x64（Docker Desktop）", "linux/amd64", "start.sh"),
-    ("darwin-arm64", "macOS ARM64（Docker Desktop）", "linux/arm64", "start.sh"),
-    ("win32-x64", "Windows x64（Docker Desktop）", "linux/amd64", "start.bat"),
-    ("win32-arm64", "Windows ARM64（Docker Desktop）", "linux/arm64", "start.bat"),
+    ("linux_amd64", "Linux x64", "linux/amd64", "./fate.sh"),
+    ("linux_arm64", "Linux ARM64", "linux/arm64", "./fate.sh"),
+    ("darwin_amd64", "macOS Intel", "linux/amd64", "./fate.sh"),
+    ("darwin_arm64", "macOS Apple Silicon", "linux/arm64", "./fate.sh"),
+    ("windows_amd64", "Windows x64", "linux/amd64", "fate.bat"),
+    ("windows_arm64", "Windows ARM64", "linux/arm64", "fate.bat"),
 )
 
 SOURCE_FILES = (
@@ -104,79 +105,49 @@ def write_release_file(archive, file, name):
     archive.writestr(info, data)
 
 
-def package_release(root, target, kind, destination, version=None):
+def package_release(root, target, destination, version=None):
     root = Path(root)
     selected = next((item for item in TARGETS if item[0] == target), None)
     if selected is None:
         raise ValueError(f"不支持的发布目标：{target}")
-    if kind not in ("docker", "source"):
-        raise ValueError(f"不支持的交付类型：{kind}")
     _, label, platform, starter = selected
-    release_dir = root / "packaging" / "release"
-    if kind == "docker":
-        files = [
-            (checked_file(root / "docker-compose.yml"), "docker-compose.yml"),
-            (checked_file(root / "docker-compose.all-in-one.yml"), "docker-compose.all-in-one.yml"),
-            (checked_file(root / "packaging/docker/deploy.py"), "deploy.py"),
-            (checked_file(release_dir / "launch.py"), "launch.py"),
-            (checked_file(release_dir / "online_update.py"), "online_update.py"),
-            (checked_file(release_dir / starter), starter),
-        ]
-    else:
-        files = [(checked_file(root / name), name) for name in SOURCE_FILES]
-        files.extend((file, file.relative_to(root).as_posix())
-                     for name in SOURCE_DIRS
-                     for file in regular_files(checked_directory(root / name))
-                     if name != "apps/server/scripts" or file.name in SERVER_SCRIPTS)
+    files = [(checked_file(root / name), name) for name in SOURCE_FILES]
+    package_version = json.loads((root / "apps/server/package.json").read_text(encoding="utf-8"))["version"]
+    if version is not None and version != package_version:
+        raise ValueError(f"发布版本 {version} 与源码版本 {package_version} 不一致")
+    files.extend((file, file.relative_to(root).as_posix())
+                 for name in SOURCE_DIRS
+                 for file in regular_files(checked_directory(root / name))
+                 if name != "apps/server/scripts" or file.name in SERVER_SCRIPTS)
 
-    platform_override = (
-        "services:\n"
-        "  fate:\n"
-        f"    platform: {platform}\n"
-        "  postgres:\n"
-        f"    platform: {platform}\n"
-    )
-    docker_readme = (
-        f"# Fate Docker Release：{label}\n\n"
-        "单个镜像内含 Fate 前后端、运行依赖、内置 Skill、Chromium、浏览器 MCP、默认字典和 PostgreSQL 16。"
-        "只需 Docker Compose v2、Python 3.8+ 和镜像仓库访问，不需要自行安装数据库。\n\n"
-        f"运行 `{starter}` 自动拉取 `{platform}` 镜像并等待服务就绪，"
-        "默认访问 `http://127.0.0.1:8787/`，首次访问设置登录密码和模型。\n\n"
-        "数据、数据库密码和 Skill 存放在持久卷 `fate_data`，重建容器仍会保留。"
-        "启动前可在 `.env` 设置 `FATE_IMAGE`、`FATE_PORT`、`FATE_BIND`。"
-        "默认镜像为 `ghcr.io/neouks/fate:latest`，需要仓库已公开发布；"
-        "离线部署先用 `docker load -i 镜像.tar.gz` 导入，再设置对应的 `FATE_IMAGE`。\n\n"
-        "旧安装若已有数据库密码配置和数据库卷，启动器继续使用原有双容器配置，"
-        "不会自动切换到新数据库。升级保留数据卷，不要执行 `down -v`。\n"
-    )
-    source_readme = (
-        f"# Fate 源码 Release：{label}\n\n"
-        "这是可在目标机器本地构建和运行的最小源码包，含构建所需源码、锁文件、"
-        "补丁、配置模板、部署脚本与 skills；不含 node_modules、构建缓存、数据库或密钥。\n\n"
-        "需要 Python 3.8+、PostgreSQL 16+，首次启动需联网安装 Node.js 与项目依赖。"
-        "Windows 的 PI 原生 Bash 工具需要 Git for Windows；Linux 首次安装 node-pty 需要 Python、make 和 C++ 编译器，浏览器需要系统共享库。详见 docs/platform-compatibility.md。"
-        "Linux/macOS 运行 `./fate.sh`，Windows 运行 `fate.bat`，再选择部署和本地部署。"
-        "也可选择 Docker 部署；Docker Compose 将使用包内固定的平台配置。\n\n"
-        f"交付目标：`{target}`；Docker 镜像平台：`{platform}`。源码本身可跨架构，"
-        "本地依赖在目标机器安装。发布步骤不编译二进制。\n"
+    platform_override = f"services:\n  fate:\n    platform: {platform}\n"
+    # The menu and CI should deploy the same image unless explicitly overridden.
+    platform_override += f"    image: ${{FATE_IMAGE:-ghcr.io/neouks/fate:v{package_version}}}\n"
+    readme = (
+        f"# Fate · {label}\n\n"
+        f"请安装 Python 3.8+，解压后运行 `{starter}`，选择「部署」。\n\n"
+        "- 本地部署需要 PostgreSQL 16+，首次启动联网准备 Node.js 和项目依赖。"
+        "各平台编译环境见 [平台兼容性](docs/platform-compatibility.md)。\n"
+        f"- Docker 部署需要 Docker 和 Compose v2，使用 `{platform}` Linux 容器。"
+        "镜像单独拉取，内含 PostgreSQL。离线导入及数据卷管理见 [Docker 部署](docs/docker.md)。\n\n"
+        "升级请在原安装目录选择「在线更新」和原部署方式，详见 [更新说明](docs/updating.md)。\n"
     )
 
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    output = destination / (f"fate-{kind}-{target}.zip" if version else
-                            f"fate-{kind}-{target}-{timestamp}.zip")
+    output = destination / f"{target}.zip"
     descriptor, temporary = tempfile.mkstemp(prefix=".fate-release-", suffix=".tmp", dir=destination)
     os.close(descriptor)
     try:
         with ZipFile(temporary, "w", ZIP_DEFLATED, compresslevel=6) as archive:
             for file, name in files:
                 write_release_file(archive, file, name)
-            archive.writestr("compose.platform.yaml", platform_override)
-            archive.writestr("compose.all-in-one.platform.yaml", f"services:\n  fate:\n    platform: {platform}\n")
-            archive.writestr("RELEASE.md" if kind == "source" else "README.md",
-                             source_readme if kind == "source" else docker_readme)
+            archive.writestr("compose.platform.yaml", platform_override + f"  postgres:\n    platform: {platform}\n")
+            archive.writestr("compose.all-in-one.platform.yaml", platform_override)
+            archive.writestr("RELEASE.md", readme)
+        digest = hashlib.sha256(Path(temporary).read_bytes()).hexdigest()
         os.replace(temporary, output)
+        output.with_suffix(".zip.sha256").write_text(f"{digest}  {output.name}\n", encoding="ascii")
         return output
     finally:
         Path(temporary).unlink(missing_ok=True)

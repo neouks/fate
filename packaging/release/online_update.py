@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -86,7 +87,7 @@ def latest_release(open_url=open_update_url):
             request = urllib.request.Request(TAG_INDEX, headers={"Accept": "application/json"})
             with open_url(request, timeout=15) as response:
                 versions = json.load(response)["versions"]
-            releases = [f"v{value.removeprefix('v')}" for value in versions
+            releases = [f"v{value.lstrip('v')}" for value in versions
                         if isinstance(value, str) and VERSION.fullmatch(value)]
         except (OSError, ValueError, KeyError, TypeError) as error:
             raise RuntimeError("GitHub 和备用版本索引均无法连接，请检查网络及代理端口。") from error
@@ -97,23 +98,42 @@ def latest_release(open_url=open_update_url):
 
 def host_target():
     import platform
-    system = {"Linux": "linux", "Darwin": "darwin", "Windows": "win32"}.get(platform.system())
-    arch = {"x86_64": "x64", "amd64": "x64", "arm64": "arm64", "aarch64": "arm64"}.get(
+    system = {"Linux": "linux", "Darwin": "darwin", "Windows": "windows"}.get(platform.system())
+    arch = {"x86_64": "amd64", "amd64": "amd64", "x64": "amd64",
+            "arm64": "arm64", "aarch64": "arm64"}.get(
         platform.machine().lower())
     if not system or not arch:
         raise RuntimeError("当前系统或架构没有对应的 Release 交付包。")
-    return f"{system}-{arch}"
+    return f"{system}_{arch}"
+
+
+def source_names(target):
+    # Also accept a target from a supervisor installed before the rename.
+    match = re.fullmatch(r"(linux|darwin|windows|win32)[_-](amd64|x64|arm64)", target)
+    if not match:
+        raise ValueError(f"不支持的发布目标：{target}")
+    system, arch = match.groups()
+    system = "windows" if system == "win32" else system
+    arch = "amd64" if arch == "x64" else arch
+    legacy_system = "win32" if system == "windows" else system
+    legacy_arch = "x64" if arch == "amd64" else arch
+    return f"{system}_{arch}.zip", f"fate-source-{legacy_system}-{legacy_arch}.zip"
 
 
 def download_source(tag, target, directory, open_url=open_update_url):
-    name = f"fate-source-{target}.zip"
-    url = f"{REPOSITORY}/releases/download/{tag}/{name}"
-    checksum_url = url + ".sha256"
-    try:
-        with open_url(urllib.request.Request(checksum_url), timeout=30) as response:
-            checksum = response.read(256).decode("ascii").strip()
-    except OSError:
+    for name in source_names(target):
+        url = f"{REPOSITORY}/releases/download/{tag}/{name}"
+        try:
+            with open_url(urllib.request.Request(url + ".sha256"), timeout=30) as response:
+                checksum = response.read(256).decode("ascii").strip()
+            break
+        except urllib.error.HTTPError as error:
+            error.close()
+        except OSError:
+            continue
+    else:
         return download_tag_archive(tag, directory, open_url)
+    # Once a digest is available, never downgrade to an unchecked download.
     match = re.fullmatch(rf"([a-f0-9]{{64}})  {re.escape(name)}", checksum)
     if not match:
         raise RuntimeError("Release 校验文件格式无效。")
@@ -128,11 +148,11 @@ def download_source(tag, target, directory, open_url=open_update_url):
                     raise RuntimeError("Release 文件超过允许大小。")
                 digest.update(chunk)
                 stream.write(chunk)
-    except OSError:
+        if digest.hexdigest() != match.group(1):
+            raise RuntimeError("Release 文件 SHA-256 校验失败。")
+    except (OSError, RuntimeError):
         output.unlink(missing_ok=True)
-        return download_tag_archive(tag, directory, open_url)
-    if digest.hexdigest() != match.group(1):
-        raise RuntimeError("Release 文件 SHA-256 校验失败。")
+        raise
     return output
 
 
@@ -316,6 +336,15 @@ def update_source(root, home, build=build_source):
         return install_source(root, home, archive, tag[1:], build)
 
 
+def docker_config(root, home, env):
+    """Use the same Compose settings on initial deployment and subsequent updates."""
+    dotenv = root / ".env"
+    if dotenv.is_file() and not dotenv.is_symlink():
+        return dotenv  # A pre-existing Docker-only installation uses project-relative data.
+    env.setdefault("FATE_DATA_DIR", str(home / "data"))
+    return home / ".env"
+
+
 def update_docker(root, dotenv, deploy, env=None):
     root, dotenv = Path(root).resolve(), Path(dotenv)
     env = dict(os.environ if env is None else env)
@@ -358,7 +387,13 @@ def main(argv=None):
         paths = (root / "packaging/docker", root)
         sys.path.insert(0, str(next(p for p in paths if (p / "deploy.py").is_file())))
         from deploy import deploy
-        update_docker(root, root / ".env", deploy)
+        dotenv = root / ".env"
+        env = os.environ.copy()
+        if (root / "packaging/local/workspace.py").is_file():
+            sys.path.insert(0, str(root / "packaging/local"))
+            from workspace import config_home
+            dotenv = docker_config(root, args.home or config_home(env), env)
+        update_docker(root, dotenv, deploy, env)
 
 
 if __name__ == "__main__":

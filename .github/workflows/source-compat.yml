@@ -30,6 +30,7 @@ jobs:
       - name: Validate release archives
         run: |
           node --test packaging/local/dependency-cache.test.mjs
+          python -B -m unittest discover -s packaging/release -p 'test_*.py'
           python -B packaging/release/check_delivery.py
       - name: Prepare actual source release
         shell: python
@@ -40,9 +41,9 @@ jobs:
           from release_bundle import package_release
           from online_update import host_target, extract_source
           work = pathlib.Path(os.environ['RUNNER_TEMP']) / 'fate packaged 中文'
-          archive = package_release(root, host_target(), 'source', work)
-          source = work / 'source'
           version = json.loads((root / 'apps/server/package.json').read_text(encoding='utf-8'))['version']
+          archive = package_release(root, host_target(), work, version=version)
+          source = work / 'source'
           extract_source(archive, source, version)
           if os.name == 'nt':
               tag_archive = work / 'tag-source.zip'

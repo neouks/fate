@@ -133,7 +133,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release create "$GITHUB_REF_NAME" --verify-tag --title "Fate $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/fate-release/release-notes.md"
+          assets=("$RUNNER_TEMP"/fate-release/*.zip "$RUNNER_TEMP"/fate-release/*.zip.sha256 "$RUNNER_TEMP"/fate-release/fate-updater.py)
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "Fate $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/fate-release/release-notes.md" "${assets[@]}"
           fi
-          gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP"/fate-release/*.zip "$RUNNER_TEMP"/fate-release/*.sha256 "$RUNNER_TEMP"/fate-release/fate-updater.py --clobber
