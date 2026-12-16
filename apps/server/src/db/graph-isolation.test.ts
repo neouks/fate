@@ -13,6 +13,7 @@ import {contextGetTool,searchContext} from '../tools/context-read.js';
 import {listFindingsTool,reportFindingTool} from '../tools/findings.js';
 import {runContext} from '../tools/context.js';
 import {graphProjection} from './graph-projection.js';
+import {readAssetRefPage,readGraphFull,readGraphPage,readBroadcastPage} from './graph-browse.js';
 import {recordFactTool} from '../tools/graph.js';
 import {writeOrigin} from '../tools/write-origin.js';
 
@@ -210,8 +211,52 @@ test('graph access and write ownership', {skip:process.env.FATE_TEST_POSTGRES!==
      assert.equal(await graph.claimNextWorker('worker-b'),null);
      assert.equal((await graph.getNode(103))!.state,'open');
    }finally{await db.query('INSERT INTO task_relations VALUES (1,2)');}
+   await db.query("INSERT INTO exploration_nodes(id,exploration_id,kind,state,priority,payload) VALUES(104,11,'intent','open',2,$1)",[
+     {...payload,contract:{...payload.contract,basis:[{node_id:200,version:0}]}}]);
    const claims=await Promise.all([graph.claimNextWorker('worker-a'),graph.claimNextWorker('worker-b')]);
    assert.equal(claims.filter(Boolean).length,1);
    assert.equal((await graph.getNode(103))!.state,'running');
+   const stale=(await graph.getNode(104))!;
+   assert.equal(stale.state,'open');
+   assert.equal(stale.payload.needs_replanning,true);
+   assert.match(stale.blocked_reason!,/node:200.*v0 → v1.*尚未启动/);
+   const notices=()=>db.query("SELECT 1 FROM blackboard_wakeups WHERE node_id=104 AND kind='control_changed'");
+   assert.equal((await notices()).rowCount,1);
+   assert.equal(await graph.claimNextWorker('worker-c'),null);
+   assert.equal((await notices()).rowCount,1);
+ });
+ await t.test('graph readers exclude a foreign edge even when both endpoints are visible',async()=>{
+   await db.query(`ALTER TABLE tasks ADD COLUMN coverage_enabled boolean DEFAULT true;
+    ALTER TABLE explorations ADD COLUMN view_revision bigint DEFAULT 0;
+    ALTER TABLE exploration_edges ADD COLUMN id bigserial;
+    INSERT INTO explorations(id) VALUES(22),(33);
+    CREATE VIEW exploration_node_counts AS SELECT exploration_id,kind,count(*) n FROM exploration_nodes GROUP BY exploration_id,kind;
+    INSERT INTO exploration_edges(exploration_id,src_id,rel,dst_id) VALUES(33,100,'derived_from',200);`);
+   const all=await readGraphFull(db,1,{});
+   assert.ok(!all.unchanged&&all.edges.some(e=>e.src==='200'&&e.rel==='proves'));
+   for(const result of [all,await readGraphPage(db,1,{}),await readGraphPage(db,1,{mode:'relations',focus:'100'})]){
+     assert.ok(!result.unchanged);
+     assert.ok(result.edges.every(e=>e.rel!=='derived_from'));
+   }
+   const feed=await readBroadcastPage(db,1,{});
+   assert.ok(feed.edges.every(e=>e.rel!=='derived_from'));
+ });
+ await t.test('asset references bound Unicode previews, preserve direct ownership and reject stale cursors',async()=>{
+   await db.query(`CREATE TABLE asset_id_aliases(old_id bigint,asset_id bigint);
+    INSERT INTO exploration_nodes(id,exploration_id,kind,state,payload)
+     SELECT i,22,'fact','confirmed',jsonb_build_object('summary',repeat('🟢',300)) FROM generate_series(1000,1050) i;
+    INSERT INTO exploration_anchors SELECT i,2 FROM generate_series(1000,1050) i;
+    INSERT INTO exploration_anchors VALUES(300,2);`);
+   const page=await readAssetRefPage(db,1,2,{});
+   assert.equal(page.facts.length,50);
+   assert.equal(page.facts[0]!.summary,'🟢'.repeat(256));
+   assert.ok(page.facts[0]!.summary_truncated&&page.facts[0]!.inherited);
+   const q={before:page.next_before,revision:page.revision};
+   const tail=await readAssetRefPage(db,1,2,q);
+   assert.deepEqual(tail.facts.map(f=>f.id),[1000]);
+   assert.equal(tail.next_before,null);
+   await db.query('DELETE FROM task_relations WHERE task_id=1');
+   await assert.rejects(readAssetRefPage(db,1,2,q),/已变化/);
+   assert.equal((await readAssetRefPage(db,1,2,{})).facts.length,0);
  });
 });

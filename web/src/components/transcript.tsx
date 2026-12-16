@@ -5,7 +5,8 @@ import { TOKEN_USAGE_NOTE } from "@/lib/token-usage";
 import { hasRejectedToolArguments, toolCallState, toolFailureLabel } from "@/lib/terminal-diagnostic";
 import * as React from "react";
 import { ActivityBody, ActivityContentProvider } from "@/components/activity-body";
-import { InfoIcon, CopyIcon, CheckIcon, Lightbulb, ChevronDown, ChevronRight, PaperclipIcon } from "lucide-react";
+import { CirclePauseIcon, InfoIcon, CopyIcon, CheckIcon, Lightbulb, ChevronDown, ChevronRight, PaperclipIcon } from "lucide-react";
+import { executionControlLabel } from "@/lib/execution-control";
 import { plannerRoundView, isPlannerBoundary } from "@/lib/planner-round";
 import { PlannerRoundMarker } from "@/components/planner-round-marker";
 import { PlannerReport } from "@/components/planner-report";
@@ -513,13 +514,14 @@ function AnswerBlock({ step }: { step: Activity }) {
   const [ref, inView] = useInView();
   const stop = step.metadata?.execution_stop;
   const diagnostic = stop?.diagnostic;
+  const controlLabel = executionControlLabel(stop?.reason, step.metadata?.status);
   if (stop && diagnostic?.title && step.metadata?.event_type === "outcome" &&
       (step.is_error || ["blocked", "paused", "stopped", "exhausted"].includes(step.metadata.status ?? ""))) {
     const detail = diagnostic.detail;
     return (
       <div ref={ref} data-activity-id={step.seq} className="min-w-0">
-        <Alert variant={step.is_error ? "destructive" : "notice"} role="status">
-          <InfoIcon />
+        <Alert variant={controlLabel ? "warning" : step.is_error ? "destructive" : "notice"} role="status">
+          {controlLabel ? <CirclePauseIcon /> : <InfoIcon />}
           <AlertTitle>结束原因 · {diagnostic.title}</AlertTitle>
           <AlertDescription>
             {detail && detail !== diagnostic.title && (
@@ -549,7 +551,7 @@ function AnswerBlock({ step }: { step: Activity }) {
         enabled={inView}
         render={(text) =>
           step.is_error && !step.metadata?.worker_feedback ? (
-            <span className="whitespace-pre-wrap text-destructive">{text}</span>
+            <span className={cn("whitespace-pre-wrap", controlLabel ? "text-[var(--status-warning)]" : "text-destructive")}>{text}</span>
           ) : (
             <Markdown text={text} streaming={step.streaming === true} />
           )
@@ -1023,8 +1025,9 @@ function ExecutionTurn({
       inputs?.items.some((r) => r.status === "pending" && turn.steps.some((s) => s.metadata?.human_input_id === r.id)));
   const live = !ended && (waiting || streaming || (props.live && latest) || status === "running");
   const interrupted = status === "interrupted";
-  const failed = terminal?.is_error || status === "failed" || status === "blocked";
-  const label = waiting
+  const controlLabel = executionControlLabel(terminal?.metadata?.execution_stop?.reason, status);
+  const failed = !controlLabel && (terminal?.is_error || status === "failed" || status === "blocked");
+  const label = controlLabel ?? (waiting
     ? "等待人工输入"
     : status === "awaiting_confirmation"
       ? "等待宿主确认"
@@ -1048,7 +1051,7 @@ function ExecutionTurn({
                         ? "已结束"
                         : live
                           ? "运行中"
-                          : "历史记录";
+                          : "历史记录");
   const started = promptTime ?? summary?.started_at ?? (turn.steps.length > 1 ? turn.steps[0]?.ts : null);
   const finished = summary?.finished_at ?? terminal?.ts ?? (!live ? last.ts : null);
   const elapsed = durationLabel(started, finished, Date.now());
@@ -1134,7 +1137,7 @@ function ExecutionTurn({
   );
   const hasProse =
     !!final || processSteps.some((s) => ["text", "assistant", "result"].includes(s.kind) && bodyPresent(s));
-  const errorText = summary?.error ?? (failed ? terminal?.detail || terminal?.summary : undefined);
+  const errorText = summary?.error ?? (failed || controlLabel ? terminal?.detail || terminal?.summary : undefined);
   const runningTool = rows.some(
     (row) =>
       "message" in row && row.message.blocks.some((block) => block.type === "tool" && block.use && !block.result),
@@ -1211,13 +1214,14 @@ function ExecutionTurn({
         {errorText && !final && (
           <Collapsible className="min-w-0">
             <CollapsibleTrigger asChild>
-              <Button variant="ghost" className="conversation-process-trigger text-destructive">
+              <Button variant="ghost" className={cn("conversation-process-trigger", controlLabel ? "text-[var(--status-warning)]" : "text-destructive")}>
                 <ChevronRight />
-                查看错误详情
+                {controlLabel ? "查看结束详情" : "查看错误详情"}
               </Button>
             </CollapsibleTrigger>
             <CollapsibleContent>
-              <Alert variant={failed || status === "exhausted" ? "destructive" : "default"}>
+              <Alert variant={controlLabel ? "warning" : failed || status === "exhausted" ? "destructive" : "default"}>
+                {controlLabel && <CirclePauseIcon />}
                 <AlertDescription>{errorText}</AlertDescription>
               </Alert>
             </CollapsibleContent>
@@ -1262,7 +1266,8 @@ function ExecutionTurn({
           (!hasProse || rows.length === 0 || last.inherited || (label !== "已完成" && label !== "历史记录")) && (
             <div className="conversation-turn-meta">
               {label !== "已完成" && label !== "历史记录" && (
-                <span role="status" className={failed ? "text-destructive" : undefined}>
+                <span role="status" className={controlLabel ? "inline-flex items-center gap-1 text-[var(--status-warning)]" : failed ? "text-destructive" : undefined}>
+                  {controlLabel && <CirclePauseIcon className="size-3.5" />}
                   {label}
                 </span>
               )}

@@ -18,6 +18,8 @@ const OWNERS=`owners AS MATERIALIZED (
  SELECT id task_id,exploration_id FROM tasks WHERE id=$1 AND deleted_at IS NULL
  UNION SELECT s.id,s.exploration_id FROM task_relations r JOIN tasks c ON c.id=r.task_id JOIN tasks s ON s.id=r.source_task_id
  WHERE r.task_id=$1 AND c.deleted_at IS NULL AND s.deleted_at IS NULL
+), owned_edges AS NOT MATERIALIZED (
+ SELECT e.* FROM exploration_edges e JOIN owners o USING(exploration_id)
 ), visible AS NOT MATERIALIZED (
  SELECT n.id,n.exploration_id,n.kind,n.state FROM exploration_nodes n JOIN owners o USING(exploration_id)
  WHERE exploration_node_readable(n.exploration_id,n.id)
@@ -33,7 +35,7 @@ async function taskScope(db:Database,taskID:number){
  if(!r)throw fail('任务不存在',404);return Number(r.exploration_id);
 }
 const memberCTE=`members AS (
- SELECT e.dst_id id FROM exploration_edges e WHERE e.src_id=$2 AND e.rel='covers'
+ SELECT e.dst_id id FROM owned_edges e WHERE e.src_id=$2 AND e.rel='covers'
  UNION SELECT value::bigint FROM exploration_nodes n CROSS JOIN LATERAL jsonb_array_elements_text(
   CASE WHEN jsonb_typeof(n.payload->'member_ids')='array' THEN n.payload->'member_ids'
    ELSE (CASE WHEN jsonb_typeof(n.payload#>'{member_ids,facts}')='array' THEN n.payload#>'{member_ids,facts}' ELSE '[]'::jsonb END)
@@ -50,7 +52,7 @@ export async function readGraphFull(db:Database,taskID:number,query:Record<strin
   const revision=await graphProjectionRevision(tx,taskID,expID);
   const nodes=(await tx.query(`WITH ${OWNERS} SELECT ${NODE} FROM exploration_nodes n JOIN owners o USING(exploration_id)
    WHERE exploration_node_readable(n.exploration_id,n.id) ORDER BY n.id DESC`,[taskID])).rows.map(node);
-  const edges=(await tx.query(`WITH ${OWNERS} SELECT e.id,e.src_id,e.dst_id,e.rel FROM exploration_edges e
+  const edges=(await tx.query(`WITH ${OWNERS} SELECT e.id,e.src_id,e.dst_id,e.rel FROM owned_edges e
    JOIN visible s ON s.id=e.src_id JOIN visible d ON d.id=e.dst_id ORDER BY e.id DESC`,[taskID])).rows.map(edge);
   return {unchanged:false as const,revision,nodes,edges,total_nodes:nodes.length,edge_total:edges.length,complete:true as const};
  });
@@ -79,7 +81,7 @@ export async function readGraphPage(db:Database,taskID:number,query:Record<strin
   }
   if(mode==='relations'){
    const relation=direction==='in'?'e.dst_id=$2':direction==='out'?'e.src_id=$2':'(e.src_id=$2 OR e.dst_id=$2)';
-   const base=`WITH ${OWNERS} SELECT e.* FROM exploration_edges e JOIN visible s ON s.id=e.src_id JOIN visible d ON d.id=e.dst_id WHERE ${relation}`;
+   const base=`WITH ${OWNERS} SELECT e.* FROM owned_edges e JOIN visible s ON s.id=e.src_id JOIN visible d ON d.id=e.dst_id WHERE ${relation}`;
    const rows=(await tx.query(`${base} AND ($3::bigint=0 OR e.id<$3) ORDER BY e.id DESC LIMIT ${GRAPH_PAGE_SIZE+1}`,[taskID,focus,before])).rows;
    total=Number((await tx.query(`SELECT count(*) n FROM (${base}) matched`,[taskID,focus])).rows[0]!.n);
    edges=rows.slice(0,GRAPH_PAGE_SIZE);next=rows.length>GRAPH_PAGE_SIZE?String(edges.at(-1)!.id):null;
@@ -94,10 +96,10 @@ export async function readGraphPage(db:Database,taskID:number,query:Record<strin
    total=mode==='nodes'&&!search?kind?Number(counts.find(r=>r.kind===kind)?.n??0):count:Number((await tx.query(`SELECT count(*) n FROM (${base}) matched`,params.slice(0,-1))).rows[0]!.n);
    selected=rows.slice(0,GRAPH_PAGE_SIZE).map(r=>String(r.id));next=rows.length>GRAPH_PAGE_SIZE?selected.at(-1)!:null;
    if(mode==='members')selected=[String(focus),...selected.filter(id=>id!==String(focus))];
-   const baseEdges=`SELECT e.* FROM exploration_edges e WHERE e.src_id=ANY($1::bigint[]) AND e.dst_id=ANY($1::bigint[])`;
-   const er=(await tx.query(`${baseEdges} AND ($2::bigint=0 OR e.id<$2) ORDER BY e.id DESC LIMIT ${GRAPH_EDGE_PAGE_SIZE+1}`,[selected,edgeBefore])).rows;
+   const baseEdges=`WITH ${OWNERS} SELECT e.* FROM owned_edges e WHERE e.src_id=ANY($2::bigint[]) AND e.dst_id=ANY($2::bigint[])`;
+   const er=(await tx.query(`${baseEdges} AND ($3::bigint=0 OR e.id<$3) ORDER BY e.id DESC LIMIT ${GRAPH_EDGE_PAGE_SIZE+1}`,[taskID,selected,edgeBefore])).rows;
    edges=er.slice(0,GRAPH_EDGE_PAGE_SIZE);nextEdge=er.length>GRAPH_EDGE_PAGE_SIZE?String(edges.at(-1)!.id):null;
-   edgeTotal=Number((await tx.query(`SELECT count(*) n FROM (${baseEdges}) matched`,[selected])).rows[0]!.n);
+   edgeTotal=Number((await tx.query(`SELECT count(*) n FROM (${baseEdges}) matched`,[taskID,selected])).rows[0]!.n);
   }
   const nodes=(await tx.query(`WITH ${OWNERS} SELECT ${NODE} FROM exploration_nodes n JOIN owners o USING(exploration_id) WHERE n.id=ANY($2::bigint[]) ORDER BY n.id DESC`,[taskID,selected])).rows.map(node);
   return {unchanged:false as const,revision,mode,focus:focus?String(focus):null,nodes,edges:edges.map(edge),total_nodes:count,total,edge_total:edgeTotal,
@@ -158,7 +160,7 @@ export async function readBroadcastPage(db:Database,taskID:number,q:Record<strin
    // remain individually accessible. Group before applying LIMIT/OFFSET.
    const cte=`WITH ${OWNERS}, producers AS (
     SELECT f.id, min(i.id) AS intent_id FROM visible f
-    JOIN exploration_edges e ON e.dst_id=f.id AND e.rel='yields'
+    JOIN owned_edges e ON e.exploration_id=f.exploration_id AND e.dst_id=f.id AND e.rel='yields'
     JOIN visible i ON i.id=e.src_id AND i.kind='intent' AND i.exploration_id=f.exploration_id
     WHERE f.kind='fact' AND f.state<>'origin' GROUP BY f.id HAVING count(*)=1
    ), feed AS (${factIntent
@@ -192,7 +194,7 @@ export async function readBroadcastPage(db:Database,taskID:number,q:Record<strin
 
 async function incidentEdges(db:Database,taskID:number,ids:string[],offset:number){
  if(!ids.length)return {edges:[],refs:{},edge_total:0,edges_next_offset:null};
- const base=`WITH ${OWNERS} SELECT e.id,e.src_id,e.dst_id,e.rel FROM exploration_edges e
+ const base=`WITH ${OWNERS} SELECT e.id,e.src_id,e.dst_id,e.rel FROM owned_edges e
   JOIN visible s ON s.id=e.src_id JOIN visible d ON d.id=e.dst_id WHERE e.src_id=ANY($2::bigint[]) OR e.dst_id=ANY($2::bigint[])`;
  const total=Number((await db.query(`SELECT count(*) n FROM (${base}) matches`,[taskID,ids])).rows[0]!.n);
  const rows=(await db.query(`${base} ORDER BY e.id LIMIT ${GRAPH_EDGE_PAGE_SIZE} OFFSET $3`,[taskID,ids,offset])).rows;
@@ -225,4 +227,28 @@ export async function readLegacyNodePage(db:Database,taskID:number,id:number,q:R
   payload_next_offset:body.content.has_more?body.content.next_offset:0,payload_offset:offset,payload_total_chars:body.content.total_chars,
   payload_version:body.content.version,offset_unit:'unicode_codepoints',...relation,edges_next_offset:relation.edges_next_offset??0,
   assets:body.assets.map((a:Record<string,any>)=>({...a,id:Number(a.id)})),assets_total:body.assets_total,assets_next_offset:body.assets_next_offset??undefined};
+}
+
+/** The drawer needs one page of labels, never every linked payload. */
+export async function readAssetRefPage(db:Database,taskID:number,assetID:number,q:Record<string,unknown>){
+ const before=integer(q.before),expected=stamp(q.revision);
+ if(!Number.isSafeInteger(assetID)||assetID<1||before&&!expected)throw fail('无效资产或缺少翻页版本');
+ const expID=await taskScope(db,taskID);
+ const result=await graphProjection(db,taskID,expID,JSON.stringify(['asset-refs',assetID,before]),async tx=>{
+  const revision=await graphProjectionRevision(tx,taskID,expID);
+  const rows=(await tx.query(`WITH ${OWNERS}
+   SELECT n.id,n.kind,n.state,o.task_id::text source_task_id,o.task_id<>$1 inherited,
+    left(${title},256) summary,char_length(${title})>256 summary_truncated
+   FROM exploration_anchors a JOIN exploration_nodes n ON n.id=a.node_id JOIN owners o USING(exploration_id)
+   WHERE a.asset_id=COALESCE((SELECT asset_id FROM asset_id_aliases WHERE old_id=$2),$2)
+    AND task_asset_linked($1,a.asset_id) AND exploration_node_readable(n.exploration_id,n.id)
+    AND n.kind IN ('intent','fact','finding') AND ($3::bigint=0 OR n.id<$3)
+   ORDER BY n.id DESC LIMIT ${GRAPH_PAGE_SIZE+1}`,[taskID,assetID,before])).rows;
+  const items=rows.slice(0,GRAPH_PAGE_SIZE).map(r=>({...r,id:Number(r.id),kind:String(r.kind)}));
+  const bucket=(kind:string)=>items.filter(r=>r.kind===kind);
+  return {revision,next_before:rows.length>GRAPH_PAGE_SIZE?String(items.at(-1)!.id):null,
+   intents:bucket('intent'),facts:bucket('fact'),findings:bucket('finding')};
+ });
+ if(expected&&result.revision!==expected)throw fail('资产关联已变化，请刷新资产图后重新查看',409);
+ return result;
 }

@@ -9,7 +9,11 @@ import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { highlightActivity } from "@/lib/activity-highlight";
 import { api } from "@/lib/api";
+import { turnID } from "@/lib/conversation-turns";
 import type { Activity } from "@/lib/types";
+
+const AUTO_FOLLOW_LIMIT = 600;
+const AUTO_FOLLOW_ATTEMPTS = 15;
 
 const merge = (a: Activity[], b: Activity[]) =>
   [...new Map([...a, ...b].map((x) => [x.seq, x])).values()].sort((a, b) => a.seq - b.seq);
@@ -53,9 +57,15 @@ export function SourceTranscript({
   const target = React.useRef<HTMLElement | null>(null);
   const userMoved = React.useRef(false);
   const inFlight = React.useRef(false);
+  const followAttempts=React.useRef(0);
+  const [followPaused,setFollowPaused]=React.useState(false);
   // biome-ignore lint/correctness/useExhaustiveDependencies: retry intentionally reloads a failed anchor.
   React.useEffect(() => {
     ++generation.current;
+    inFlight.current=false;
+    followAttempts.current=0;
+    setFollowPaused(false);
+    setBusy(false);
     alive.current = true;
     let current = true;
     setPage(null);
@@ -155,69 +165,70 @@ export function SourceTranscript({
         direction === "after" ? { after: page.latestCursor } : undefined,
       );
       if (!alive.current || request !== generation.current) return;
+      if (direction === "after" && followPaused) {
+        followAttempts.current = 0;
+        setFollowPaused(false);
+      }
       setPage(
         (old) =>
           old && {
             ...old,
             items: merge(old.items, p.items),
             ...(direction === "before"
-              ? { earliestCursor: p.earliestCursor, hasMore: p.hasMore }
-              : { latestCursor: p.latestCursor, hasNewer: p.hasNewer }),
+              ? { earliestCursor: p.earliestCursor || old.earliestCursor, hasMore: p.hasMore }
+              : { latestCursor: Math.max(old.latestCursor, p.latestCursor), hasNewer: p.hasNewer }),
           },
       );
       if (direction === "before")
         requestAnimationFrame(() => {
-          if (vp && alive.current) vp.scrollTop = top + vp.scrollHeight - height;
+          if (vp && alive.current && generation.current===request) vp.scrollTop = top + vp.scrollHeight - height;
         });
     } catch (e) {
-      if (alive.current) setError(String((e as Error).message || e));
+      if (alive.current && generation.current===request) setError(String((e as Error).message || e));
     } finally {
-      inFlight.current = false;
-      if (alive.current) setBusy(false);
+      if (alive.current && generation.current===request) {
+        inFlight.current = false;
+        setBusy(false);
+      }
     }
   }
+  const waiting = React.useMemo(() => {
+    const use = page?.items.find(a => a.seq === anchor);
+    if (!page || use?.kind !== "tool_use" || !use.tool_use_id) return false;
+    const turn = turnID(use);
+    return !page.items.some(a =>
+      a.kind === "tool_result" && a.seq > anchor && a.worker === use.worker &&
+      a.intent_id === use.intent_id && a.source_task_id === use.source_task_id &&
+      a.tool_use_id === use.tool_use_id && (!turn || !turnID(a) || turnID(a) === turn),
+    );
+  }, [page, anchor]);
+  const atLimit = !!page && page.items.length >= AUTO_FOLLOW_LIMIT;
   React.useEffect(() => {
-    if (!page) return;
-    let current = true;
-    const timer = setInterval(async () => {
-      if (inFlight.current) return;
-      const use = page.items.find((a) => a.seq === anchor);
-      const waiting =
-        use?.kind === "tool_use" && !!use.tool_use_id &&
-        !page.items.some(
-          (a) =>
-            a.kind === "tool_result" && a.worker === use.worker && a.tool_use_id === use.tool_use_id && a.seq > anchor,
-        );
-      if (page.hasNewer && !waiting) return;
-      inFlight.current = true;
-      try {
-        // Append contiguous history pages until the pending tool result is reached.
-        const p = await history(
-          0,
-          200,
-          { after: page.latestCursor },
-        );
-        if (current)
-          setPage(
-            (old) =>
-              old && {
-                ...old,
-                items: merge(old.items, p.items),
-                latestCursor: Math.max(old.latestCursor, p.latestCursor),
-                hasNewer: p.latestCursor >= old.latestCursor ? p.hasNewer : old.hasNewer,
-              },
-          );
-      } catch {
-        /* The explicit paging/retry controls remain available. */
-      } finally {
-        inFlight.current = false;
+    if (!page || !waiting || followPaused || atLimit) return;
+    // Missing receipts must not turn an anchored history view into an
+    // unbounded live tail. Keep explicit pagination available at the limit.
+    let current=true;
+    const timer=setInterval(async()=>{
+      if(inFlight.current)return;
+      if(followAttempts.current>=AUTO_FOLLOW_ATTEMPTS){
+        setFollowPaused(true);
+        return;
       }
-    }, 2000);
-    return () => {
-      current = false;
-      clearInterval(timer);
-    };
-  }, [page, history, anchor]);
+      followAttempts.current++;
+      inFlight.current=true;
+      try{
+        const p=await history(0,Math.min(200,AUTO_FOLLOW_LIMIT-page.items.length),{after:page.latestCursor});
+        if(current && p.items.length && p.latestCursor>page.latestCursor){
+          setPage(old=>old && {...old,items:merge(old.items,p.items),latestCursor:p.latestCursor,hasNewer:p.hasNewer});
+        }
+      }catch{
+        if(current)setFollowPaused(true);
+      }finally{
+        if(current)inFlight.current=false;
+      }
+    },2000);
+    return ()=>{current=false;clearInterval(timer);};
+  },[page,history,waiting,atLimit,followPaused]);
   return (
     <>
       <style>{"::highlight(activity-search) { background-color: #facc15; color: #171717; }"}</style>
@@ -259,7 +270,10 @@ export function SourceTranscript({
             />
             </ActivitySearchPositionProvider>
           )}
-          {page?.hasNewer && (
+          {waiting && (followPaused || atLimit) && <p className="text-xs text-muted-foreground" role="status">
+            自动读取已暂停，当前窗口内尚未找到对应回执。
+          </p>}
+          {(page?.hasNewer || (waiting && (followPaused || atLimit))) && (
             <Button variant="outline" size="sm" disabled={busy} onClick={() => void more("after")}>
               加载后续消息
             </Button>

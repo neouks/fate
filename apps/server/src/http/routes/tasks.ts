@@ -7,6 +7,7 @@ import {pendingHumanInputTaskIDs} from '../../db/human-input.js';
 import {requireTaskGoal} from "../../agent/task-goal.js";
 import { taskProfiles } from "../../db/task-profiles.js";
 import {assetContextCTE} from '../../db/asset-query.js';
+import {readAssetRefPage} from '../../db/graph-browse.js';
 import {registerOperationRoutes} from './operations.js';
 import {executionSnapshot,executionSnapshots} from '../../engine/coordinator.js';
 import {prepareAttachments,validateAttachmentRefs} from "../../evidence/attachments.js";
@@ -447,9 +448,11 @@ export function registerTaskRoutes(app: FastifyInstance): void {
   // GET /api/tasks/:id/asset-refs?asset_id= — 某资产在本任务探索图里的意图/事实/发现引用。
   app.get("/api/tasks/:id/asset-refs", async (req, reply) => {
     const taskID = Number((req.params as { id: string }).id);
-    const expID = await taskExploration(taskID);
-    const assetID = Number((req.query as Record<string, unknown>)["asset_id"]);
-    if (!Number.isInteger(assetID) || assetID <= 0) return reply.code(400).send({ error: "缺少或无效的 asset_id" });
+    await taskExploration(taskID);
+    const query = req.query as Record<string, unknown>;
+    const assetID = Number(query.asset_id);
+    if (!Number.isSafeInteger(assetID) || assetID <= 0) return reply.code(400).send({ error: "缺少或无效的 asset_id" });
+    if (query.view === "page") return readAssetRefPage(app.db, taskID, assetID, query);
     const rows = await app.db.query(
       `WITH ${assetContextCTE} SELECT n.id,n.kind,n.state,c.task_id source_task_id,c.task_id<>$1 inherited,
        COALESCE(NULLIF(n.payload->>'summary',''),NULLIF(n.payload->>'text',''),'') summary

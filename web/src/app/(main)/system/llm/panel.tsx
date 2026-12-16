@@ -755,7 +755,7 @@ function ProfileSheet({
               <Input id="p-max-tokens" type="number" min={1} step={1} value={maxTokens}
                 onChange={event => setMaxTokens(event.target.value)} placeholder="输入 token 数" />
             </div>}
-            <p className="text-muted-foreground text-xs">普通请求默认最多 8,192 token，检测值较小时取较小值。检测值表示模型能力，不会自动扩大默认预算；摘要等专用请求可单独设限。自定义上限约束所有请求。上下文窗口与输出预算分别设置。</p>
+            <p className="text-muted-foreground text-xs">未自定义时，关闭思考的请求默认最多 8,192 token；启用思考（含 DeepSeek 默认思考）时，最多为上下文窗口的四分之一，且不超过 32,768 token，供推理和正文共同使用。摘要最多 8,192 token。检测值较小时取较小值，自定义上限约束所有请求。</p>
             <div className="flex flex-col items-stretch gap-4 border-t pt-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="grid gap-0.5">
                 <Label className="text-sm">上限字段名</Label>

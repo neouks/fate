@@ -771,7 +771,7 @@ function NodeDetailSheet({
                 )}
 
                 {node.payload_preview && taskId ? (
-                  <GraphNodeReader key={node.id} taskID={taskId} nodeID={node.id} />
+                  <GraphNodeReader key={JSON.stringify([taskId,node.id,node.version])} taskID={taskId} nodeID={node.id} nodeVersion={node.version} />
                 ) : (
                   <section className="border-t pt-3">
                     <div className="mb-1.5 flex items-center justify-between">
@@ -798,6 +798,7 @@ function NodeDetailSheet({
 // caller's graph doesn't jump); click a node to open its detail drawer.
 function ExplorationGraphInner({
   focusNodeId,
+  focusRequest,
   taskId,
   nodes,
   edges,
@@ -806,6 +807,7 @@ function ExplorationGraphInner({
 }: {
   taskId?: string;
   focusNodeId?: string | null;
+  focusRequest?: number;
   nodes: TaskNode[];
   edges: Edge[];
   relationMode: "all" | "backbone";
@@ -904,29 +906,22 @@ function ExplorationGraphInner({
       }),
     [backboneEdges, activeNodeId, hoverTrail, sourceOffsets, highlightedEdges, hoveredEdgeId],
   );
-  const nodeFocus = focusNodeId,
-    lastFocus = React.useRef("");
-  React.useEffect(() => {
-    if (!nodeFocus) {
-      lastFocus.current = "";
-      return;
+  // The full canvas already owns the node preview. Opening an extra legacy
+  // detail request here can overwrite a newer selection after polling.
+  const lastFocus=React.useRef("");
+  React.useEffect(()=>{
+    if(!focusNodeId){lastFocus.current="";return;}
+    const focusKey=JSON.stringify([taskId,focusNodeId,focusRequest]);
+    if(lastFocus.current===focusKey)return;
+    const node=nodesById.get(focusNodeId);
+    if(node){
+      lastFocus.current=focusKey;
+      setSelected(node);
     }
-    if (!taskId || lastFocus.current === `${taskId}:${nodeFocus}`) return;
-    const abort = new AbortController();
-    api
-      .explorationNodeDetail(taskId, nodeFocus, 0, 0, abort.signal)
-      .then((r) => {
-        lastFocus.current = `${taskId}:${nodeFocus}`;
-        setSelected(r.node);
-      })
-      .catch(() => {
-        // The selected node may disappear while the graph refreshes.
-      });
-    return () => abort.abort();
-  }, [taskId, nodeFocus]);
+  },[taskId,focusNodeId,focusRequest,nodesById]);
 
   React.useEffect(() => {
-    setSelected((cur) => (cur ? (nodesById.get(cur.id) ?? cur) : cur));
+    setSelected(cur=>cur?nodesById.get(cur.id)??null:null);
     const linked = new Set(backboneEdges.flatMap((edge) => [edge.src, edge.dst]));
     const mainNodes = viewNodes.filter(
       (node) => linked.has(node.id) || (node.type !== "digest" && node.type !== "hint"),
@@ -1068,7 +1063,7 @@ function ExplorationGraphInner({
       </ReactFlow>
       <NodeDetailSheet
         taskId={taskId}
-        node={selected}
+        node={selected ? nodesById.get(selected.id) ?? null : null}
         nodesById={nodesById}
         edges={edges}
         onSelect={setSelected}
@@ -1082,6 +1077,7 @@ function ExplorationGraphInner({
 // tab (full graph, polled) and the finding lineage view (origin→finding subgraph).
 export function ExplorationGraph({
   focusNodeId,
+  focusRequest,
   taskId,
   nodes,
   edges,
@@ -1093,6 +1089,7 @@ export function ExplorationGraph({
   edges: Edge[];
   taskId?: string;
   focusNodeId?: string | null;
+  focusRequest?: number;
   relationMode?: "all" | "backbone";
   className?: string;
   emptyHint?: string;
@@ -1102,6 +1099,7 @@ export function ExplorationGraph({
       <ReactFlowProvider>
         <ExplorationGraphInner
           focusNodeId={focusNodeId}
+          focusRequest={focusRequest}
           taskId={taskId}
           nodes={nodes}
           edges={edges}

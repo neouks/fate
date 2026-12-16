@@ -439,6 +439,7 @@ export interface CoverageGraphData {
 
 // 某资产在本任务探索图里关联到的意图/事实/发现（覆盖图节点抽屉用）。
 export interface CoverageAssetRef {
+  summary_truncated?: boolean;
   id: number;
   kind: string;
   state: string;
@@ -447,6 +448,8 @@ export interface CoverageAssetRef {
   inherited?: boolean;
 }
 export interface CoverageAssetRefs {
+  revision: string;
+  next_before: string | null;
   intents: CoverageAssetRef[];
   facts: CoverageAssetRef[];
   findings: CoverageAssetRef[];
@@ -534,6 +537,7 @@ export type HintState = "active" | "consumed";
 export type ExploreRel = "spawns" | "derived_from" | "yields" | "proves" | "covers";
 
 export interface TaskNode {
+  blocked_reason?: string;
   fact_count?: number;
   outcome_summary?: string;
   broadcast_ts?: string;
@@ -1160,6 +1164,7 @@ export interface Settings {
   global_worker_limit?: number; // 全部任务共享的 Worker 槽位（默认20）；下一次领取生效
   planner_context_budget_tokens?: number; // 压缩阈值，0 使用 PI 自动压缩
   worker_total_token_limit?: number; // 每个 Worker 意图的累计输入与输出，0 表示不限
+  worker_cache_read_budget_percent?: number; // 已确认缓存读取占执行预算的比例，默认 0%，真实统计保留
   worker_context_budget_tokens?: number; // 压缩阈值，0 使用 PI 自动压缩
   // 任务并发上限:同时「运行中」的任务数上限。关闭=不限;开启后新建任务超限则排队,有空位自动启动。
   task_concurrency_enabled?: boolean; // 默认 false
@@ -1211,7 +1216,7 @@ export interface LLMProfile {
   pool_exclude?: boolean;
   // true（默认）= 流式(SSE) | false = 真·非流式(stream:false，一次性返回)。
   streaming?: boolean;
-  // 单次回复的输出上限(token)。0 = 不发送该字段，由服务端默认值决定。
+  // 单次回复的输出上限(token)。0 = 使用平台按思考模式设置的默认预算。
   // 注意与 context_window_k 区分：后者是模型总容量，只在本地用于压缩阈值。
   max_tokens?: number;
   detected_max_tokens?: number;

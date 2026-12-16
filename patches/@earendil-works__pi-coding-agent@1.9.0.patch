@@ -1,8 +1,8 @@
 diff --git a/README.md b/README.md
-index 90609b6..7dd2751 100644
+index 90609b6..3e1afe1 100644
 --- a/README.md
 +++ b/README.md
-@@ -97,3 +97,8 @@ MIT
+@@ -97,3 +97,12 @@ MIT
  ### Forks and the Google AI Ultra plan sign-in
  
  pi's Google AI Ultra plan sign-in uses a Google OAuth client that Google approved for pi only (`PI_GOOGLE_AI_ULTRA_CLIENT` in [`packages/coding-agent/src/core/client-identity.ts`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/client-identity.ts)). Forks and other apps built on pi's packages must register their own Google OAuth client and replace pi's. `@earendil-works/pi-ai` ships no client; see [OAuth Providers](https://github.com/earendil-works/pi/blob/main/packages/ai/README.md#oauth-providers) in its README.
@@ -11,6 +11,10 @@ index 90609b6..7dd2751 100644
 +### Fate compatibility patch: bounded aggregate run results
 +
 +When a host explicitly selects `session.agent.runHistoryMode = "last-turn"`, the core retains the final turn in `agent_end.messages`. Extensions receive `agent_end.runHistory` including the exact omitted message count. Original per-message events and SessionManager persistence are unchanged; consumers requiring the full transcript must read the session, not mistake the event tail for a complete run. The SDK default remains `"all"`.
++
++### Fate compatibility patch: bounded summaries
++
++Serialize text receipts in full. Large transcripts are summarized in bounded UTF-8 chunks and merged before commit. Serialize text receipts in full. Large transcripts are summarized in bounded UTF-8 chunks and merged before commit. Serialize text receipts in full. Large transcripts are summarized in bounded UTF-8 chunks and merged before commit. Native summaries receive a compact checkpoint target. A length-truncated summary gets at most one additional summarization cycle with a smaller target and the original input. If that also truncates, one bounded fallback summarizes two source fragments and merges their complete summaries. All requests use the same metered stream, cancellation, retry policy and request admission guard; no tool execution is replayed. The output cap is unchanged, usage is combined for the saved checkpoint, and an incomplete summary is never persisted.
 diff --git a/dist/core/agent-session.d.ts b/dist/core/agent-session.d.ts
 index ee7b3d9..2494cf4 100644
 --- a/dist/core/agent-session.d.ts
@@ -37,6 +41,251 @@ index 0be74a1..4562f9f 100644
          }
          else if (event.type === "turn_start") {
              const extensionEvent = {
+diff --git a/dist/core/compaction/compaction.d.ts b/dist/core/compaction/compaction.d.ts
+--- a/dist/core/compaction/compaction.d.ts
++++ b/dist/core/compaction/compaction.d.ts
+@@ -104,7 +104,7 @@
+  * the whole compaction on the first attempt. Deterministic errors and aborts return
+  * immediately (see {@link retryAssistantCall}).
+  */
+-export declare function completeSummarization(model: Model<any>, context: TranscriptContext, options: SimpleStreamOptions, streamFn?: StreamFn, retry?: RetryPolicy, callbacks?: RetryCallbacks): Promise<AssistantMessage>;
++export declare function completeSummarization(model: Model<any>, context: TranscriptContext, options: SimpleStreamOptions, streamFn?: StreamFn, retry?: RetryPolicy, callbacks?: RetryCallbacks, toolTranscript?: string): Promise<AssistantMessage>;
+ /**
+  * Generate a summary of the conversation using the LLM.
+  * If previousSummary is provided, uses the update prompt to merge.
+diff --git a/dist/core/compaction/compaction.js b/dist/core/compaction/compaction.js
+--- a/dist/core/compaction/compaction.js
++++ b/dist/core/compaction/compaction.js
+@@ -461,6 +461,9 @@
+     if (response.stopReason === "length") {
+         return `${label} failed: generation hit the token cap and the summary is incomplete`;
+     }
++    if (response.stopReason !== "stop" || !contentText(response.content).trim()) {
++        return `${label} failed: no complete text checkpoint (${response.stopReason})`;
++    }
+     return undefined;
+ }
+ function createSummarizationOptions(model, apiKey, headers, env, signal, thinkingLevel, sessionId) {
+@@ -469,6 +472,30 @@
+         options.reasoning = thinkingLevel;
+     }
+     return options;
++}
++// Count UTF-8 bytes as a conservative bound for untrusted mixed-language
++// receipts. The platform meters actual tokens separately on each request.
++function splitTranscript(text, maxBytes) {
++    if (Buffer.byteLength(text) > maxBytes * 8)
++        throw new Error("会话压缩失败：完整回执超过 8 段输入预算，未写入部分摘要");
++    const data = Buffer.from(text);
++    const parts = [];
++    let start = 0;
++    while (start < data.length) {
++        if (parts.length === 8)
++            throw new Error("会话压缩失败：完整回执超过 8 段输入预算，未写入部分摘要");
++        let end = Math.min(start + maxBytes, data.length);
++        if (end < data.length) {
++            const newline = data.subarray(start, end).lastIndexOf(10) + start;
++            if (newline >= start + maxBytes * 0.9)
++                end = newline + 1;
++            while ((data[end] & 0xc0) === 0x80)
++                end--;
++        }
++        parts.push(data.toString("utf8", start, end));
++        start = end;
++    }
++    return parts;
+ }
+ /**
+  * Shared choke point for every compaction/branch-summary summarization call. Wraps the
+@@ -477,7 +504,7 @@
+  * the whole compaction on the first attempt. Deterministic errors and aborts return
+  * immediately (see {@link retryAssistantCall}).
+  */
+-export async function completeSummarization(model, context, options, streamFn, retry, callbacks) {
++export async function completeSummarization(model, context, options, streamFn, retry, callbacks, toolTranscript) {
+     // Avoid cache writes for one-off summaries. Reuse caller-supplied routing when available;
+     // callers without a session ID, including branch summaries, receive a fresh routing ID.
+     const requestOptions = {
+@@ -485,10 +512,78 @@
+         cacheRetention: "none",
+         sessionId: options.sessionId ?? uuidv7(),
+     };
+-    const produce = async () => streamFn
+-        ? (await streamFn(model, context, requestOptions)).result()
+-        : completeSimple(model, context, requestOptions);
+-    return retryAssistantCall(produce, retry, requestOptions.signal, callbacks);
++    if (toolTranscript)
++        requestOptions.maxTokens = Math.min(model.maxTokens, options.maxTokens ?? 8192, Math.max(1, Math.floor((model.contextWindow || 128000) / 3)));
++    const targetTokens = Math.max(1, Math.floor(Math.min(model.maxTokens, requestOptions.maxTokens ?? 8192) / 4));
++    const produce = async (shorter, source = context) => {
++        const instruction = `${shorter ? "The previous summary was truncated. Rewrite a shorter complete checkpoint from the original input. " : ""}Keep the complete summary within ${shorter ? Math.max(1, Math.floor(targetTokens / 2)) : targetTokens} tokens. Preserve essential goals, constraints, decisions, pending work and exact references. Merge resolved details; omit repeated logs and long verbatim excerpts. Do not continue the task.`;
++        const bounded = { ...source, messages: [...source.messages,
++            { role: "user", content: [{ type: "text", text: instruction }], timestamp: 0 }] };
++        return streamFn
++            ? (await streamFn(model, bounded, requestOptions)).result()
++            : completeSimple(model, bounded, requestOptions);
++    };
++    const inputText = context.messages.filter(message => message.role !== "system")
++        .map(message => contentText(message.content)).join("\n\n");
++    // Include previous checkpoints, custom instructions, system prompt and
++    // output reservation. Keep the native path unchanged without tool results.
++    const reserved = requestOptions.maxTokens ?? 8192;
++    const inputBudget = (model.contextWindow || 128000) - reserved - Buffer.byteLength(SUMMARIZATION_SYSTEM_PROMPT) - 1024;
++    const oversized = toolTranscript && Buffer.byteLength(inputText) > inputBudget;
++    let usage;
++    const run = async (shorter, source) => {
++        requestOptions.signal?.throwIfAborted();
++        const result = await retryAssistantCall(() => produce(shorter, source), retry, requestOptions.signal, callbacks);
++        usage = usage ? combineUsage(usage, result.usage) : result.usage;
++        return { ...result, usage };
++    };
++    let fragments;
++    if (oversized) {
++        if (inputBudget < 512 || !inputText.includes(toolTranscript))
++            throw new Error("会话压缩失败：摘要没有可用的回执输入空间");
++        // Only partition the conversation. Apply the original summary format,
++        // previous summary and host-supplied instructions once at merge time.
++        fragments = splitTranscript(toolTranscript, inputBudget);
++    }
++    else {
++        const response = await run(false, context);
++        if (response.stopReason !== "length" || requestOptions.signal?.aborted)
++            return response;
++        const shorter = await run(true, context);
++        if (shorter.stopReason !== "length" || requestOptions.signal?.aborted || inputText.length < 2)
++            return shorter;
++        let midpoint = Math.floor(inputText.length / 2);
++        const newline = inputText.lastIndexOf("\n", midpoint);
++        if (newline > midpoint / 2) midpoint = newline + 1;
++        else if (inputText.charCodeAt(midpoint) >= 0xDC00 && inputText.charCodeAt(midpoint) <= 0xDFFF) midpoint++;
++        fragments = [inputText.slice(0, midpoint), inputText.slice(midpoint)];
++    }
++    // New input partitions have not had a length recovery yet. Allow just
++    // one shorter rewrite per partition/merge. Never recursively repartition.
++    const summarize = async (prompt) => {
++        const source = buildSummarizationContext(prompt);
++        const first = await run(!oversized, source);
++        if (!oversized || first.stopReason !== "length" || requestOptions.signal?.aborted)
++            return first;
++        return run(true, source);
++    };
++    const summaries = [];
++    for (const [index, fragment] of fragments.entries()) {
++        const prompt = `Summarize source fragment ${index + 1}/${fragments.length}. It may start or end inside a message. Preserve explicit constraints, unresolved work and references; do not infer missing content.\n<source-fragment>\n${fragment}\n</source-fragment>`;
++        const part = await summarize(prompt);
++        if (part.stopReason !== "stop" || part.content.some(block => block.type === "toolCall") || !contentText(part.content).trim())
++            return { ...part, stopReason: part.stopReason === "stop" ? "error" : part.stopReason,
++                errorMessage: part.errorMessage ?? "Fragment summarization did not produce a complete text checkpoint" };
++        summaries.push(contentText(part.content));
++    }
++    const merge = `Merge these complete fragment summaries into one concise checkpoint. Preserve constraints, decisions, pending work and exact references from all fragments; do not continue the task.\n<fragment-summaries>\n${summaries.join("\n\n---\n\n")}\n</fragment-summaries>`;
++    const mergeText = oversized ? inputText.replace(toolTranscript, () => merge) : merge;
++    if (oversized && Buffer.byteLength(mergeText) > inputBudget)
++        throw new Error("会话压缩失败：分段摘要合并超出输入预算，未保存部分摘要");
++    const merged = await summarize(mergeText);
++    if (merged.stopReason === "stop" && !contentText(merged.content).trim())
++        return { ...merged, stopReason: "error", errorMessage: "Merged summarization produced an empty checkpoint" };
++    return merged;
+ }
+ /**
+  * Generate a summary of the conversation using the LLM.
+@@ -532,7 +627,8 @@
+     }
+     promptText += basePrompt;
+     const completionOptions = createSummarizationOptions(model, apiKey, headers, env, signal, thinkingLevel, sessionId);
+-    const response = await completeSummarization(model, buildSummarizationContext(promptText), completionOptions, streamFn, retry, callbacks);
++    const response = await completeSummarization(model, buildSummarizationContext(promptText), completionOptions, streamFn, retry, callbacks,
++        llmMessages.some(message => message.role === "toolResult") ? conversationText : undefined);
+     const failure = getSummarizationFailure(response, "Summarization");
+     if (failure) {
+         throw new Error(failure);
+@@ -723,7 +819,8 @@
+         firstKeptEntryId,
+         tokensBefore,
+         usage: summaryUsage,
+-        details: { readFiles, modifiedFiles },
++        // Host archive check runs after generation but before either native append.
++        details: { readFiles, modifiedFiles, ...await preparation.verifyArchive?.(summary, firstKeptEntryId) },
+     };
+ }
+ /**
+@@ -736,7 +833,8 @@
+     if (customInstructions) {
+         promptText = `${promptText}\n\nAdditional focus: ${customInstructions}`;
+     }
+-    const response = await completeSummarization(model, buildSummarizationContext(promptText), createSummarizationOptions(model, apiKey, headers, env, signal, thinkingLevel, sessionId), streamFn, retry, callbacks);
++    const response = await completeSummarization(model, buildSummarizationContext(promptText), createSummarizationOptions(model, apiKey, headers, env, signal, thinkingLevel, sessionId), streamFn, retry, callbacks,
++        llmMessages.some(message => message.role === "toolResult") ? conversationText : undefined);
+     const failure = getSummarizationFailure(response, "Turn prefix summarization");
+     if (failure) {
+         throw new Error(failure);
+@@ -749,4 +847,4 @@
+         usage: response.usage,
+     };
+ }
+-//# sourceMappingURL=compaction.js.map
+\ No newline at end of file
++//# sourceMappingURL=compaction.js.map
+diff --git a/dist/core/compaction/utils.d.ts b/dist/core/compaction/utils.d.ts
+--- a/dist/core/compaction/utils.d.ts
++++ b/dist/core/compaction/utils.d.ts
+@@ -31,8 +31,7 @@
+  * This prevents the model from treating it as a conversation to continue.
+  * Call convertToLlm() first to handle custom message types.
+  *
+- * Tool results are truncated to keep the summarization request within
+- * reasonable token budgets. Full content is not needed for summarization.
++ * Keep tool text intact. The summary caller budgets the entire transcript.
+  *
+  * Thinking is omitted. Providers return summaries of the real reasoning, and
+  * replayed thinking is often not part of the model's live context: for example,
+diff --git a/dist/core/compaction/utils.js b/dist/core/compaction/utils.js
+--- a/dist/core/compaction/utils.js
++++ b/dist/core/compaction/utils.js
+@@ -2,7 +2,6 @@
+  * Shared utilities for compaction and branch summarization.
+  */
+ import { contentText } from "@earendil-works/pi-ai";
+-import { sliceHead } from "../tools/truncate.js";
+ export function createFileOps() {
+     return {
+         read: new Set(),
+@@ -79,25 +78,12 @@
+ // ============================================================================
+ // Message Serialization
+ // ============================================================================
+-/** Maximum characters for a tool result in serialized summaries. */
+-const TOOL_RESULT_MAX_CHARS = 2000;
+-/**
+- * Truncate text to a maximum character length for summarization.
+- * Keeps the beginning and appends a truncation marker.
+- */
+-function truncateForSummary(text, maxChars) {
+-    if (text.length <= maxChars)
+-        return text;
+-    const truncatedChars = text.length - maxChars;
+-    return `${sliceHead(text, maxChars)}\n\n[... ${truncatedChars} more characters truncated]`;
+-}
+ /**
+  * Serialize LLM messages to text for summarization.
+  * This prevents the model from treating it as a conversation to continue.
+  * Call convertToLlm() first to handle custom message types.
+  *
+- * Tool results are truncated to keep the summarization request within
+- * reasonable token budgets. Full content is not needed for summarization.
++ * Keep tool text intact. The summary caller budgets the entire transcript.
+  *
+  * Thinking is omitted. Providers return summaries of the real reasoning, and
+  * replayed thinking is often not part of the model's live context: for example,
+@@ -134,7 +120,7 @@
+         else if (msg.role === "toolResult") {
+             const content = contentText(msg.content, "");
+             if (content) {
+-                parts.push(`[Tool result]: ${truncateForSummary(content, TOOL_RESULT_MAX_CHARS)}`);
++                parts.push(`[Tool result]: ${content}`);
+             }
+         }
+     }
 diff --git a/dist/core/extensions/types.d.ts b/dist/core/extensions/types.d.ts
 index 0f5e4d7..d9b6125 100644
 --- a/dist/core/extensions/types.d.ts

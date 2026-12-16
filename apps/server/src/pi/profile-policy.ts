@@ -38,9 +38,12 @@ export function profilePolicy(p: ProfilePolicyInput) {
   const capability=(p.detectedMaxTokens??0)>0?p.detectedMaxTokens!:null;
   const outputCeiling=p.maxTokens>0?Math.min(p.maxTokens,capability??p.maxTokens):capability;
   // A catalogue capability is a ceiling, never a business output budget.
-  const defaultBudget=p.maxTokens>0?p.maxTokens:8192;
+  const contextWindow=p.contextWindowK > 0 ? p.contextWindowK * 1000 : 128_000;
+  // Reasoning and visible output share the provider's completion allowance.
+  // An automatic reasoning profile needs room for both; explicit caps still win.
+  const defaultBudget=p.maxTokens>0?p.maxTokens:level==='off'?8192:Math.min(32768,Math.floor(contextWindow/4));
   return {version:'profile-v3', deepseek, mode, effort, level:level as 'off'|'minimal'|'low'|'medium'|'high'|'xhigh',
-    contextWindow:p.contextWindowK > 0 ? p.contextWindowK * 1000 : 128_000,
+    contextWindow,
     outputLimit:Math.min(defaultBudget,outputCeiling??defaultBudget),outputCeiling,
     application:'next_session', rateScope:'profile', legacyThinking:legacy};
 }

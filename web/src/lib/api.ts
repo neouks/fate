@@ -418,7 +418,8 @@ export const api = {
   taskProfiles: (id: string, page: number, limit: number, signal?: AbortSignal, revision?: string) =>
     get<import("./types").TaskProfilesPage | {unchanged: true; revision: string}>(`/tasks/${id}/profiles?page=${page}&limit=${limit}${revision ? `&revision=${encodeURIComponent(revision)}` : ""}`, { signal }),
   // 某资产在本任务里关联的意图 / 事实 / 发现（覆盖图节点抽屉用）。
-  taskAssetRefs: (id: string, assetId: number) => get<CoverageAssetRefs>(`/tasks/${id}/asset-refs?asset_id=${assetId}`),
+  taskAssetRefs: (id: string, assetId: number, revision: string, before: string, signal: AbortSignal) =>
+    get<CoverageAssetRefs>(`/tasks/${id}/asset-refs?${new URLSearchParams({view:"page",asset_id:String(assetId),revision,before})}`,{signal}),
 
   // ---- workspace file manager (workDir) ----
   workspaceUpload: async (dir: string, files: File[]) => {
@@ -451,7 +452,7 @@ export const api = {
   },
 
   // ---- assets ----
-  assetDetail: (id:number,taskId:string) => get<{assets:Asset[]}>(`/assets?task_id=${encodeURIComponent(taskId)}&id=${id}&limit=1`).then(r=>r.assets[0]),
+  assetDetail: (id:number,taskId:string,signal?:AbortSignal) => get<{assets:Asset[]}>(`/assets?task_id=${encodeURIComponent(taskId)}&id=${id}&limit=1`,{signal}).then(r=>r.assets[0]),
   // Server-side paginated: pass limit/offset, get back the page + full match total.
   assets: (type = "", limit = 50, offset = 0) =>
     get<{ count: number; total: number; assets: Asset[] }>(`/assets?type=${type}&limit=${limit}&offset=${offset}`).then(
@@ -925,7 +926,7 @@ export const api = {
     priority?: number; // 轮询顺位，越大越先用
     pool_exclude?: boolean; // true=不作为故障转移目标
     streaming?: boolean; // true(默认)=流式 | false=非流式
-    max_tokens?: number; // 单次回复输出上限；0=不发送，由服务端默认值决定
+    max_tokens?: number; // 单次回复输出上限；0=使用平台按思考模式设置的默认预算
     detected_max_tokens?: number;
     max_tokens_field?: string; // ""=max_tokens(默认) | "max_completion_tokens"（仅 openai 格式）
     session_header_key?: string; // 非空=每次请求带该 HTTP 头，头值=当前会话 session id；""=不发送

@@ -18,13 +18,14 @@ export function GraphTab({ taskId, active = true }: { taskId: string; active?: b
   const focus = useSearchParams().get("node");
   const [input, setInput] = React.useState("");
   const [selected, setSelected] = React.useState<string | null>(null);
+  const [focusRequest,requestFocus] = React.useReducer((n:number)=>n+1,0);
   const [searchError, setSearchError] = React.useState("");
   const [refresh, setRefresh] = React.useState(0);
   React.useEffect(() => {
     setInput("");
     setSelected(focus);
     setSearchError("");
-  }, [focus]);
+  }, [focus,taskId]);
   const { graph, error, busy } = useGraphFull(taskId, active, refresh);
   const backboneCount = React.useMemo(() => (graph ? graphBackboneEdges(graph.nodes, graph.edges).length : 0), [graph]);
 
@@ -43,6 +44,7 @@ export function GraphTab({ taskId, active = true }: { taskId: string; active?: b
       );
     if (match) {
       setSelected(match.id);
+      requestFocus();
       setSearchError("");
     } else setSearchError("没有匹配的节点");
   };
@@ -110,6 +112,9 @@ export function GraphTab({ taskId, active = true }: { taskId: string; active?: b
           </TooltipProvider>
         </div>
       </div>
+      {graph && selected && !graph.nodes.some(n=>n.id===selected) && (
+        <Alert variant="notice" className="m-3 w-auto"><AlertDescription>节点已移除或不在当前任务可见范围内。</AlertDescription></Alert>
+      )}
       {searchError && (
         <Alert variant="destructive" className="m-3 w-auto">
           <AlertDescription>{searchError}</AlertDescription>
@@ -125,6 +130,7 @@ export function GraphTab({ taskId, active = true }: { taskId: string; active?: b
           taskId={taskId}
           relationMode="backbone"
           focusNodeId={selected}
+          focusRequest={focusRequest}
           nodes={graph.nodes}
           edges={graph.edges}
           className="h-[min(72vh,900px)] min-h-[480px] rounded-none border-0"

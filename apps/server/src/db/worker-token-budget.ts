@@ -1,10 +1,19 @@
 import type {Database} from './index.js';
-import {CANONICAL_USAGE_CTE, USAGE_SUM_SQL, type UsageScope} from './usage-ledger.js';
+import {CANONICAL_USAGE_CTE, USAGE_SUM_SQL, MEASURED_CACHE_READ_SQL, type UsageScope} from './usage-ledger.js';
 
 export const WORKER_TOKEN_LIMIT = 'worker_total_token_limit';
+export const WORKER_CACHE_READ_PERCENT = 'worker_cache_read_budget_percent';
 export const TOKEN_LIMIT_REACHED = 'Worker 累计 token 额度已达到';
 export const TOKEN_USAGE_UNCERTAIN = 'Worker 累计 token 用量待核对';
 export const UNSETTLED_WORKER_USAGE = '先前请求尚未结算或缺少完整用量';
+
+export async function workerCacheReadPercent(db:Database){
+  const raw=await db.platform().getSetting(WORKER_CACHE_READ_PERCENT);
+  if(raw===null)return 0;
+  if(!/^\d+$/.test(raw)||!Number.isSafeInteger(Number(raw))||Number(raw)>100)
+    throw new Error(TOKEN_USAGE_UNCERTAIN+'：缓存读取计入比例必须为 0–100 的整数');
+  return Number(raw);
+}
 
 export async function workerTokenLimit(db: Database) {
   const raw = await db.platform().getSetting(WORKER_TOKEN_LIMIT);
@@ -22,6 +31,10 @@ export interface WorkerTokenBudget {
   closing: boolean;
   /** Conservative extra budget held for failed/aborted requests; not measured usage. */
   unverifiedReserve?: number;
+  /** Raw accounting stays unchanged; only verified cache reads are discounted. */
+  measured?:number;
+  cacheReadPercent?:number;
+  cacheReadDiscount?:number;
 }
 
 /** Reserve 10%, or three full requests for writeback/compaction with large contexts.
@@ -30,14 +43,15 @@ export async function readWorkerTokenBudget(tx: Database, scope: UsageScope & {r
   if (scope.role !== 'worker' || !scope.intentID || !scope.taskID) return;
   const limit = await workerTokenLimit(tx);
   if (limit === 0) return;
+  const cacheReadPercent=await workerCacheReadPercent(tx);
   const ledger = CANONICAL_USAGE_CTE.replace('/* usage_scope */', 'WHERE task_id=$1 AND intent_id=$2');
-  const {rows: [row]} = await tx.query<{input_tokens: string; output_tokens: string; pending_calls: string; uncertain: string; unverified_reserve:string}>(`WITH ${ledger}, bounded AS (
+  const {rows: [row]} = await tx.query<{input_tokens: string; output_tokens: string; pending_calls: string; uncertain: string; unverified_reserve:string; verified_cache_read:string}>(`WITH ${ledger}, bounded AS (
     SELECT *, CASE WHEN source='provider' AND status IN ('failed','aborted') AND NOT history_gap
       AND jsonb_typeof(usage->'_budget_ceiling')='number'
       AND (usage->>'_budget_ceiling') ~ '^[1-9][0-9]{0,15}$'
       THEN CASE WHEN (usage->>'_budget_ceiling')::numeric<=9007199254740991 THEN (usage->>'_budget_ceiling')::bigint END END budget_ceiling
     FROM measured
-  ) SELECT ${USAGE_SUM_SQL},
+  ) SELECT ${USAGE_SUM_SQL},${MEASURED_CACHE_READ_SQL} verified_cache_read,
     COALESCE(sum(GREATEST(0,budget_ceiling-(CASE WHEN usage->>'_input_total_known'='true' THEN (usage->>'inputTotal')::bigint ELSE i+cr+cw END)-o))
       FILTER (WHERE quality NOT IN ('complete','not_sent')),0) unverified_reserve,
     count(*) FILTER (WHERE history_gap OR (quality NOT IN ('complete','not_sent') AND budget_ceiling IS NULL
@@ -45,13 +59,17 @@ export async function readWorkerTokenBudget(tx: Database, scope: UsageScope & {r
         AND (usage->'_known_fields') ? 'output',false)))) AS uncertain
     FROM bounded`, [scope.taskID, scope.intentID]);
   const unverifiedReserve=Number(row!.unverified_reserve??0);
-  const used = BigInt(row!.input_tokens) + BigInt(row!.output_tokens) + BigInt(row!.unverified_reserve??0);
+  const measured=BigInt(row!.input_tokens)+BigInt(row!.output_tokens);
+  // Integer floor on the discount rounds the charged budget up, never down.
+  const discount=BigInt(row!.verified_cache_read??0)*BigInt(100-cacheReadPercent)/100n;
+  const used = measured-discount+BigInt(row!.unverified_reserve??0);
   if (Number(row!.pending_calls) || Number(row!.uncertain)) {
     throw new Error(TOKEN_USAGE_UNCERTAIN + '：' + UNSETTLED_WORKER_USAGE);
   }
   const remaining = Math.max(0, limit - Number(used));
   const reserve = Math.min(limit, Math.max(Math.ceil(limit * 0.1), 3 * requestCeiling));
-  return {limit, used: Number(used), remaining, reserve, closing: remaining <= reserve + requestCeiling,unverifiedReserve};
+  return {limit, used: Number(used), remaining, reserve, closing: remaining <= reserve + requestCeiling,unverifiedReserve,
+    measured:Number(measured),cacheReadPercent,cacheReadDiscount:Number(discount)};
 }
 
 // Called inside the same transaction that inserts the running request. A concurrent

@@ -107,8 +107,9 @@ const KNOWN_CACHE_SQL=`input_semantics='exclusive_cache' AND
 // Both sums cover exactly the same requests. Unknown or unpaired counts may
 // still appear in usage totals but cannot enter either side of the hit rate.
 const CACHE_SAMPLE_FILTER=`${KNOWN_CACHE_SQL} AND cr<=(${TOTAL_INPUT_SQL})`;
+export const MEASURED_CACHE_READ_SQL=`COALESCE(sum(cr) FILTER(WHERE ${CACHE_SAMPLE_FILTER}),0)`;
 const CACHE_SAMPLE_SQL=`COALESCE(sum(${TOTAL_INPUT_SQL}) FILTER(WHERE ${CACHE_SAMPLE_FILTER}),0) cache_measured_input_tokens,
- COALESCE(sum(cr) FILTER(WHERE ${CACHE_SAMPLE_FILTER}),0) cache_measured_read_tokens`;
+ ${MEASURED_CACHE_READ_SQL} cache_measured_read_tokens`;
 
 export const USAGE_SUM_SQL=`count(DISTINCT task_id) tasks,count(*) FILTER(WHERE source<>'legacy_results') calls,
  COALESCE(sum(${TOTAL_INPUT_SQL}),0) input_tokens,

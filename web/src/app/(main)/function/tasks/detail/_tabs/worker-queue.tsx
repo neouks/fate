@@ -30,17 +30,25 @@ import { api } from "@/lib/api";
 import type { TaskNode } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-function isDispatched(node: TaskNode) {
+function queuePayload(node: TaskNode): Record<string, unknown> {
   try {
-    return JSON.parse(node.payload ?? "{}").dispatch_requested === true;
+    const value: unknown = node.payload;
+    const parsed: unknown = typeof value === "string" ? JSON.parse(value) : value;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
   } catch {
-    return false;
+    return {};
   }
+}
+function isDispatched(node: TaskNode) {
+  return queuePayload(node).dispatch_requested === true;
+}
+function needsReplanning(node: TaskNode) {
+  return queuePayload(node).needs_replanning === true;
 }
 type Queue = Awaited<ReturnType<typeof api.workerQueue>>;
 function titleOf(node: TaskNode) {
   try {
-    return String(JSON.parse(node.payload ?? "{}").summary ?? `Worker #${node.id}`).replace(
+    return String(queuePayload(node).summary ?? `Worker #${node.id}`).replace(
       /\s*[（(]等待运行[）)]\s*$/,
       "",
     );
@@ -100,12 +108,13 @@ function QueueRow({
       <div className="min-w-0">
         <div className="flex items-center gap-2">
           <span className="text-muted-foreground text-xs">#{node.id}</span>
-          <span role="img" aria-label="等待运行" title="等待运行" className="inline-flex text-muted-foreground">
+          <span role="img" aria-label={needsReplanning(node) ? "等待重新规划" : "等待运行"} title={needsReplanning(node) ? "等待重新规划" : "等待运行"} className="inline-flex text-muted-foreground">
             <ClockIcon className="size-3.5" aria-hidden="true" />
           </span>
         </div>
         <p className="break-words text-sm">{titleOf(node)}</p>
-        <Badge variant="secondary">{pending ? "待下发" : managed && !isDispatched(node) ? "待 Planner 评估" : "已准入·等待领取"}</Badge>
+        <Badge variant="secondary">{needsReplanning(node) ? "等待重新规划" : pending ? "待下发" : managed && !isDispatched(node) ? "待 Planner 评估" : "已准入·等待领取"}</Badge>
+        {needsReplanning(node) && <p className="mt-1 text-muted-foreground text-xs">{node.blocked_reason || "执行依据已变化或不可读，尚未启动 Worker。"}</p>}
       </div>
       {pending && (
         <Button size="sm" variant="outline" disabled={disabled} onClick={onDispatch}>
@@ -142,7 +151,7 @@ export function WorkerQueue({ taskId, disabled }: { taskId: string; disabled: bo
           setQueue(result);
           setSelected((ids) =>
             ids.filter((id) =>
-              result.items.some((n) => n.id === id && result.execution_mode === "manual" && !isDispatched(n)),
+              result.items.some((n) => n.id === id && result.execution_mode === "manual" && !isDispatched(n) && !needsReplanning(n)),
             ),
           );
           setError("");
@@ -255,7 +264,7 @@ export function WorkerQueue({ taskId, disabled }: { taskId: string; disabled: bo
               {queue.execution_mode === "manual" && (
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-muted-foreground text-sm">
-                    {queue.items.filter((n) => !isDispatched(n)).length} 个待下发 · 已选 {selected.length}
+                    {queue.items.filter((n) => !isDispatched(n) && !needsReplanning(n)).length} 个待下发 · 已选 {selected.length}
                   </span>
                   <Button
                     size="sm"
@@ -264,7 +273,7 @@ export function WorkerQueue({ taskId, disabled }: { taskId: string; disabled: bo
                     onClick={() =>
                       setSelected(
                         queue.items
-                          .filter((n) => !isDispatched(n))
+                          .filter((n) => !isDispatched(n) && !needsReplanning(n))
                           .slice(0, 50)
                           .map((n) => n.id),
                       )
@@ -297,7 +306,7 @@ export function WorkerQueue({ taskId, disabled }: { taskId: string; disabled: bo
                         index={index}
                         disabled={saving || disabled || !!error}
                         managed={queue.execution_mode !== "manual"}
-                        pending={queue.execution_mode === "manual" && !isDispatched(node)}
+                        pending={queue.execution_mode === "manual" && !isDispatched(node) && !needsReplanning(node)}
                         selected={selected.includes(node.id)}
                         onSelect={() =>
                           setSelected((ids) =>

@@ -16,6 +16,7 @@ type Draft = Record<ContextBudgetKey, string>;
 export function ContextBudgetCard() {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [workerLimit, setWorkerLimit] = useState("");
+  const [cachePercent,setCachePercent]=useState("0");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -29,6 +30,9 @@ export function ContextBudgetCard() {
       if (!Number.isSafeInteger(settings.worker_total_token_limit) || settings.worker_total_token_limit! < 0)
         throw new Error("服务未返回有效的 Worker 累计额度，请核对后端版本。");
       setWorkerLimit(String(settings.worker_total_token_limit));
+      const percent=settings.worker_cache_read_budget_percent;
+      if(!Number.isInteger(percent)||percent!<0||percent!>100)throw new Error("服务未返回有效的缓存预算比例，请核对后端版本。");
+      setCachePercent(String(percent));
       setDraft({ planner_context_budget_tokens: String(values.planner_context_budget_tokens / 1000), worker_context_budget_tokens: String(values.worker_context_budget_tokens / 1000) });
     } catch (error) {
       setLoadError((error as Error).message);
@@ -37,16 +41,17 @@ export function ContextBudgetCard() {
   useEffect(() => { void load(); }, [load]);
 
   const limitInvalid = !/^\d+$/.test(workerLimit) || !Number.isSafeInteger(Number(workerLimit));
-  const invalid = limitInvalid || (draft !== null && CONTEXT_BUDGET_KEYS.some(key => contextBudgetFromK(draft[key]) === null));
+  const cacheInvalid=!/^\d+$/.test(cachePercent)||Number(cachePercent)>100;
+  const invalid = limitInvalid || cacheInvalid || (draft !== null && CONTEXT_BUDGET_KEYS.some(key => contextBudgetFromK(draft[key]) === null));
   async function save() {
     if (!draft || invalid || loading || loadError) return;
-    const patch = { worker_total_token_limit: Number(workerLimit), planner_context_budget_tokens: contextBudgetFromK(draft.planner_context_budget_tokens)!, worker_context_budget_tokens: contextBudgetFromK(draft.worker_context_budget_tokens)! };
+    const patch = { worker_total_token_limit: Number(workerLimit),worker_cache_read_budget_percent:Number(cachePercent), planner_context_budget_tokens: contextBudgetFromK(draft.planner_context_budget_tokens)!, worker_context_budget_tokens: contextBudgetFromK(draft.worker_context_budget_tokens)! };
     setSaving(true);
     setSaved(false);
     try {
       const settings = await api.setSettings(patch);
       const confirmed = readContextBudgets(settings);
-      if (settings.worker_total_token_limit !== patch.worker_total_token_limit || CONTEXT_BUDGET_KEYS.some(key => confirmed[key] !== patch[key])) throw new Error("服务端未确认保存值，请刷新后核对。");
+      if (settings.worker_total_token_limit !== patch.worker_total_token_limit || settings.worker_cache_read_budget_percent!==patch.worker_cache_read_budget_percent || CONTEXT_BUDGET_KEYS.some(key => confirmed[key] !== patch[key])) throw new Error("服务端未确认保存值，请刷新后核对。");
       setSaved(true);
       toast.success("预算设置已保存");
     } catch (error) { toast.error(`保存失败：${(error as Error).message}`); }
@@ -83,8 +88,16 @@ export function ContextBudgetCard() {
             disabled={loading || saving || !!loadError} aria-invalid={draft !== null && limitInvalid}
             aria-describedby="worker-total-token-help"
             onChange={event => { setWorkerLimit(event.target.value); setSaved(false); }} />
-          <FieldDescription id="worker-total-token-help">默认 1,000 万 token，按含缓存的输入与输出之和累计。填 0 表示不限。保存后从下一次模型请求起检查，同一意图恢复后继续累计。达到额度时保留已提交的记录。</FieldDescription>
+          <FieldDescription id="worker-total-token-help">默认 1,000 万 token。按输入与输出累计，已确认的缓存读取按下方比例计入预算；真实用量统计始终保留。填 0 表示不限。同一意图恢复后继续累计，临近额度时预留收尾空间。</FieldDescription>
           {draft !== null && limitInvalid && <FieldError>请输入非负安全整数。</FieldError>}
+        </Field>
+        <Field data-invalid={cacheInvalid} data-disabled={loading || saving || !!loadError}>
+          <FieldLabel htmlFor="worker-cache-budget-percent">缓存读取计入预算的比例（%）</FieldLabel>
+          <Input id="worker-cache-budget-percent" inputMode="numeric" value={cachePercent} disabled={loading || saving || !!loadError}
+            aria-invalid={cacheInvalid} aria-describedby="worker-cache-budget-help"
+            onChange={event=>{setCachePercent(event.target.value);setSaved(false);}} />
+          <FieldDescription id="worker-cache-budget-help">默认 0，不占执行预算；10 表示按十分之一计入；100 恢复全额计入。非缓存输入、缓存写入和输出全额计入；未知用量仍保守预留。保存后从下一次模型请求起按新口径检查，不修改历史用量。</FieldDescription>
+          {cacheInvalid&&<FieldError>请输入 0–100 的整数。</FieldError>}
         </Field>
         {loadError && <FieldError>{loadError}</FieldError>}
         {saved && <FieldDescription role="status">预算设置已保存</FieldDescription>}
@@ -95,7 +108,7 @@ export function ContextBudgetCard() {
         <Button disabled={loading || saving || invalid || !draft} onClick={() => void save()}>
           {saving && <Loader2Icon data-icon="inline-start" className="animate-spin" />}保存预算设置
         </Button>
-        <Button variant="outline" disabled={loading || saving || !draft} onClick={() => { setWorkerLimit("10000000"); setDraft({ planner_context_budget_tokens: "0", worker_context_budget_tokens: "0" }); setSaved(false); }}>填入默认值</Button>
+        <Button variant="outline" disabled={loading || saving || !draft} onClick={() => { setWorkerLimit("10000000");setCachePercent("0"); setDraft({ planner_context_budget_tokens: "0", worker_context_budget_tokens: "0" }); setSaved(false); }}>填入默认值</Button>
       </>}
     </CardFooter>
   </Card>;

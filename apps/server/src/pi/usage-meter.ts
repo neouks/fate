@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {outputLimitDiagnostic} from './diagnostic.js';
 import {assertUsageStorage,saveUsageReceipt,UsageStorageUnavailable} from './usage-outbox.js';
 export {configureUsageOutbox,replayUsageOutbox,closeUsageOutbox,usageOutboxMetrics} from './usage-outbox.js';
 import {createAssistantMessageEventStream,type Provider,type ProviderResponse,type AssistantMessage,type Model,type SimpleStreamOptions} from '@earendil-works/pi-ai';
@@ -82,7 +83,9 @@ export function meterProvider(db:Database,provider:Provider,profile:{id:number;n
   return (model:Model<any>,messages:any,options:SimpleStreamOptions={})=>{
    const stream=createAssistantMessageEventStream(),{observer,...scope}=context(),requestID=randomUUID(),observation=new UsageObservation();
    let auditID=0,attempted=false,saved=false,sequence=0;
-   let maxTokens=options.maxTokens;
+   // Summaries do not reason and keep their own bounded allowance even when
+   // the conversation's automatic reasoning budget is larger.
+   let maxTokens=scope.purpose==='compaction'?Math.min(model.maxTokens,options.maxTokens??8192):options.maxTokens;
    let budgetCeiling:number|undefined;
    let requestModel=model;
    let lastMessage:AssistantMessage|undefined;
@@ -101,7 +104,7 @@ export function meterProvider(db:Database,provider:Provider,profile:{id:number;n
       ...(estimate?{_cost_estimate:estimate}:{}),_response_shape:summarizeResponseShape(message),_stop_reason:message.stopReason,_receipt_seq:++sequence}});
     if(!durable)throw new UsageStorageUnavailable();
     observer?.response(message,responseStatus);
-    const detail=message.errorMessage??(message.stopReason==='length'?'模型响应达到输出上限':undefined);
+    const detail=message.errorMessage??(message.stopReason==='length'?outputLimitDiagnostic(message):undefined);
     if(detail)await db.query('UPDATE llm_request_attempts SET error=$2 WHERE request_id=$1',[requestID,redactLLMCredentials(detail,secrets).replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi,'$1[redacted]@').replace(/Bearer\s+[^\s]+/gi,'Bearer [redacted]').replace(/sk-[A-Za-z0-9_-]+/g,'[redacted]').slice(0,1000)]).catch(()=>undefined);
     await recording?.save(db,auditID,message,usage).catch(()=>console.warn('[llm-recording] 无法保存录制正文',requestID));
    };
@@ -113,7 +116,7 @@ export function meterProvider(db:Database,provider:Provider,profile:{id:number;n
       if(scope.runtimeID&&!(await tx.query('SELECT id FROM runtime_role_configs WHERE id=$1 AND finished_at IS NULL AND expires_at>clock_timestamp() FOR SHARE',[scope.runtimeID])).rowCount)throw new Error('模型执行器已过期');
       const budget=await checkWorkerTokenBudget(tx,scope);
       if(budget){
-       maxTokens=workerRequestMaxTokens(budget,model,options.maxTokens);
+       maxTokens=workerRequestMaxTokens(budget,model,maxTokens);
        // Some PI adapters add a thinking allowance to maxTokens. Clamp the
        // model ceiling too, so thinking cannot expand this request's reservation.
        requestModel={...model,maxTokens};

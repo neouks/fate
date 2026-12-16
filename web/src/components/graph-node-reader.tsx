@@ -11,7 +11,7 @@ import { copyText } from "@/lib/utils";
 
 /** Page large payloads; complete JSON up to 256K characters can be loaded explicitly.
  * A partial copy always keeps its original characters and offsets. */
-export function GraphNodeReader({ taskID, nodeID }: { taskID: string; nodeID: string }) {
+export function GraphNodeReader({ taskID, nodeID, nodeVersion }: { taskID: string; nodeID: string; nodeVersion?:string }) {
   const [page, setPage] = React.useState<GraphNodePage>(),
     [error, setError] = React.useState(""),
     [busy, setBusy] = React.useState(false),
@@ -29,6 +29,8 @@ export function GraphNodeReader({ taskID, nodeID }: { taskID: string; nodeID: st
       setFullText(null);
       try {
         const r = await api.graphNodePage(taskID, nodeID, offset, version, assetOffset, c.signal, revision);
+        if (r.node.id!==nodeID || (nodeVersion!==undefined && r.node.version!==nodeVersion))
+          throw new Error("节点版本已变化，请刷新探索图");
         if (!c.signal.aborted) setPage(r);
       } catch (e) {
         if (!c.signal.aborted) {
@@ -39,7 +41,7 @@ export function GraphNodeReader({ taskID, nodeID }: { taskID: string; nodeID: st
         if (!c.signal.aborted) setBusy(false);
       }
     },
-    [taskID, nodeID],
+    [taskID, nodeID, nodeVersion],
   );
   React.useEffect(() => {
     setPage(undefined);
@@ -57,7 +59,7 @@ export function GraphNodeReader({ taskID, nodeID }: { taskID: string; nodeID: st
       let offset = 0,
         parts: string[] = [];
       do {
-        const next = await api.graphNodePage(
+        const next = offset === page.content.offset ? page : await api.graphNodePage(
           taskID,
           nodeID,
           offset,
@@ -68,6 +70,9 @@ export function GraphNodeReader({ taskID, nodeID }: { taskID: string; nodeID: st
         );
         if (abort.signal.aborted) return;
         if (
+          next.node.id !== nodeID ||
+          next.content.next_offset !== offset+Array.from(next.content.detail).length ||
+          next.content.has_more !== (next.content.next_offset < next.content.total_chars) ||
           next.content.total_chars !== page.content.total_chars ||
           next.content.version !== page.content.version ||
           next.revision !== page.revision ||

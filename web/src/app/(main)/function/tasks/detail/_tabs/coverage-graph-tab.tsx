@@ -282,7 +282,7 @@ function RefList({
           >
             <span className="shrink-0 font-mono text-muted-foreground">#{r.id}</span>
             {r.state && <span className="shrink-0 text-muted-foreground">{r.state}</span>}
-            <span className="min-w-32 flex-1 break-words text-foreground">{r.summary || "—"}</span>
+            <span className="min-w-32 flex-1 break-words text-foreground">{r.summary || "—"}{r.summary_truncated && "…（节选）"}</span>
             {r.inherited && r.source_task_id && (
               <Badge variant="outline" className="shrink-0">
                 来源 #{r.source_task_id} · 只读
@@ -295,12 +295,46 @@ function RefList({
   );
 }
 
+function AssetReferences({taskId,assetId,revision,onNavigate}:{
+  taskId:string; assetId:number; revision:string; onNavigate:()=>void;
+}) {
+  const [cursors,setCursors]=React.useState([""]);
+  const [page,setPage]=React.useState<CoverageAssetRefs>();
+  const [error,setError]=React.useState("");
+  React.useEffect(()=>{
+    const controller=new AbortController();
+    setPage(undefined);
+    setError("");
+    void api.taskAssetRefs(taskId,assetId,revision,cursors.at(-1)!,controller.signal)
+      .then(result=>{if(!controller.signal.aborted)setPage(result);})
+      .catch(e=>{if(!controller.signal.aborted)setError(e instanceof Error?e.message:String(e));});
+    return ()=>controller.abort();
+  },[taskId,assetId,revision,cursors]);
+  if(error)return <Alert variant="destructive"><AlertTitle>关联记录读取失败</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>;
+  if(!page)return <p role="status" className="text-xs text-muted-foreground">正在读取关联记录…</p>;
+  if(!page.intents.length&&!page.facts.length&&!page.findings.length)return <p className="text-xs text-muted-foreground">暂无直接关联记录</p>;
+  return (
+    <section className="flex flex-col gap-3 border-t pt-3">
+      <p className="text-xs text-muted-foreground">关联记录 · 第 {cursors.length} 页（仅统计本页）</p>
+      <RefList taskId={taskId} onNavigate={onNavigate} title="关联意图" items={page.intents} />
+      <RefList taskId={taskId} onNavigate={onNavigate} title="关联事实" items={page.facts} />
+      <RefList taskId={taskId} onNavigate={onNavigate} title="关联发现" items={page.findings} />
+      <div className="flex gap-2">
+        {cursors.length>1&&<Button variant="outline" size="sm" onClick={()=>setCursors(cursors.slice(0,-1))}>上一页关联</Button>}
+        {page.next_before&&<Button variant="outline" size="sm" onClick={()=>setCursors([...cursors,page.next_before!])}>下一页关联</Button>}
+      </div>
+    </section>
+  );
+}
+
 function AssetSheet({
+  revision,
   node,
   taskId,
   onOpenChange,
   onBrowse,
 }: {
+  revision:string;
   onBrowse: (key:string) => void;
   node: CoverageGraphNode | null;
   taskId: string;
@@ -311,34 +345,18 @@ function AssetSheet({
   const [detail, setDetail] = React.useState<Asset>();
   const [detailError, setDetailError] = React.useState("");
   const raw = node ? JSON.stringify(detail ?? node, null, 2) : "";
-  const [refs, setRefs] = React.useState<CoverageAssetRefs | null>(null);
-
   React.useEffect(() => {
-    setRefs(null);
-    setDetail(undefined);
-    setDetailError("");
     if (!node?.asset_id) return;
-    let cancelled = false;
-    api
-      .assetDetail(node.asset_id, taskId)
-      .then((value) => {
-        if (!cancelled) setDetail(value);
-      })
-      .catch((error) => {
-        if (!cancelled) setDetailError(error instanceof Error ? error.message : String(error));
-      });
-    api
-      .taskAssetRefs(taskId, node.asset_id)
-      .then((r) => {
-        if (!cancelled) setRefs(r);
-      })
-      .catch(() => {
-        /* 无关联或出错：不展示该区块 */
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [node, taskId]);
+    const controller = new AbortController();
+    void api.assetDetail(node.asset_id,taskId,controller.signal).then(value=>{
+      if(controller.signal.aborted)return;
+      if(!value)throw new Error("资产不存在或已不可读");
+      setDetail(value);
+    }).catch(error=>{
+      if(!controller.signal.aborted)setDetailError(error instanceof Error?error.message:String(error));
+    });
+    return ()=>controller.abort();
+  }, [node,taskId]);
   return (
     <Sheet open={node !== null} onOpenChange={onOpenChange}>
       <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 data-[side=right]:sm:max-w-md">
@@ -362,7 +380,7 @@ function AssetSheet({
             <ScrollArea className="min-h-0 flex-1">
               <div className="flex w-full min-w-0 flex-col gap-4 p-4">
                 <Button variant="outline" onClick={()=>onBrowse(node.key)}>浏览此节点的下级资产</Button>
-                <p className="text-xs text-muted-foreground">图中属性为摘要，较长内容可能省略；完整属性见下方原始数据。</p>
+                <p className="text-xs text-muted-foreground">图中属性为摘要，较长内容可能省略；下方会标明是否已读取完整属性。</p>
                 <section>
                   <h4 className="text-muted-foreground mb-1 text-xs font-medium">属性</h4>
                   <DetailRow label="类型">{meta.label}</DetailRow>
@@ -412,30 +430,9 @@ function AssetSheet({
                     {node.asset_id ? <span className="font-mono text-xs">{node.asset_id}</span> : undefined}
                   </DetailRow>
                 </section>
-                {refs && (refs.intents.length > 0 || refs.facts.length > 0 || refs.findings.length > 0) && (
-                  <section className="flex flex-col gap-3 border-t pt-3">
-                    <RefList
-                      taskId={taskId}
-                      onNavigate={() => onOpenChange(false)}
-                      title="关联意图"
-                      items={refs.intents}
-                    />
-                    <RefList
-                      taskId={taskId}
-                      onNavigate={() => onOpenChange(false)}
-                      title="关联事实"
-                      items={refs.facts}
-                    />
-                    <RefList
-                      taskId={taskId}
-                      onNavigate={() => onOpenChange(false)}
-                      title="关联发现"
-                      items={refs.findings}
-                    />
-                  </section>
-                )}
+                {!!node.asset_id && <AssetReferences taskId={taskId} assetId={node.asset_id} revision={revision} onNavigate={()=>onOpenChange(false)} />}
                 <section className="border-t pt-3">
-                  <h4 className="text-muted-foreground mb-1.5 text-xs font-medium">原始数据</h4>
+                  <h4 className="text-muted-foreground mb-1.5 text-xs font-medium">{detail ? "原始数据" : "节点预览"}</h4>
                   <pre className="bg-muted/50 text-foreground max-w-full overflow-hidden rounded-md border p-3 font-mono text-xs leading-relaxed break-all whitespace-pre-wrap">
                     {raw}
                   </pre>
@@ -511,13 +508,10 @@ function FoldSheet({
 }
 
 // ---------------------------------------------------------------------------
-function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; coverageEnabled?: boolean }) {
-  const searchParams = useSearchParams();
-  const assetFocus = searchParams.get("asset");
+function GraphInner({ taskId, assetFocus, coverageEnabled = true }: { taskId: string; assetFocus: string|null; coverageEnabled?: boolean }) {
   const [view,setView]=React.useState<{page:number;focus?:string;revision?:string}>({page:1,...(assetFocus?{focus:`a:${assetFocus}`}:{})});
   const [data,setData]=React.useState<CoverageGraphData|null>(null);
   const request=React.useRef<AbortController|null>(null);
-  React.useEffect(()=>{setView({page:1,...(assetFocus?{focus:`a:${assetFocus}`}:{})});setSelectedAsset(null);},[taskId,assetFocus]);
   const [expanded, setExpanded] = React.useState<Map<string, number>>(new Map());
   const [selectedAsset, setSelectedAsset] = React.useState<CoverageGraphNode | null>(null);
   const [selectedFoldId, setSelectedFoldId] = React.useState<string | null>(null);
@@ -527,17 +521,11 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
   const containerRef = React.useRef<HTMLDivElement>(null);
   const graphRef = React.useRef<G6Graph | null>(null);
   const renderState=React.useRef<{graph:G6Graph;ready:boolean}|null>(null);
-  // click 处理需要最新的 key→RenderNode 映射（G6 事件回调闭包外读 ref）。
-  const renderMapRef = React.useRef<Map<string, RenderNode>>(new Map());
-  const gDataRef = React.useRef<{ nodes: G6NodeDatum[]; edges: { source: string; target: string }[] }>({
-    nodes: [],
-    edges: [],
-  });
-
   const fetchGraph = React.useCallback(async () => {
     request.current?.abort();const c=new AbortController();request.current=c;setLoading(true);setLoadError('');
     try {
       const g=await api.taskCoverageGraph(taskId,view,c.signal);if(c.signal.aborted)return;
+      setSelectedAsset(null);setSelectedFoldId(null);
       setData({...g,nodes:coverageEnabled?g.nodes:g.nodes.map(n=>({...n,tested:false}))});setExpanded(new Map());
     }catch(error){if(!c.signal.aborted){setData(null);setSelectedAsset(null);setLoadError(error instanceof Error?error.message:String(error));}}
     finally{if(!c.signal.aborted)setLoading(false);}
@@ -552,24 +540,13 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
     [data, expanded],
   );
 
-  // 结构签名：只在可见节点/边集合变化时重建图 + 重跑布局，避免无谓抖动。
-  const sig = React.useMemo(
-    () =>
-      `${renderNodes
-        .map((n) => `${n.key}:${n.fold ? "f" : `${n.node.tested}:${n.node.label}`}`)
-        .sort()
-        .join(",")}|${renderEdges.length}`,
-    [renderNodes, renderEdges],
-  );
-
-  // 维护 gDataRef + renderMapRef（供事件与图数据应用读取）。
-  gDataRef.current = {
+  // Rebuild from the exact rendered page, including changed edge endpoints,
+  // scope, labels and folded counts even when the node IDs are unchanged.
+  const graphData = React.useMemo(()=>({
     nodes: toG6Nodes(renderNodes),
-    edges: renderEdges.map((e) => ({ source: e.src, target: e.dst })),
-  };
-  const rmap = new Map<string, RenderNode>();
-  for (const rn of renderNodes) rmap.set(rn.key, rn);
-  renderMapRef.current = rmap;
+    edges: renderEdges.map(e=>({source:e.src,target:e.dst})),
+  }),[renderNodes,renderEdges]);
+  const renderMap = React.useMemo(()=>new Map(renderNodes.map(n=>[n.key,n])),[renderNodes]);
 
   const applyData = React.useCallback(() => {
     const graph = graphRef.current;
@@ -582,7 +559,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
       return;
     }
     renderState.current={graph,ready:false};
-    graph.setData(gDataRef.current);
+    graph.setData(graphData);
     // render() 异步跑 d3-force 布局;若组件在布局落地前被卸载/销毁,g6 会在已清空的
     // context 上访问 transform 抛错(见 runtime/layout transformDataAfterLayout)。这是纯
     // teardown 竞态,吞掉它,不影响功能;真正的渲染错误(图未销毁)仍打日志。
@@ -597,7 +574,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
       .catch((err) => {
         if (!graph.destroyed) console.error("[coverage-graph] render:", err);
       });
-  }, []);
+  }, [graphData]);
 
   // Each bounded page owns its layout. Dispose the previous simulation before replacing node IDs.
   React.useEffect(() => {
@@ -645,7 +622,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
               // 顶层（公司/根域名）离子节点远一点，叶子近一点。edge.source 可能是 id 或已解析节点。
               const s = (edge as { source: string | { id?: string } }).source;
               const srcId = typeof s === "string" ? s : (s?.id ?? "");
-              const src = renderMapRef.current.get(srcId);
+              const src = renderMap.get(srcId);
               const k = src && !src.fold ? src.kind : "endpoint";
               return k === "company" || k === "root_domain" ? 120 : 60;
             },
@@ -659,7 +636,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
       graph.on("node:click", (evt: unknown) => {
         const id = (evt as { target?: { id?: string } }).target?.id;
         if (!id) return;
-        const rn = renderMapRef.current.get(id);
+        const rn = renderMap.get(id);
         if (!rn) return;
         if (rn.fold) setSelectedFoldId(rn.key);
         else setSelectedAsset(rn.node);
@@ -687,7 +664,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
       graph?.destroy();
       graphRef.current = null;
     };
-  }, [applyData,sig]);
+  }, [applyData,renderMap]);
 
   const showMore = React.useCallback((groupId: string) => {
     setExpanded((prev) => {
@@ -755,8 +732,11 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
             <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
           </Button>
         </div>
+        {!data && loadError && view.focus && (
+          <Button size="sm" variant="outline" onClick={()=>setView({page:1})}>返回全部范围资产</Button>
+        )}
         {data&&<div className="flex flex-col gap-2">
-          <p className="text-muted-foreground">{view.focus?'当前节点下级':'范围内资产'}：第 {data.page} / {Math.max(1,Math.ceil(data.total/data.page_size))} 页 · 本页 {data.seed_keys.length} / 共 {data.total}；连接父节点另行显示。</p>
+          <p className="text-muted-foreground">{data.focus?'当前节点下级':'范围内资产'}：第 {data.page} / {Math.max(1,Math.ceil(data.total/data.page_size))} 页 · 本页 {data.seed_keys.length} / 共 {data.total}；连接父节点另行显示。</p>
           <div className="flex flex-wrap gap-2">
             {view.focus&&<Button size="sm" variant="outline" disabled={loading} onClick={()=>setView({page:1})}>全部范围资产</Button>}
             {data.page>1&&<Button size="sm" variant="outline" disabled={loading} onClick={()=>setView(v=>({...v,page:data.page-1,revision:data.revision}))}>上一页资产图</Button>}
@@ -797,7 +777,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
         </p>
       </div>
 
-      <AssetSheet node={selectedAsset} taskId={taskId} onOpenChange={(o) => !o && setSelectedAsset(null)} onBrowse={focus=>{setSelectedAsset(null);setView({page:1,focus});}} />
+      <AssetSheet key={JSON.stringify([data?.revision,selectedAsset?.key])} revision={data?.revision??""} node={selectedAsset} taskId={taskId} onOpenChange={(o) => !o && setSelectedAsset(null)} onBrowse={focus=>{setSelectedAsset(null);setView({page:1,focus});}} />
       <FoldSheet
         fold={selectedFold}
         onOpenChange={(o) => !o && setSelectedFoldId(null)}
@@ -812,11 +792,12 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
 }
 
 export function CoverageGraphTab({ taskId, coverageEnabled = true }: { taskId: string; coverageEnabled?: boolean }) {
+  const assetFocus=useSearchParams().get("asset");
   return (
     <Card>
       <CardContent className="p-0">
         <div className="h-[72vh] w-full overflow-hidden rounded-xl">
-          <GraphInner taskId={taskId} coverageEnabled={coverageEnabled} />
+          <GraphInner key={JSON.stringify([taskId,assetFocus])} assetFocus={assetFocus} taskId={taskId} coverageEnabled={coverageEnabled} />
         </div>
       </CardContent>
     </Card>

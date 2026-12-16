@@ -145,7 +145,7 @@ export function addIntentTool(ctx: ToolRunContext) {
               const previous=await s.getNode(res.id);
               const oldWork=(previous?.payload.contract as IntentContract|undefined)?.work;
               if(oldWork&&!contract.work)contract.work=oldWork;
-              await db.query("UPDATE exploration_nodes SET payload=payload||$2::jsonb WHERE id=$1 AND state='open' AND payload->>'needs_replanning'='true'",[res.id,JSON.stringify({...payload,needs_replanning:false})]);
+              await db.query("UPDATE exploration_nodes SET payload=payload||$2::jsonb,blocked_reason=NULL WHERE id=$1 AND state='open' AND payload->>'needs_replanning'='true'",[res.id,JSON.stringify({...payload,needs_replanning:false})]);
             }
             submitted.push({summary:item.summary,intent_id:res.id,created:res.created,dedup:res.dedup,...(!res.created?{duplicate_of:res.id}:{})});
           }

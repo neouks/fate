@@ -846,14 +846,22 @@ export class ExplorationStore {
         if (eligible && !eligible(n)) continue;
         if(n.payload.needs_replanning===true)continue;
         const contract=normalizeContract(n.payload.contract,String(n.payload.summary??''));
-        let stale=false;
+        let stale='';
         for(const ref of contract.basis){
           // A resumed attempt continues its original session against current
           // evidence. Version changes do not strand it, but deleted/revoked or
           // no-longer-confirmed evidence still requires fresh planning.
-          if(!(await tx.query("SELECT 1 FROM exploration_nodes n WHERE n.id=$1 AND ($4::boolean OR n.content_version-n.report_revision=$2-$5::int) AND n.kind IN ('fact','finding') AND n.state IN ('confirmed','origin') AND exploration_node_readable(n.exploration_id,n.id) AND (n.exploration_id=$3 OR n.exploration_id IN (SELECT src.exploration_id FROM tasks current JOIN task_relations r ON r.task_id=current.id JOIN tasks src ON src.id=r.source_task_id WHERE current.exploration_id=$3 AND src.deleted_at IS NULL))",[ref.node_id,ref.version,this.expID,n.payload.resume_requested===true,ref.report_revision??0])).rowCount){stale=true;break;}
+          const basis=(await tx.query("SELECT n.content_version,n.report_revision FROM exploration_nodes n WHERE n.id=$1 AND n.kind IN ('fact','finding') AND n.state IN ('confirmed','origin') AND exploration_node_readable(n.exploration_id,n.id) AND (n.exploration_id=$2 OR n.exploration_id IN (SELECT src.exploration_id FROM tasks current JOIN task_relations r ON r.task_id=current.id JOIN tasks src ON src.id=r.source_task_id WHERE current.exploration_id=$2 AND src.deleted_at IS NULL))",[ref.node_id,this.expID])).rows[0];
+          if(!basis){stale=`依据 node:${ref.node_id} 已撤销或不可读`;break;}
+          if(n.payload.resume_requested!==true&&Number(basis.content_version)-Number(basis.report_revision)!==ref.version-(ref.report_revision??0)){
+            stale=`依据 node:${ref.node_id} 内容版本已变化（v${ref.version} → v${basis.content_version}）`;break;
+          }
         }
-        if(stale){await tx.query("UPDATE exploration_nodes SET payload=payload||'{\"needs_replanning\":true}'::jsonb WHERE id=$1",[n.id]);continue;}
+        if(stale){
+          await tx.query("UPDATE exploration_nodes SET payload=payload||'{\"needs_replanning\":true}'::jsonb,blocked_reason=$2 WHERE id=$1",[n.id,`${stale}，尚未启动 Worker，等待重新规划。`]);
+          await tx.query("INSERT INTO blackboard_wakeups(exploration_id,event_key,kind,node_id) VALUES($1,'basis-stale:'||$2::bigint::text||':'||txid_current()::text,'control_changed',$2::bigint) ON CONFLICT DO NOTHING",[this.expID,n.id]);
+          continue;
+        }
         if(q.executionMode!==EXECUTION_MANUAL&&n.origin==='planner'&&n.payload.resume_requested!==true&&n.payload.dispatch_source!=='mainagent'){
           // Serialize the final goal proof with the actual claim, not only the
           // earlier reservation. No new automatic work after goal completion.
@@ -861,7 +869,7 @@ export class ExplorationStore {
           if(met.rowCount)continue;
         }
         const res = await tx.query(
-          `UPDATE exploration_nodes SET state='running',owner=$1,payload=payload || jsonb_build_object('dispatch_requested',true)
+          `UPDATE exploration_nodes SET state='running',owner=$1,blocked_reason=NULL,payload=payload || jsonb_build_object('dispatch_requested',true)
            WHERE id=$2 AND exploration_id=$3 AND state='open' AND payload->>'cancelled_by_user' IS DISTINCT FROM 'true'
            AND ${INTENT_ASSETS_ALLOWED}${INTENT_DISPATCH_PREDICATE}`,
           [owner, n.id, this.expID],

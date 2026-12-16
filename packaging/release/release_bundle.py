@@ -19,6 +19,8 @@ TARGETS = (
 )
 
 SOURCE_FILES = (
+    # End-user offline audit command and guide, independent of development checks.
+    "docs/checkpoint-sources.md", "apps/server/scripts/verify-checkpoints.ts",
     "fate.py", "fate.sh", "fate.bat", "README.md", "CHANGELOG.md", "THIRD_PARTY_NOTICES.md", "docs/releasing.md", "docs/delivery.md", "docs/updating.md", "docs/docker.md", "docs/platform-compatibility.md", "docs/command-gate.md", "config.example.json", ".dockerignore",
     "docker-compose.yml", "docker-compose.all-in-one.yml", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml",
     "apps/server/package.json", "apps/server/tsconfig.json", "apps/server/README.md",

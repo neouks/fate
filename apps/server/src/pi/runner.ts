@@ -15,8 +15,9 @@ import type {WorkerTokenBudget} from '../db/worker-token-budget.js';
 import {NATIVE_NESTED_TOOL_ACTIVITY,nativeStreamID,withNativeActivity,type NativeActivityIdentity,type NativeActivityReference} from './native-activity.js';
 import {compactToolDeclaration,compactWireToolDeclarations} from '../agent/compact-tool-declarations.js';
 import { platformMcpExtension,declaredToolNames,mcpAuthorizationInstructions } from './platform-mcp.js';
-import {ModelResponseError,diagnosticText} from './diagnostic.js';
+import {ModelResponseError,diagnosticText,outputLimitDiagnostic} from './diagnostic.js';
 import {summaryFailure,type SummaryTarget} from './retry-policy.js';
+import {checkpointVerifier} from './checkpoint-sources.js';
 import {roleContextPolicy} from '../agent/context-policy.js';
 import type {CompactionObserver} from './usage-meter.js';
 import {validatePlatformRunner,type PlatformPolicy} from './platform-policy.js';
@@ -71,6 +72,8 @@ interface CompactionHealth {error?:Error; requests:number; completed:number; fai
 const SUMMARY_COOLDOWN_MS=30_000;
 
 export interface RunnerModelPolicy {
+  /** One short response without reasoning; explicit output/token caps still apply. */
+  prepareOutputRecovery?():void;
   summaryTarget?():SummaryTarget;
   redactError?(message:string):string;
   isStreaming?(): boolean;
@@ -336,7 +339,7 @@ export class AgentRunner {
       const budget = await opts.modelPolicy?.workerTokenBudget?.();
       if (!budget?.closing) return;
       const decision = await opts.wrapup?.(wrapupContext('token_limit'));
-      tokenClosingPrompt = `Worker token 总预算 ${budget.limit}，进入收尾时预算占用 ${budget.used}，其中未知用量保守预留 ${budget.unverifiedReserve??0}，剩余 ${budget.remaining}。预留收尾额度 ${budget.reserve}，收尾及压缩均计入同一总预算。停止新操作。${WORKER_FACT_GUIDANCE}先用 record_fact 和 report_finding 写回尚未保存的已有事实与已验证发现，已有记录不要重复；finding 仅简述并关联证据，不生成完整报告。最后简述已保存记录和未完成事项。\n${decision?.prompt ?? ''}`;
+      tokenClosingPrompt = `Worker token 总预算 ${budget.limit}，进入收尾时预算占用 ${budget.used}（已确认缓存读取按 ${budget.cacheReadPercent??100}% 计入；实际累计用量 ${budget.measured??budget.used}），其中未知用量保守预留 ${budget.unverifiedReserve??0}，剩余 ${budget.remaining}。预留收尾额度 ${budget.reserve}，收尾及压缩均计入同一总预算。停止新操作。${WORKER_FACT_GUIDANCE}先用 record_fact 和 report_finding 写回尚未保存的已有事实与已验证发现，已有记录不要重复；finding 仅简述并关联证据，不生成完整报告。最后简述已保存记录和未完成事项。\n${decision?.prompt ?? ''}`;
       closing.reason = 'token_limit';
       tokenClosingLimit = turns + compactionHealth.requests + (afterResponse ? 1 : 0) + Math.max(1, opts.maxWrapupTurns ?? 2);
       tokenNeedsWrapup = afterResponse;
@@ -414,6 +417,10 @@ export class AgentRunner {
         deferred=event.reason==='threshold'&&!event.signal.aborted&&hasRoom(model)
           &&Date.now()<Math.max(lengthCooldownUntil,model.cooldown.until);
         if(deferred)return {cancel:true};
+        const archiveFile=opts.canonicalSessionPath??sessionManager.getSessionFile();
+        if(archiveFile)Object.assign(event.preparation,{
+          verifyArchive:checkpointVerifier(sessionManager,event.preparation.firstKeptEntryId,archiveFile,opts.flushNativeSession,event.signal),
+        });
         opts.modelPolicy?.setPurpose?.('compaction',{
           start(){
             failure=undefined;
@@ -698,6 +705,7 @@ export class AgentRunner {
     let budgetAnnounced = false;
     let rejectedIntentTurns = 0;
     let consecutiveWorkerToolFailures = 0;
+    let outputRecoveryUsed=false;
     const failedCalls = new Map<string,{name:string;count:number}>();
     const worker = opts.platform?.role === 'worker';
 		const budgetExtension: ExtensionFactory = (pi) => {
@@ -713,6 +721,20 @@ export class AgentRunner {
 				turns++;
         if(finalResponse.done){clearWorkerQueue();context.abort();return;}
         if(await opts.stopWhen?.()){domainCompletion.done=true;context.abort();return;}
+        // PI already rejects truncated tool arguments and consumes their failure
+        // receipts. A reply without tools otherwise settles immediately on length.
+        if(_event.message.role==='assistant'&&_event.message.stopReason==='length'
+          &&!_event.message.content.some(block=>block.type==='toolCall')
+          &&!outputRecoveryUsed&&opts.modelPolicy?.prepareOutputRecovery
+          &&!correction.pending&&!opts.signal?.aborted&&!context.signal?.aborted
+          &&!hostContextFailure.error&&!compactionHealth.error
+          &&turns+compactionHealth.requests<requestLimit()){
+          outputRecoveryUsed=true;
+          opts.modelPolicy.prepareOutputRecovery();
+          const text='上一条模型回复达到输出上限，尚未完整作答。本次暂时关闭思考并生成简短回复，仍遵守原有预算与当前执行阶段。依据已保存消息和工具回执继续，不重复已完成的操作，不把截断文本视为完成结果。';
+          activityDelivery.emit(()=>opts.onActivity?.({kind:'host_status',phase:'output_recovery',text:'模型回复被截断，尝试一次关闭思考的简短回复；原输出上限与累计预算继续生效。'}));
+          return {continue:true,entries:[{type:'custom_message' as const,customType:'server_output_recovery',content:closing.active?closingPrompt(text):text,display:true}]};
+        }
         if(tokenClosingPrompt){
           if(turns+compactionHealth.requests>=requestLimit()){
             if(_event.message.role==='assistant'&&_event.message.content.some(b=>b.type==='toolCall'))context.abort();
@@ -898,15 +920,18 @@ export class AgentRunner {
     runner.compactionHealth=compactionHealth;
 		try {
       const policy=opts.contextPolicy;
-      if(policy?.mode==='working_set'){
-        let currentWindow=0;
+      if(policy?.mode==='working_set'||!opts.compactionSettings){
+        let currentWindow=0,currentOutput=0;
         runner.unbindContextWindow=opts.modelPolicy?.bindContextWindow?.(size=>{
-          if(size===currentWindow)return;
-          const updated=roleContextPolicy(policy.role,size,String(policy.requested));
+          const output=opts.modelPolicy?.summaryTarget?.().outputLimit??opts.model.maxTokens;
+          if(size===currentWindow&&output===currentOutput)return;
+          const updated=roleContextPolicy(policy?.mode==='working_set'?policy.role:'worker',size,
+            policy?.mode==='working_set'?String(policy.requested):'0',output);
           if(updated.mode!=='working_set')throw new Error('模型上下文窗口不可用');
           settings.applyOverrides({compaction:{enabled:true,...updated.compactionSettings}});
-          opts.contextPolicy=updated;
+          if(policy?.mode==='working_set')opts.contextPolicy=updated;
           currentWindow=size;
+          currentOutput=output;
         });
       }
 			await session.bindExtensions(opts.humanInput?{mode:'rpc',uiContext:humanInputUI(session.extensionRunner.getUIContext(),opts.humanInput,opts.signal?AbortSignal.any([opts.signal,runner.inputAbort.signal]):runner.inputAbort.signal,waiting=>{runner.humanWaiting=waiting;if(waiting)runner.activeClock?.pause();else runner.activeClock?.resume();},()=>{if(runner.phase!=='running'||runner.durationClosingDue)throw new Error('已进入收尾或完成，不能请求人工输入');},()=>{if(!runner.correction.pending)void runner.abort();})}:{}); // Fires session_start: native MCP connects here.
@@ -1015,7 +1040,7 @@ export class AgentRunner {
 				if (event.message.role === 'assistant') {
           this.modelError = event.message.stopReason === 'error'
             ? event.message.errorMessage ?? '模型调用失败'
-            : event.message.stopReason === 'length' ? '模型响应达到输出上限，返回内容可能不完整' : undefined;
+            : event.message.stopReason === 'length' ? outputLimitDiagnostic(event.message) : undefined;
 					this.finishThinkingClock();
 					const thinking = assistantThinking(event.message);
 					if (thinking) {

@@ -101,6 +101,7 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
     let index=0,lastError='',lastResponseIndex=0,purpose:'conversation'|'compaction'='conversation';
     let runtimeID:string|undefined,scope:UsageScope={};
     let observer:CompactionObserver|undefined;
+    let outputRecovery=false;
     const runtime=await ModelRuntime.create({refreshOnCreate:false});
     const registered=new Map<number,string>();
     for(const [i,source] of sources.entries()){
@@ -162,7 +163,7 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
         // thinking and return no summary. Preserve chat settings separately.
         // PI checks the physical model immediately after this route returns.
         notifyWindow();
-        return {model:source.model,thinkingLevel:purpose==='compaction'?'off':source.thinkingLevel??'off'};
+        return {model:source.model,thinkingLevel:purpose==='compaction'||outputRecovery?'off':source.thinkingLevel??'off'};
       }});
     return {modelRuntime:runtime,model:runtime.getModel('fate-router',`task-${taskID}-${role}`)!,streaming:profiles[0]?.streaming!==false,modelPolicy:{
       redactError(message){return cleanError(message,profiles);},
@@ -188,6 +189,7 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
       setRuntimeID(id){runtimeID=id;},
       setScope(value){scope={...value};},
       setPurpose(value,hooks){purpose=value;observer=hooks;},
+      prepareOutputRecovery(){outputRecovery=true;},
       workerTokenBudget:role==='worker'?()=>readWorkerTokenBudget(db,{...scope,taskID,role},
         Math.max(...sources.map(s=>s.model.contextWindow+s.model.maxTokens))):undefined,
       // Each stream persists its own receipt; the process background timer drains history.
@@ -197,6 +199,7 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
         // pi may emit an aborted synthetic message after a host-completed tool turn.
         // It has no provider request and must not affect request retry state.
         if(m.stopReason==='aborted'&&!m.content?.length&&!m.usage?.totalTokens)return;
+        if(m.stopReason!=='error'&&m.stopReason!=='aborted')outputRecovery=false;
         const physical=sources.findIndex(s=>s.model.provider===m.provider);
         lastResponseIndex=physical>=0?physical:index;
         lastError=m.stopReason==='error'?cleanError(m.errorMessage??'模型调用失败',profiles):'';
