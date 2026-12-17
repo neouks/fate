@@ -1,7 +1,7 @@
 import {targetProxy} from '../egress/upstream.js';
 import {brotliDecompressSync,gunzipSync,inflateSync} from 'node:zlib';
 import type {ToolRunContext} from '../tools/context.js';
-import {recordExchange} from './store.js';
+import {recordExchange,trafficRefs} from './store.js';
 import {openRecordedResponse,targetErrorCode} from './target-transport.js';
 import {captureBody,MAX_CAPTURE_BYTES,recordedHead,validPacketHead} from './packets.js';
 import {ToolResultError} from '../tools/errors.js';
@@ -78,7 +78,7 @@ export async function evidenceRequest(ctx:ToolRunContext,input:EvidenceRequestIn
     '失败 ('+code+')；'+prior+note+'这是传输错误，不能据此认定原始目标不存在或端口关闭',{
     error_code:code,failure_phase:phase,request_hop:redirect+1,failed_origin:target.origin,failed_port:port,
     redirect_traffic_ids:[...trafficIDs],...(lastResponse?{last_response:lastResponse}:{}),
-    ...(partial?{traffic_id:partial.trafficID,response_status:partial.status,stored_body_truncated:true}:{}),
+    ...(partial?{traffic_id:partial.trafficID,...trafficRefs(partial.trafficID),response_status:partial.status,stored_body_truncated:true}:{}),
    },{cause:error});
   }
   const {response}=exchange;
@@ -96,7 +96,7 @@ export async function evidenceRequest(ctx:ToolRunContext,input:EvidenceRequestIn
    url=next.href;continue;
   }
   const truncated=responseState==='truncated',preview=responsePreview(bytes,response.headers['content-encoding']);
-  return {status,traffic_id:trafficID,redirect_traffic_ids:trafficIDs.slice(0,-1),...(location?{redirect_location:location}:{}),...preview,total_bytes:bytes.length,truncated:truncated||preview.preview_truncated,stored_body_truncated:truncated,request_state:requestState,response_state:responseState};
+  return {status,traffic_id:trafficID,...trafficRefs(trafficID),redirect_traffic_ids:trafficIDs.slice(0,-1),...(location?{redirect_location:location}:{}),...preview,total_bytes:bytes.length,truncated:truncated||preview.preview_truncated,stored_body_truncated:truncated,request_state:requestState,response_state:responseState};
  }
  throw new Error('HTTP 重定向次数超限');
 }

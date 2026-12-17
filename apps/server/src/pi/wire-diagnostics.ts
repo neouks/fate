@@ -1,4 +1,5 @@
 import { createHash, randomBytes, createHmac } from 'node:crypto';
+import {TOOL_OUTLINE_HEADER} from './tool-generation.js';
 import {toolSamplingDiagnostics} from './tool-sampling.js';
 
 export const observeWireRequest = Symbol('observe final provider payload');
@@ -80,7 +81,15 @@ export function createWireDiagnostics() {
       messages: compare(current.messages, prior?.messages),
       payload_bytes: Buffer.byteLength(JSON.stringify(body)),
       max_output_tokens: body.max_tokens ?? body.max_completion_tokens ?? body.max_output_tokens ?? null,
-      tool_constraints:toolSamplingDiagnostics(body),
+      tool_constraints:{
+        ...toolSamplingDiagnostics(body),
+        field_guides:Array.isArray(body.tools)?body.tools.filter(tool=>{
+          const text=(tool?.function??tool)?.description;
+          return typeof text==='string'&&text.includes(TOOL_OUTLINE_HEADER);
+        }).length:0,
+        parallel_disabled_requested:body.parallel_tool_calls===false||
+          (body.tool_choice as {disable_parallel_tool_use?:boolean}|undefined)?.disable_parallel_tool_use===true,
+      },
       tool_result_bytes: toolResultBytes,
       ...(Array.isArray(body.messages)?{tool_result_blocks:toolResults,unpaired_tool_result_blocks:unpairedToolResults}:{}),
       reasoning_replay_bytes: reasoningBytes,

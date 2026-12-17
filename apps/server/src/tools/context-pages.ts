@@ -1,3 +1,4 @@
+import {readWindowCursor,windowCursor} from './window-cursor.js';
 import {readableTaskSQL} from '../db/graph_view.js';
 import {expandAssetScope} from '../db/asset-scope.js';
 import {evidenceScopePreview} from '../evidence/fact-integrity.js';
@@ -58,7 +59,10 @@ export async function contextRelations(c:ToolRunContext,node:Awaited<ReturnType<
   const signature=createHash('sha256').update(JSON.stringify([c.taskID,c.role,node.taskID,node.id,node.version,view,...(assetID!==undefined?[assetID,assetIDs]:[])])).digest('hex');
   let pageHash:string|undefined;
   let after=0,upper=Number((await c.db.query('SELECT COALESCE(max(id),0) n FROM exploration_nodes WHERE exploration_id=$1',[node.expID])).rows[0]!.n);
-  if(cursor){
+  const window=cursor?readWindowCursor(cursor,signature):undefined;
+  if(window){
+    after=window.position;upper=window.upper;
+  }else if(cursor){
     let p:{signature:string;after:number;upper:number;pageHash?:string};
     try{p=JSON.parse(Buffer.from(cursor,'base64url').toString());}catch{throw new Error('无效关系游标');}
     if(p.signature!==signature||![p.after,p.upper].every(v=>Number.isSafeInteger(v)&&v>=0)||p.after>p.upper)throw new Error('关系或节点版本已变化，请重新读取');
@@ -80,5 +84,5 @@ export async function contextRelations(c:ToolRunContext,node:Awaited<ReturnType<
   if(pageHash!==undefined&&pageHash!==hash)throw new Error('本页成员或授权已变化，请重新读取本页');
   const last=items.at(-1);
   return {items,page_cursor:Buffer.from(JSON.stringify({signature,upper,after,pageHash:hash})).toString('base64url'),
-    next_cursor:rows.length>items.length&&last?Buffer.from(JSON.stringify({signature,upper,after:Number(last.ref.slice(5))})).toString('base64url'):null};
+    next_cursor:rows.length>items.length&&last?windowCursor(signature,upper,Number(last.ref.slice(5))):null};
 }

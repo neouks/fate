@@ -6,6 +6,7 @@ import {ExecutionControlStop,executionControlReason} from '../agent/execution-co
 import {streamChanges} from './stream-changes.js';
 import {ActivityOutbox,type ActivityJournal} from './activity-outbox.js';
 import {NativeActivityRecovery} from './native-activity-recovery.js';
+import {taskChainExhausted} from '../db/task-model-chain.js';
 import {pendingPlannerWakeups,plannerWakeupReady,plannerHeartbeatDue,newPriorityHints} from './planner-wakeup.js';
 import {goalsBootstrap} from '../db/goals-bootstrap.js';
 import {blackboardRevision,markWorkerReleased,recoverWorkerSettlements} from '../db/worker-drafts.js';
@@ -568,6 +569,8 @@ export class Engine {
       const inspect=plannerHeartbeatDue({now:Date.now(),lastPlannedAt,heartbeatMs:heartbeat,running:counts.running,
         revisionChanged:revision!==lastRevision,unfinished:counts.met<counts.goals,hasActiveIntent:await s.hasActiveIntent()});
       if(!plannerWakeupReady(wakeups,{now:Date.now(),running:counts.running,hasControl:rt.triggers.length>0,heartbeatDue:inspect}))continue;
+      // Leave the inbox unacknowledged until a route is available again.
+      if(await taskChainExhausted(this.db,rt.taskID))continue;
       if(!await this.acquirePlanner(rt))continue;
       const plannerController=new AbortController();rt.plannerAbort=plannerController;
       let resourceLease:RuntimeResourceLease|undefined;
@@ -698,7 +701,7 @@ export class Engine {
         try{
           const claim=await this.db.transaction(async db=>{
             // Fast empty check avoids capacity locks and expensive queue snapshots.
-            if(!await db.exploration(rt.expID).hasOpenIntent())return null;
+            if(!await db.exploration(rt.expID).hasOpenIntent()||await taskChainExhausted(db,rt.taskID))return null;
             if(this.closing||rt.stopped||rt.paused||rt.settling)return null;
             const slot=await this.coordinator.reserveWorkerSlot(db,rt.taskID,rt.lease!);
             if(!slot)return null;

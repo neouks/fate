@@ -16,7 +16,7 @@ import { withLiveStreams, mergeConversationActivities, type StreamSnapshot } fro
 import * as React from "react";
 import {useWorkspaceState} from "@/hooks/use-workspace-state";
 import { lastMainActivity } from "@/lib/worker-feedback";
-import { executionControlLabel } from "@/lib/execution-control";
+import { executionControl } from "@/lib/execution-control";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { MessageSearch } from "@/components/message-search";
@@ -171,10 +171,10 @@ const sessionStatusIcons = {
 } satisfies Record<SessionStatus, { label: string; icon: typeof CheckIcon; color: string }>;
 
 function statusIcon(status: SessionStatus, executionCancelled = false, stopReason?: string) {
-  const controlLabel = executionControlLabel(stopReason, status);
+  const control = executionControl(stopReason, status);
   const { label, icon: Icon, color } = executionCancelled
     ? { label: "已取消执行", icon: CircleSlashIcon, color: "bg-violet-500/10 text-violet-700 dark:text-violet-300" }
-    : controlLabel ? { ...sessionStatusIcons.paused, label: controlLabel }
+    : control ? { ...control, color: cn(control.background, control.text) }
     : sessionStatusIcons[status];
   return (
     <span className={cn("inline-flex size-5 shrink-0 items-center justify-center rounded-full", color)}
@@ -491,7 +491,8 @@ export function SessionsTab({
   const [auditFilter,setAuditFilter]=React.useState<AuditFilter>("all");
   const [completedCount, setCompletedCount] = React.useState<number | null>(null);
   const [relatedSession,setRelatedSession]=React.useState<import("@/lib/types").Conversation|null>(null);
-  const [selectedSessionId, setActiveId] = React.useState(PLANNER_ID);
+  // No explicit selection follows the writable main segment as it loads.
+  const [selectedSessionId, setActiveId] = React.useState<string | null>(null);
   const [sourceIntent, setSourceIntent] = React.useState<TaskNode | null>(null);
   const [sourceSession, setSourceSession] = React.useState<Session | null>(null);
   const route = useRouter();
@@ -510,10 +511,10 @@ export function SessionsTab({
     next.delete("message_offset");
     route.replace(`/function/tasks/detail?${next}`, { scroll: false });
   };
-  const activeId = selectedSessionId;
   // Main-agent conversation segments (newest-first); currentSeg is the writable one.
   const [mainSegs, setMainSegs] = React.useState<{ seq: number; created_at: string }[]>([{ seq: 0, created_at: "" }]);
   const [currentSeg, setCurrentSeg] = React.useState(0);
+  const activeId = selectedSessionId ?? mainSessionId(currentSeg);
   const [creatingMain, setCreatingMain] = React.useState(false);
   const [confirmNewMain, setConfirmNewMain] = React.useState(false);
   // Per-session lazily-loaded caches, keyed by session_key (main | plan | intent:<id>).
@@ -695,7 +696,7 @@ export function SessionsTab({
   const esRef = React.useRef<ReturnType<typeof openActivityStream> | null>(null);
   // Transient provider text is separate from the durable, sequence-numbered transcript.
   const [streaming, setStreaming] = React.useState<StreamSnapshot[]>([]);
-  const activeKeyRef = React.useRef("plan");
+  const activeKeyRef = React.useRef(mainSessionKey(0));
   const [transcriptPositions] = React.useState<TranscriptPositions>(() => new Map());
   const [olderLoads] = React.useState(() => new Set<string>());
   const llmToastSeqRef = React.useRef<Set<number>>(new Set());
@@ -845,7 +846,11 @@ export function SessionsTab({
   // by session_key. EventSource auto-reconnects and (via our `id:` lines → Last-Event-
   // ID) resumes from the DB, so a dropped realtime link self-heals; seq-merge dedups.
   React.useEffect(() => {
-    if (!visible) return;
+    if (!visible) {
+      setActiveId(null);
+      setRelatedSession(null);
+      return;
+    }
     const resumeCursor = bootTaskRef.current === taskId ? lastStreamCursorRef.current : null;
     if (bootTaskRef.current !== taskId) {
       bootTaskRef.current = taskId;
@@ -862,7 +867,6 @@ export function SessionsTab({
       setTaskTokens(null);
       setSessionTokens({});
       firstIntentsRef.current = [];
-      setActiveId(PLANNER_ID); // a stale worker id from the previous task must not leak in
       setMainSegs([{ seq: 0, created_at: "" }]);
       setCurrentSeg(0);
       snapshotRef.current = 0;
@@ -946,8 +950,6 @@ export function SessionsTab({
         bootKey = mainSessionKey(ms.current);
         if (bootKey !== mainSessionKey(0)) loadingKeysRef.current.delete(mainSessionKey(0));
         loadingKeysRef.current.add(bootKey);
-        // A late bootstrap response must not undo a user selection.
-        setActiveId(selected => selected === MAIN_ID ? mainSessionId(ms.current) : selected);
         patchStore(bootKey, (s) => ({ ...s, loading: true }));
         return api.activityHistory(taskId, bootKey, 0, PAGE);
       })
@@ -1299,7 +1301,7 @@ export function SessionsTab({
             delete next[keyForSession(worker)];
             return next;
           });
-          setActiveId((current) => (current === worker.id ? MAIN_ID : current));
+          setActiveId((current) => (current === worker.id ? null : current));
         } catch (e) {
           failures.push(`#${id}：${(e as Error).message}`);
         }

@@ -307,12 +307,16 @@ export function FindingDetailContent({
         <Separator />
         <h2>资产与来源</h2>
         <dl>
-          {finding.assets?.map((asset) => (
-            <React.Fragment key={asset.id}>
-              <dt>关联资产</dt>
-              <dd>{asset.label}</dd>
-            </React.Fragment>
-          ))}
+          <dt className="col-span-full">关联资产</dt>
+          <dd className="col-span-full -mt-2">
+            {finding.assets?.length ? (
+              <ul className="space-y-1.5 font-mono text-xs leading-5">
+                {finding.assets.map((asset) => (
+                  <li key={asset.label}><bdi>{asset.label}</bdi></li>
+                ))}
+              </ul>
+            ) : <span className="text-muted-foreground">暂无关联资产</span>}
+          </dd>
           {finding.task_id && (
             <>
               <dt>来源任务</dt>
@@ -398,8 +402,8 @@ export function FindingDetailContent({
                 <div className="flex flex-wrap gap-2">
                   {finding.assets?.length ? (
                     finding.assets.map((asset) => (
-                      <Badge className="max-w-full whitespace-normal break-all" key={asset.id} variant="outline">
-                        {asset.type} · {asset.label}
+                      <Badge className="max-w-full whitespace-normal break-all" key={asset.label} variant="outline">
+                        <bdi className="font-mono">{asset.label}</bdi>
                       </Badge>
                     ))
                   ) : (

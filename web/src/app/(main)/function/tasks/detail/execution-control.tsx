@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { BotIcon, HandIcon } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -16,47 +17,79 @@ import {
 import { api } from "@/lib/api";
 import type { Task } from "@/lib/types";
 
-export function ExecutionModeControl({ task, onUpdated }: { task: Task; onUpdated: () => void }) {
-  const [busy, setBusy] = React.useState(false);
+type ExecutionMode = NonNullable<Task["execution_mode"]>;
+
+// The toolbar and settings dialog share one in-flight change.
+export function useExecutionMode(task: Task | null, onSaved: (mode: ExecutionMode) => void) {
+  const [pending, setPending] = React.useState<ExecutionMode | null>(null);
   const submitting = React.useRef(false);
-  const modeId = React.useId();
-  const managed = (task.execution_mode ?? "managed") === "managed";
-  const inactive = task.status !== "running" || task.paused || task.queued;
-  async function change(mode: string) {
-    if (submitting.current || (mode !== "managed" && mode !== "manual") || mode === (task.execution_mode ?? "managed"))
-      return;
+  const current = task?.execution_mode ?? "managed";
+
+  async function change(mode: ExecutionMode) {
+    if (!task || submitting.current || task.pause_pending || mode === current) return;
     submitting.current = true;
-    setBusy(true);
+    setPending(mode);
     try {
-      await api.setExecutionMode(task.id, mode);
-      onUpdated();
+      const result = await api.setExecutionMode(task.id, mode);
+      onSaved(result.execution_mode);
+      const inactive = task.status !== "running" || task.paused || task.queued;
       toast.success(
-        mode === "manual"
-          ? "已切换手工：Planner 自动规划已停止，意图等待选择下发"
-          : inactive ? "已切换托管；恢复任务后开始自动规划" : "已切换托管：Planner 恢复自动规划与意图调度",
+        result.execution_mode === "manual"
+          ? "已切换到手工模式，等待下发意图"
+          : inactive ? "已切换到托管模式，任务恢复后开始自动规划" : "已切换到托管模式，Planner 将自动规划与调度",
       );
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
       submitting.current = false;
-      setBusy(false);
+      setPending(null);
     }
   }
-  return <>
-    <ToggleGroup className="goal-completion-control task-execution-mode" type="single" size="sm" spacing={0}
-      value={managed ? "managed" : "manual"} onValueChange={(value) => void change(value)}
-      disabled={busy || task.pause_pending} aria-busy={busy} aria-label="任务执行模式"
-      aria-describedby={`${modeId}-description`}>
-      <ToggleGroupItem value="manual" aria-label="手工模式" title="手工：由你或主 Agent 下发意图，Planner 不自动规划">手工</ToggleGroupItem>
-      <ToggleGroupItem value="managed" aria-label="托管模式" title="托管：任务运行时由 Planner 自动规划与调度">托管</ToggleGroupItem>
-    </ToggleGroup>
-    <span id={`${modeId}-description`} className="sr-only">
-      当前为{managed ? "托管模式" : "手工模式"}。切换不停止运行中的 Worker，也不恢复暂停或已结束的任务。
-    </span>
-  </>;
+
+  return { mode: pending ?? current, pending, disabled: !task || !!task.pause_pending, change };
 }
 
-export function ExecutionControl({ task, onUpdated }: { task: Task; onUpdated: () => void }) {
+export function ExecutionModeControl({ mode, pending, disabled, change }: ReturnType<typeof useExecutionMode>) {
+  const description = React.useId();
+  const busy = pending !== null;
+  return (
+    <>
+      <ToggleGroup
+        className="task-execution-mode"
+        type="single"
+        size="sm"
+        spacing={1}
+        value={mode}
+        data-mode={mode}
+        disabled={disabled}
+        aria-busy={busy}
+        aria-label="任务执行模式"
+        aria-describedby={description}
+        onValueChange={(value) => {
+          if (!busy && (value === "manual" || value === "managed")) void change(value);
+        }}
+      >
+        <ToggleGroupItem value="manual" aria-label="手工模式" aria-disabled={disabled || busy}
+          title="由你或主 Agent 下发意图，Planner 不自动规划">
+          <HandIcon aria-hidden="true" />
+          手工
+        </ToggleGroupItem>
+        <ToggleGroupItem value="managed" aria-label="托管模式" aria-disabled={disabled || busy}
+          title="任务运行时由 Planner 自动规划与调度">
+          <BotIcon aria-hidden="true" />
+          托管
+        </ToggleGroupItem>
+      </ToggleGroup>
+      <span id={description} className="sr-only">
+        切换不停止运行中的 Worker，也不恢复暂停或已结束的任务。
+      </span>
+    </>
+  );
+}
+
+export function ExecutionControl({ task, onUpdated, modeControl }: {
+  task: Task; onUpdated: () => void; modeControl: React.ReactNode;
+}) {
   const [busy, setBusy] = React.useState(false);
   const [confirm, setConfirm] = React.useState(false);
   const submitting = React.useRef(false);
@@ -78,7 +111,7 @@ export function ExecutionControl({ task, onUpdated }: { task: Task; onUpdated: (
   }
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <ExecutionModeControl task={task} onUpdated={onUpdated} />
+      {modeControl}
       {!["done", "failed", "timeout"].includes(task.status) && (
         <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm(true)}>
           结束任务

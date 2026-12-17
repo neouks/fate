@@ -1,3 +1,4 @@
+import {restoreRecording} from '../../db/recording-storage.js';
 import {validateRetryRule,rejectRetiredRetry} from '../../pi/profile-policy.js';
 import {aggregateRecordedRequestUsage} from '../../db/usage-ledger.js';
 import type {FastifyInstance} from 'fastify';
@@ -86,9 +87,10 @@ export function registerLLMManagementRoutes(app:FastifyInstance){
   const id=Number((req.params as {id:string}).id);
   if(!Number.isSafeInteger(id)||id<1)return reply.code(400).send({error:'invalid id'});
   reply.header('Cache-Control','no-store');
-  const row=(await db.query(`SELECT ${RECORD_FIELDS},r.request_body,r.response_body,r.raw_request,r.raw_response,
+  const row=(await db.query(`SELECT ${RECORD_FIELDS},r.request_body,r.response_body,r.raw_request,r.raw_response,r.body_pack,
     r.http_status,r.response_content_type,r.truncated ${RECORD_FROM} ${RECORD_USAGE} WHERE a.id=$1`,[id])).rows[0];
   if(!row)return reply.code(404).send({error:'not found'});
+  await restoreRecording(row);
   const item=record(row);
   return {...item,request_body:row.request_body??'',
     response_body:row.response_body??JSON.stringify({status:item.status,error:item.error,usage:row.usage??{}}),

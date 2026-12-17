@@ -31,12 +31,14 @@ export function TaskSettings({
   profiles,
   onClose,
   onUpdated,
+  modeControl,
   archive,
 }: {
   task: Task;
   profiles: LLMProfile[];
   onClose: () => void;
   onUpdated: () => void;
+  modeControl: React.ReactNode;
   archive: React.ReactNode;
 }) {
   const [section, setSection] = React.useState("model");
@@ -207,7 +209,7 @@ export function TaskSettings({
           托管模式由 Planner 自动规划；手工模式由用户或主 Agent 下发意图。切换不会改变当前意图的授权。
         </p>
         <div className="flex flex-col gap-4">
-          <ExecutionControl task={task} onUpdated={onUpdated} />
+          <ExecutionControl task={task} onUpdated={onUpdated} modeControl={modeControl} />
           <Card>
             <CardHeader>
               <CardTitle>

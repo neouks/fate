@@ -32,7 +32,17 @@ export function readCoverageEntry(reads:Map<string,ReadCoverage>,entry:SessionEn
       const result=JSON.parse(entry.message.content.filter(b=>b.type==='text').map(b=>b.text).join('\n'));
       const search=entry.message.toolName==='context_search';
       if(search&&result.source!=='planner_session')return;
-      for(const item of result.items??[]){
+      for(const resultItem of result.items??[]){
+        if(!resultItem||resultItem.error)continue;
+        let item=resultItem;
+        // A refreshed first page covers only the version actually delivered.
+        // Reject inconsistent envelopes before merging with later pages.
+        if(!search&&resultItem.status==='version_changed'){
+          item=resultItem.current_page;
+          if(!item||item.ref!==resultItem.ref||item.view!=='detail'||item.field!==''||
+            !Number.isSafeInteger(item.version)||item.version!==resultItem.current_version||
+            item.read_receipt?.start!==0||!item.read_receipt.coordinate)continue;
+        }
         const r=item.read_receipt;
         if(item.error||!r||r.version!==1||typeof item.ref!=='string'||!(/^(node:[1-9][0-9]*|session:[a-zA-Z0-9_-]+)$/.test(item.ref))||typeof item.view!=='string'||item.field!==undefined&&typeof item.field!=='string'||!(/^([a-f0-9]{64})$/.test(r.source_hash))||typeof item.content!=='string')continue;
         if(r.coordinate&&(r.coordinate.ref!==item.ref||r.coordinate.view!==item.view||r.coordinate.field!==(item.field??'')||r.coordinate.version!==item.version||r.coordinate.cursor!==item.page_cursor||r.coordinate.unit!=='unicode_codepoints'||!['text','json'].includes(r.coordinate.format)))continue;

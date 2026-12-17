@@ -4,7 +4,7 @@ import { PlannerTodos } from "./_tabs/planner-todos";
 import type { PlannerTodo } from "@/lib/planner-todos";
 
 import * as React from "react";
-import { ExecutionModeControl } from "./execution-control";
+import { ExecutionModeControl, useExecutionMode } from "./execution-control";
 import { TaskSettings } from "./task-settings";
 import { TaskStatusControl } from "./task-status-control";
 
@@ -149,7 +149,7 @@ function TaskHeaderModel({task,profiles,onUpdated}:{task:Task;profiles:LLMProfil
   }
   return <div className="task-header-model min-w-0" title={error||"本任务的模型配置；对 Planner、Worker 和主 Agent 生效"}>
     <ModelPicker profiles={profiles} value={selected||"default"} resolved={resolved} ariaLabel="任务模型"
-      placeholder={error?"模型暂不可用":"选择模型"} showProfileName side="bottom"
+      placeholder={error?"模型暂不可用":"选择模型"} showProfileName taskHeader side="bottom"
       disabled={busy} onChange={value=>void change(value)} />
   </div>;
 }
@@ -175,6 +175,10 @@ function TaskDetailInner() {
     if (window.location.pathname + window.location.search !== next) window.history.pushState(null, "", next);
   };
   const setTab = (value: string) => navigate({ tab: value, panel: null, ...(value !== "findings" ? { finding: null } : {}) });
+  const openTaskSection = (value: string) => navigate({
+    tab: "sessions", section: value, panel: null, finding: null,
+    session: null, activity: null, message_query: null, message_field: null, message_offset: null,
+  });
   const [visited, setVisited] = React.useState<string[]>(["sessions", tab]);
   React.useEffect(() => setVisited((v) => (v.includes(tab) ? v : [...v, tab])), [tab]);
   const [visitedSections, setVisitedSections] = React.useState<string[]>([section]);
@@ -281,6 +285,14 @@ function TaskDetailInner() {
     };
   }, [load]);
 
+  const executionMode = useExecutionMode(task, (mode) => {
+    // Discard a poll started before the switch, then refresh from the saved mode.
+    taskLoadInFlight.current = null;
+    setTask((current) => current && { ...current, execution_mode: mode });
+    load();
+  });
+  const modeControl = <ExecutionModeControl {...executionMode} />;
+
   async function togglePause() {
     if (task && ["done", "failed", "timeout"].includes(task.status)) return;
     if (controlling) return;
@@ -376,13 +388,18 @@ function TaskDetailInner() {
         </div>
         <nav ref={tabNav} aria-label="任务导航" className="task-header-tabs min-w-0 overflow-x-auto">
           <div className="flex w-max items-center gap-0.5 pl-1">
-            <Select
-              value={tab === "sessions" ? section : ""}
-              onValueChange={(value) => navigate({ tab: "sessions", section: value, panel: null, finding: null })}
-            >
-              <SelectTrigger size="sm" aria-label="选择任务视图" className="task-header-task-select" data-selected={tab === "sessions"}>
+            {tab !== "sessions" && (
+              <Button size="sm" variant="ghost" className="task-header-task-select" onClick={() => openTaskSection("chat")}>
                 <ClipboardListIcon aria-hidden="true" />
-                <SelectValue placeholder="任务" />
+                任务
+              </Button>
+            )}
+            <Select value={tab === "sessions" ? section : ""} onValueChange={openTaskSection}>
+              <SelectTrigger size="sm" aria-label="选择任务视图" className="task-header-task-select" data-selected={tab === "sessions"}>
+                {tab === "sessions" && <>
+                  <ClipboardListIcon aria-hidden="true" />
+                  <SelectValue />
+                </>}
               </SelectTrigger>
               <SelectContent position="popper" align="start">
                 <SelectGroup>
@@ -406,38 +423,42 @@ function TaskDetailInner() {
           </div>
         </nav>
         <div className="task-header-actions flex shrink-0 items-center justify-end gap-1">
-          <ExecutionModeControl task={task} onUpdated={load} />
-          <PlannerTodos key={`planner-todos:${id}`} todos={plannerState?.taskId===id?plannerState.todos:null} connected={plannerState?.taskId===id&&plannerState.connected} />
-          <TaskHeaderModel task={task} profiles={profiles} onUpdated={load} />
-          <TaskStatusControl key={`task-status:${id}`} task={task} disabled={controlling} onUpdated={load} />
-          {!terminal && <Button
-            data-task-pause-control
-            size="sm"
-            variant={controlVariant}
-            aria-label={controlling ? "等待确认" : controlLabel}
-            onClick={togglePause}
-            disabled={terminal || controlling || task.pause_pending}
-          >
-            {controlling ? <Spinner /> : controlIcon}
-            <span className="hidden sm:inline">{controlling ? "等待确认" : controlLabel}</span>
-          </Button>}
-          <Button asChild variant="ghost" size="icon-sm">
-            <Link href={`/function/llm-records?task=${encodeURIComponent(id)}`} aria-label="任务 LLM 录制">
-              <RadioIcon />
-            </Link>
-          </Button>
-          <Button
-            variant={processOpen && tab === "sessions" && section === "chat" ? "secondary" : "ghost"}
-            size="icon-sm"
-            aria-label="执行过程"
-            aria-expanded={processOpen && tab === "sessions" && section === "chat" && panel !== "settings"}
-            onClick={() => {
-              navigate({ tab: "sessions", section: "chat", panel: null });
-              setProcessOpen(!(processOpen && tab === "sessions" && section === "chat" && panel !== "settings"));
-            }}
-          >
-            <PanelLeftIcon />
-          </Button>
+          <div className="task-header-settings flex min-w-0 items-center gap-1">
+            {modeControl}
+            <PlannerTodos key={`planner-todos:${id}`} todos={plannerState?.taskId===id?plannerState.todos:null} connected={plannerState?.taskId===id&&plannerState.connected} />
+            <TaskHeaderModel task={task} profiles={profiles} onUpdated={load} />
+          </div>
+          <div className="task-header-controls flex min-w-0 items-center gap-1">
+            <TaskStatusControl key={`task-status:${id}`} task={task} disabled={controlling} onUpdated={load} />
+            {!terminal && <Button
+              data-task-pause-control
+              size="sm"
+              variant={controlVariant}
+              aria-label={controlling ? "等待确认" : controlLabel}
+              onClick={togglePause}
+              disabled={terminal || controlling || task.pause_pending}
+            >
+              {controlling ? <Spinner /> : controlIcon}
+              <span className="hidden sm:inline">{controlling ? "等待确认" : controlLabel}</span>
+            </Button>}
+            <Button asChild variant="ghost" size="icon-sm">
+              <Link href={`/function/llm-records?task=${encodeURIComponent(id)}`} aria-label="任务 LLM 录制">
+                <RadioIcon />
+              </Link>
+            </Button>
+            <Button
+              variant={processOpen && tab === "sessions" && section === "chat" ? "secondary" : "ghost"}
+              size="icon-sm"
+              aria-label="执行过程"
+              aria-expanded={processOpen && tab === "sessions" && section === "chat" && panel !== "settings"}
+              onClick={() => {
+                navigate({ tab: "sessions", section: "chat", panel: null });
+                setProcessOpen(!(processOpen && tab === "sessions" && section === "chat" && panel !== "settings"));
+              }}
+            >
+              <PanelLeftIcon />
+            </Button>
+          </div>
         </div>
       </header>
       {(task.pause_overdue || !!task.unconfirmed_workers?.length) && (
@@ -504,7 +525,7 @@ function TaskDetailInner() {
           </section>
         )}
       </div>
-      {panel === "settings" && <TaskSettings task={task} profiles={profiles} onClose={()=>navigate({tab,panel:null})} onUpdated={load} archive={<>
+      {panel === "settings" && <TaskSettings task={task} modeControl={modeControl} profiles={profiles} onClose={()=>navigate({tab,panel:null})} onUpdated={load} archive={<>
 {canArchive ? (
                     <AlertDialog>
                       <AlertDialogTrigger asChild>{archiveTrigger}</AlertDialogTrigger>

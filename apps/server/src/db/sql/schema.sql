@@ -783,8 +783,8 @@ CREATE TABLE IF NOT EXISTS task_session_preferences (
     PRIMARY KEY (task_id, session_key)
 );
 
--- Ordered task-level LLM failover chain. A quota-exhausted entry is skipped
--- until the user saves/resets the chain, which clears all failure state.
+-- Ordered task-level LLM failover chain. Hard errors persist until a route
+-- change, explicit chain replacement or explicit retry of an exhausted task.
 CREATE TABLE IF NOT EXISTS task_llm_profiles (
     task_id          BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
     profile_id       BIGINT NOT NULL REFERENCES llm_profiles(id) ON DELETE CASCADE,
@@ -805,6 +805,11 @@ CREATE INDEX IF NOT EXISTS idx_tasks_active_llm_profile ON tasks(active_llm_prof
 DROP TRIGGER IF EXISTS trg_task_llm_profiles_upd ON task_llm_profiles;
 CREATE TRIGGER trg_task_llm_profiles_upd BEFORE UPDATE ON task_llm_profiles
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- An empty chain uses role/global routing and is never exhausted.
+CREATE OR REPLACE FUNCTION task_chain_exhausted(p_task BIGINT) RETURNS BOOLEAN LANGUAGE sql STABLE AS $$
+ SELECT COALESCE(bool_and(status='quota_exhausted'),false) FROM task_llm_profiles WHERE task_id=p_task;
+$$;
 
 -- One-time-compatible backfill: old pinned tasks become one-entry chains. A user
 -- can still clear the chain later because the update path also clears the legacy
@@ -1567,6 +1572,10 @@ CREATE TABLE IF NOT EXISTS llm_recordings (
   response_content_type TEXT NOT NULL DEFAULT '',
   truncated TEXT[] NOT NULL DEFAULT '{}'
 );
+-- Existing recordings stay readable. New packed rows retain all four fields
+-- in one checksummed frame. Do not recompress the frame in TOAST.
+ALTER TABLE llm_recordings ADD COLUMN IF NOT EXISTS body_pack BYTEA;
+ALTER TABLE llm_recordings ALTER COLUMN body_pack SET STORAGE EXTERNAL;
 CREATE TABLE IF NOT EXISTS llm_request_limits (
   profile_id BIGINT PRIMARY KEY REFERENCES llm_profiles(id) ON DELETE CASCADE,
   next_at TIMESTAMPTZ NOT NULL
@@ -1646,6 +1655,8 @@ ALTER TABLE finding_retests ADD COLUMN IF NOT EXISTS lease_until TIMESTAMPTZ;
 ALTER TABLE evidence_blobs ALTER COLUMN bytes DROP NOT NULL;
 ALTER TABLE evidence_blobs ADD COLUMN IF NOT EXISTS file_path TEXT;
 ALTER TABLE evidence_blobs ADD COLUMN IF NOT EXISTS size BIGINT;
+-- size remains the original byte count. The last member end is the stored size.
+ALTER TABLE evidence_blobs ADD COLUMN IF NOT EXISTS gzip_ends INTEGER[];
 
 CREATE TABLE IF NOT EXISTS runtime_session_leases (
  key TEXT PRIMARY KEY,token TEXT NOT NULL,expires_at TIMESTAMPTZ NOT NULL,stop_requested BOOLEAN NOT NULL DEFAULT false

@@ -1,3 +1,4 @@
+import {readWindowCursor,windowCursor} from './window-cursor.js';
 import {createHash} from 'node:crypto';
 import {unicodeLength,unicodeSlice} from '../unicode.js';
 import type {ToolRunContext} from './context.js';
@@ -29,10 +30,12 @@ export async function searchPlannerHistory(c:ToolRunContext,args:{q?:string;limi
   if(Array.from(q).length>200)throw new Error('q 最多 200 字符');
   // Unfiltered signatures remain byte-identical for existing snapshot cursors.
   const signature=createHash('sha256').update(JSON.stringify([session.identity(),q,limit,...(roles?[roles]:[]),...(args.include_content?[{include_content:true}]:[])])).digest('hex');
+  const windowSignature=JSON.stringify([signature,session.index?.generation]);
   const entries=session.entries?.()??[];let upper=session.index?.count??entries.length,before=upper;
   if(args.cursor){
     try{
-      const p=JSON.parse(Buffer.from(args.cursor,'base64url').toString('utf8'));
+      const window=readWindowCursor(args.cursor,windowSignature);
+      const p=window?{signature,upper:window.upper,before:window.position}:JSON.parse(Buffer.from(args.cursor,'base64url').toString('utf8'));
       if(p.signature!==signature||p.generation!==undefined&&p.generation!==session.index?.generation||!Number.isSafeInteger(p.before)||!Number.isSafeInteger(p.upper)||p.before<0||p.before>p.upper||p.upper>upper)throw new Error();
       upper=p.upper;before=p.before;
     }catch{throw new Error('历史会话游标无效或不属于当前查询');}
@@ -75,7 +78,7 @@ export async function searchPlannerHistory(c:ToolRunContext,args:{q?:string;limi
   }
   return {source:'planner_session',source_task_id:c.taskID,historical:true,note:'检索原始规划记录，排除纯历史查询及其回显；这些记录仍可按已有引用读取。历史原文不是当前图状态；使用资产与探索工具核实最新记录',
     items,
-    has_more:more,next_cursor:more?Buffer.from(JSON.stringify({signature,upper,before:page.at(-1)!.index,...(session.index?{generation:session.index.generation}:{})})).toString('base64url'):null};
+    has_more:more,next_cursor:more?windowCursor(windowSignature,upper,page.at(-1)!.index):null};
 }
 export async function getPlannerHistory(c:ToolRunContext,ref:string){
   const session=await ownSession(c);

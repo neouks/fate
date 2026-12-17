@@ -1,3 +1,4 @@
+import {referenceReads} from '../pi/reference-bindings.js';
 import {noteGoalsToolResult} from '../db/goals-bootstrap.js';
 import { effectiveToolDescription } from '../agent/tool-descriptions.js';
 import {roleToolDescription,roleToolParameters} from '../agent/tool-description-policy.js';
@@ -73,6 +74,7 @@ export interface DomainToolSpec<T> {
   parameters: Record<string, unknown>;
   prepareArguments?: (args: unknown) => T;
   readOnly?: boolean;
+  bindReferenceVersions?: boolean;
   transactional?: boolean;
   idempotent?: boolean;
   /** 返回 string 原样输出；对象则 JSON 序列化（经 clamp）。 */
@@ -81,7 +83,7 @@ export interface DomainToolSpec<T> {
 
 export function domainTool<T>(spec: DomainToolSpec<T>, ctx: ToolRunContext) {
   const parameters = roleToolParameters(spec.name,spec.parameters,ctx.role);
-  return defineTool({
+  const definition=defineTool({
     name: spec.name,
     label: spec.name,
     description: roleToolDescription(spec.name,effectiveToolDescription(spec.name, spec.description),ctx.role),
@@ -121,4 +123,5 @@ export function domainTool<T>(spec: DomainToolSpec<T>, ctx: ToolRunContext) {
       }
     },
   });
+  return spec.readOnly&&spec.bindReferenceVersions?Object.assign(definition,{[referenceReads]:true}):definition;
 }

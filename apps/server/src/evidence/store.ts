@@ -71,10 +71,13 @@ export async function evidenceBody(db:Database,snapshotID:string,side:PacketSide
  return {content,offset:start,total,next_offset:next,truncated:next!==null,binary,encoding:binary?'base64':'utf8',
   capture:packetMetadata(r.rows[0]),...(hasChunkedTransfer(String(r.rows[0].head))?{body_format:'dechunked'}:{})};
 }
+export function trafficRefs(id:string){
+ return {request_ref:'traffic:'+id+':request:packet',response_ref:'traffic:'+id+':response:packet'};
+}
 export function trafficSummary(row:Record<string,unknown>){
  return {id:String(row.id),traffic_id:String(row.id),url:String(row.url),method:String(row.method),status:Number(row.status),
   captured_at:Number(row.captured_at),intent_id:row.intent_id==null?null:Number(row.intent_id),capture:packetMetadata(row),
-  request_ref:'traffic:'+row.id+':request:packet',response_ref:'traffic:'+row.id+':response:packet'};
+  ...trafficRefs(String(row.id))};
 }
 
 export async function findingEvidence(db:Database,findingID:number){

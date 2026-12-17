@@ -14,6 +14,7 @@ const omitted = JSON.stringify({history_omitted: true, read_from_original_call: 
   history_note: HISTORY_OMITTED_NOTE});
 const size = (text: string) => Array.from(text).length;
 const indexFields = new Set(['ref', 'version', 'content_version', 'source_task_id', 'inherited', 'read_only',
+  'status', 'requested_version', 'current_version', 'request_ref', 'response_ref',
   'field', 'offset', 'next_offset', 'next_cursor', 'next_item', 'read', 'read_options', 'read_receipt',
   'has_more', 'evidence_scope', 'node_id', 'asset_id', 'id', 'kind', 'state', 'view',
   'observation_type','semantic_verified','scope_status','scope_missing','scope_truncated','requires_evidence_read']);
@@ -22,6 +23,7 @@ function readIndex(value: Row): Row {
   const out: Row = {requires_evidence_read:true};
   for (const [key, field] of Object.entries(value)) {
     if (indexFields.has(key)) out[key] = field;
+    else if (key === 'current_page' && object(field)) out.current_page = readIndex(field);
     else if (key === 'items' && Array.isArray(field)) out.items = field.filter(object).map(readIndex);
   }
   return out;
@@ -54,7 +56,7 @@ function excerpt(value: unknown): unknown {
     const shortField = key === 'summary' || key === 'snippet';
     if (excerptFields.has(key) && typeof field === 'string' && field.length > (shortField ? 160 : 320)) {
       out[key + '_history_excerpt'] = Array.from(field).slice(0, shortField ? 120 : 160).join('');
-    } else if (key === 'items' || key === 'node' || key === 'payload' || key === 'finding_detail') {
+    } else if (key === 'items' || key === 'current_page' || key === 'node' || key === 'payload' || key === 'finding_detail') {
       out[key] = excerpt(field);
     } else {
       out[key] = field;

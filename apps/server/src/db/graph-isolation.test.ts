@@ -1,5 +1,5 @@
 import {strict as assert} from 'node:assert';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import pg from 'pg';
@@ -7,7 +7,7 @@ import {validateToolArguments} from '@earendil-works/pi-ai/utils/validation';
 import {postgresDSN} from '../config/index.js';
 import {Database} from './index.js';
 import {graphSources,resolveGraphNode} from './graph_view.js';
-import {contextNode,contextNodeString} from '../tools/context-pages.js';
+import {contextNode,contextNodeString,contextRelations} from '../tools/context-pages.js';
 import {writeAssets} from './asset-write.js';
 import {insertAssetsTool} from '../tools/assets.js';
 import {contextGetTool,searchContext} from '../tools/context-read.js';
@@ -105,6 +105,36 @@ test('graph access and write ownership', {skip:process.env.FATE_TEST_POSTGRES!==
    assert.match(JSON.stringify(await searchContext(c,source)),/node:200/);
    assert.doesNotMatch(JSON.stringify(await searchContext({...c,expID:33},source)),/node:200/);
    assert.doesNotMatch(JSON.stringify(await searchContext({...c,taskID:4},query)),/activity:1/);
+ });
+ await t.test('short graph cursors bind exact queries and snapshot positions without breaking legacy pages',async()=>{
+   const query={types:['fact','finding'],scope:'task' as const,task_id:2,limit:1};
+   const first=await searchContext(c,query);
+   const cursor=first.next_cursor as string;
+   assert.match(cursor,/^w2\./);assert.ok(cursor.length<64);
+   assert.equal(first.items[0]!.ref,'node:201');
+   const next=await searchContext(c,{...query,cursor});
+   assert.deepEqual(next.items.map(r=>r.ref),['node:200']);
+   for(const change of [{q:'different'},{limit:2},{task_id:1},{cursor:cursor+'-'},{cursor:cursor.replace('.201.','.200.')}]){
+     await assert.rejects(searchContext(c,{...query,cursor,...change}),/游标/);
+   }
+   const signature=createHash('sha256').update(JSON.stringify([1,'planner',2,query.types,'','',0,0,1])).digest('hex');
+   const old=(after:number,order?:'desc')=>Buffer.from(JSON.stringify({signature,upper:201,after,order})).toString('base64url');
+   assert.equal((await searchContext(c,{...query,cursor:old(201,'desc')})).items[0]!.ref,'node:200');
+   assert.equal((await searchContext(c,{...query,cursor:old(200)})).items[0]!.ref,'node:201');
+ });
+ await t.test('a relation continuation retains its snapshot and checks the node version',async()=>{
+   await db.query(`INSERT INTO exploration_nodes(id,exploration_id,kind,state) SELECT id,11,'fact','confirmed' FROM generate_series(601,621) id;
+     INSERT INTO exploration_edges SELECT 11,id,'derived_from',100 FROM generate_series(601,621) id`);
+   try{
+     const node=await contextNode(c,100);
+     const first=await contextRelations(c,node,'parents');
+     assert.equal(first.items.length,20);assert.match(first.next_cursor!,/^w2\./);
+     const second=await contextRelations(c,node,'parents',first.next_cursor!);
+     assert.deepEqual(second.items.map(r=>r.ref),['node:621']);
+     await assert.rejects(contextRelations(c,{...node,version:node.version+1},'parents',first.next_cursor!),/游标/);
+   }finally{
+     await db.query('DELETE FROM exploration_edges WHERE src_id BETWEEN 601 AND 621; DELETE FROM exploration_nodes WHERE id BETWEEN 601 AND 621');
+   }
  });
  await t.test('stale finding index entries cannot match or leak snippets',async()=>{
    const query={types:['finding'],scope:'task' as const};

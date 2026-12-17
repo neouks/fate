@@ -21,8 +21,7 @@ import {seedBuiltinPrompts} from '../agent/prompts.js';
 import {migrateDirectWorkerToolDescriptions,migrateRetiredApprovalToolDescriptions} from '../agent/tool-descriptions.js';
 import {rebaseToolOutputAccess} from '../evidence/tool-outputs.js';
 // 平台配置 store：settings KV / agent 提示词 / 工具目录 / MCP / LLM profile / 内置种子。
-// 平移自 Go 版 db/settings.go + db/config.go(settings·prompts·mcp·profiles 部分) + db/tools.go +
-// task_llm_profiles 链已按决策删除：profile 只有 CRUD + 激活/故障转移链读取。
+import {profileRouteChanged} from './task-model-chain.js';
 
 import type { Database } from "./index.js";
 import { jsonbClean, utf8Clean } from "./exploration.js";
@@ -616,7 +615,7 @@ export class PlatformStore {
     return res.rows.map((r) => r.tool_name);
   }
 
-  // ─── LLM profiles（db/config.go profiles 段；task_llm_profiles 链已删）────
+  // ─── LLM profiles ──────────────────────────────────────────────────────────
 
   private mapProfile(row: Record<string, unknown>): LLMProfile {
     return {
@@ -697,9 +696,22 @@ export class PlatformStore {
   /** 插入（无 id）或更新。更新时 apiKey 留空=保留现有 key。 */
   async saveProfile(p: LLMProfileInput): Promise<number> {
     p = { ...p, apiKey: p.apiKey?.trim(), proxy: p.proxy?.trim() };
-    const id=await this.saveProfileBase(p);
-    if(p.supportsImages!==undefined)await this.db.query("UPDATE llm_profiles SET supports_images=$2 WHERE id=$1",[id,p.supportsImages]);
-    return id;
+    return this.db.transaction(async tx=>{
+      // Blank keys retain the saved credential. Rename, priority and default
+      // changes must not retry a known bad account.
+      const before=p.id?(await tx.query(`SELECT
+        (format,model,base_url,proxy,api_key,session_header_key) IS DISTINCT FROM
+        ($2::text,$3::text,NULLIF($4,''),NULLIF($5,''),COALESCE(NULLIF($6,''),api_key),$7::text) changed
+        FROM llm_profiles WHERE id=$1 FOR NO KEY UPDATE`,
+        [p.id,p.format,p.model,p.baseURL??'',p.proxy??'',p.apiKey??'',p.sessionHeaderKey?.trim()??''])).rows[0]:undefined;
+      if(p.id&&!before)throw new LLMProfileNotFoundError(p.id);
+      // Acquire task locks before a profile rename takes a key-changing lock.
+      // Concurrent task switches and failover can still check their foreign keys.
+      if(before?.changed)await profileRouteChanged(tx,p.id!);
+      const id=await tx.platform().saveProfileBase(p);
+      if(p.supportsImages!==undefined)await tx.query("UPDATE llm_profiles SET supports_images=$2 WHERE id=$1",[id,p.supportsImages]);
+      return id;
+    });
   }
   private async saveProfileBase(p: LLMProfileInput): Promise<number> {
     const sessionHeaderKey = (p.sessionHeaderKey ?? "").trim();
@@ -780,7 +792,7 @@ export class PlatformStore {
     }
   }
 
-  /** 删除非激活 profile；激活中的拒绝（先激活别的）。task_llm_profiles 链已删，无链保存逻辑。 */
+  /** 删除非激活 profile；激活中的拒绝（先激活别的）。 */
   async deleteProfile(id: number): Promise<void> {
     const cur = await this.db.query<{ is_default: boolean }>(`SELECT is_default FROM llm_profiles WHERE id=$1`, [id]);
     if (cur.rows.length === 0) throw new LLMProfileNotFoundError(id);

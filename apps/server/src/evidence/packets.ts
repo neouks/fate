@@ -41,7 +41,7 @@ export function packetMetadata(row: Record<string, unknown>) {
 }
 
 export function captureBody() {
-  const chunks: Buffer[] = [];
+  let buffer=Buffer.alloc(0);
   let size = 0;
   let truncated = false;
   return {
@@ -49,11 +49,17 @@ export function captureBody() {
       const remaining = MAX_CAPTURE_BYTES - size;
       if (chunk.length > remaining) truncated = true;
       if (remaining <= 0) return;
-      const saved = Buffer.from(chunk.subarray(0, remaining));
-      chunks.push(saved);
-      size += saved.length;
+      const n=Math.min(chunk.length,remaining);
+      if(size+n>buffer.length){
+        const next=Buffer.allocUnsafe(Math.min(MAX_CAPTURE_BYTES,Math.max(size+n,buffer.length*2)));
+        buffer.copy(next,0,0,size);
+        buffer=next;
+      }
+      buffer.set(chunk.subarray(0,n),size);
+      size+=n;
     },
-    bytes: () => Buffer.concat(chunks, size),
+    // A view of the captured prefix avoids retaining chunks plus a full copy.
+    bytes: () => buffer.subarray(0,size),
     state: (finished: boolean): PacketState => truncated || !finished ? 'truncated' : 'complete',
   };
 }

@@ -1,7 +1,8 @@
+import {bindReferenceTools,referenceReads} from './reference-bindings.js';
 import {classifyCustomToolCalls,type CustomToolIdentity,type CustomToolCall} from './custom-tool-usage.js';
 import {toolAllowedInSession} from '../agent/tool-registry.js';
 import {toolFailureLimit} from './tool-failure-policy.js';
-import {ARGUMENT_RECOVERY_ENTRY,focusToolCorrection,ToolArgumentRecovery,trackPreparedArguments} from './tool-argument-recovery.js';
+import {ARGUMENT_RECOVERY_ENTRY,focusToolCorrection,projectArgumentFeedback,ToolArgumentRecovery,trackPreparedArguments} from './tool-argument-recovery.js';
 import type {ToolCall} from '@earendil-works/pi-ai';
 import {SDK_NATIVE_TOOLS,nativeToolRejection} from '../agent/native-tools.js';
 import {webAccessLifecycle} from '../search/web-access-host.js';
@@ -352,6 +353,8 @@ export class AgentRunner {
     const correction={pending:false,resuming:false,aborting:undefined as Promise<void>|undefined};
     const argumentRecovery=new ToolArgumentRecovery();
     const preparedArguments=trackPreparedArguments();
+    const referenceTools=new Set((opts.customTools??[]).filter(t=>referenceReads in t&&t[referenceReads]===true).map(t=>t.name));
+    let referenceIssue=bindReferenceTools(undefined,referenceTools).issue;
     const argumentCalls=new Map<string,ToolCall>();
     const validatedCalls=new Set<string>();
     let focusedArgumentCorrection:string|undefined;
@@ -414,7 +417,7 @@ export class AgentRunner {
         const call=argumentCalls.get(event.toolCallId);
         const definition=session.getToolDefinition(event.toolName);
         if(call&&definition){
-          const issue=preparedArguments.issue(call.arguments,event.input,definition);
+          const issue=preparedArguments.issue(call.arguments,event.input,definition)??referenceIssue(event.toolName,event.input);
           if(issue)return {block:true,reason:issue,terminate:false};
         }
         validatedCalls.add(event.toolCallId);
@@ -546,7 +549,10 @@ export class AgentRunner {
               messages=messages.map(m=>m.role==='system'&&m.toolsAdded?{...m,toolsAdded:m.toolsAdded.filter(t=>!revoked.has(t.name))}:m);
             }
           }
-          return {messages};
+          // Only the final authorized loadout may carry a live correction instruction.
+          const pending=argumentRecovery.pending;
+          const active=!closing.active&&pending&&api.getActiveTools().includes(pending)?pending:undefined;
+          return {messages:projectArgumentFeedback(messages,active)};
         }catch(error){hostContextFailure.error=new Error('资源授权检查失败，停止模型请求',{cause:error});context.abort();return {messages:event.messages};}
       });
       api.on('context', async (event,context) => {
@@ -634,7 +640,7 @@ export class AgentRunner {
           for(const call of calls)argumentCalls.set(call.id,call);
           invalidCorrection=focusedArgumentCorrection&&!closing.active&&calls.length&&
             (calls.length!==1||calls[0]!.name!==focusedArgumentCorrection)
-            ?`本轮只允许一次 ${focusedArgumentCorrection} 调用，整组未执行。`:undefined;
+            ?`参数纠错期间，整个模型响应只能包含一个工具调用，且工具必须为 ${focusedArgumentCorrection}；不能同时调用同名工具或其他工具。本响应的 ${calls.length} 个调用均未执行。请先单独纠正，成功后再继续其他操作。`:undefined;
           return;
         }
         if(message.role!=='toolResult')return;
@@ -685,7 +691,9 @@ export class AgentRunner {
             persistRecovery();
           }
         }
-        const payload=opts.contextLayout?orderTools(compactWireToolDeclarations(focused)):focused;
+        const ordered=opts.contextLayout?orderTools(compactWireToolDeclarations(focused)):focused;
+        const {payload,issue}=bindReferenceTools(ordered,referenceTools);
+        referenceIssue=issue;
         await opts.onRequestSize?.(requestSize(payload));
         return payload;
       });

@@ -2,6 +2,7 @@ import {assembleReport,projectReportReproduction,reportEvidenceIssues,type Repro
 import {downloadEvidencePacket,evidenceSnapshot} from '../../evidence/store.js';
 import {readBlob} from '../../evidence/blobs.js';
 import {reportZip} from '../../evidence/report-zip.js';
+import {findingAssetViews} from "./finding-assets.js";
 import {READABLE_FINDINGS} from "./finding-projection.js";
 // 批次 C6：发现页增强——真资产树 / 导出（md/csv）/ 漏洞深挖。
 // 对齐前端 web/src/lib/api.ts 的 findingAssetTree/exportFindings/deepenFinding 与
@@ -115,51 +116,35 @@ export function makeFindingsAssetTreeHandler(app: FastifyInstance) {
     const { where, params } = findingWhere(parseFilter(q));
 
     const total = await db().query<{ n: string }>(`SELECT count(*) AS n FROM ${READABLE_FINDINGS} f${where}`, params);
-    const rows = await db().query(
-      `SELECT f.id, f.task_id, f.node_id, f.name, f.vulnclass, COALESCE(f.severity,'') AS severity, f.asset_ids, f.created_at
-       FROM ${READABLE_FINDINGS} f${where} ORDER BY f.created_at DESC LIMIT $${params.length + 1}`,
-      [...params, TREE_FINDING_CAP],
-    );
-    const truncated = rows.rows.length >= TREE_FINDING_CAP;
+    const { nodes, droppedKinds } = await findingTree(db(), where, params);
     const findingTotal = Number(total.rows[0]?.n ?? 0);
+    return {
+      nodes,
+      finding_total: findingTotal,
+      truncated: findingTotal > TREE_FINDING_CAP,
+      ...(droppedKinds.size > 0 ? { dropped_kinds: [...droppedKinds] } : {}),
+    };
+  };
+}
 
-    interface Row {
-      id: number;
-      severity: string;
-      created_at: Date | string;
-      asset_ids: unknown;
-    }
-    const findings = rows.rows as unknown as Row[];
+// Use exactly the same subtree membership before pagination, counting and export.
+export async function filterFindingAssets(db: FastifyInstance["db"], where: string, params: unknown[], key: string) {
+  const { agg } = await findingTree(db, where, params);
+  params.push([...(agg.get(key)?.total ?? [])]);
+  return where + ` AND f.id=ANY($${params.length}::bigint[])`;
+}
 
-    // 收集资产并取行。
-    const assetIDSet = new Set<number>();
-    for (const f of findings) {
-      for (const id of Array.isArray(f.asset_ids) ? (f.asset_ids as unknown[]) : []) {
-        const n = Number(id);
-        if (Number.isInteger(n) && n > 0) assetIDSet.add(n);
-      }
-    }
-    const assetRows =
-      assetIDSet.size > 0
-        ? (
-            await db().query(
-              `SELECT a.id, a.type, a.company_id, COALESCE(a.domain,'') AS domain, COALESCE(a.root_domain,'') AS root_domain,
-                      COALESCE(a.ip,'') AS ip, COALESCE(a.url,'') AS url, COALESCE(a.app_name,'') AS app_name,
-                      COALESCE(c.name,'') AS company_name
-               FROM assets a LEFT JOIN companies c ON c.id=a.company_id WHERE a.id=ANY($1::bigint[])`,
-              [[...assetIDSet]],
-            )
-          ).rows
-        : [];
-
-    // 根域名已有资产行的：根节点复用该资产行（a:<id>），否则合成 r:<domain>。
+async function findingTree(db: FastifyInstance["db"], where: string, params: unknown[]) {
+    const { rows: findings } = await db.query<{id: number; severity: string; created_at: Date | string; asset_ids: unknown}>(
+      `SELECT f.id, f.severity, f.asset_ids, f.created_at FROM ${READABLE_FINDINGS} f${where}
+       ORDER BY f.created_at DESC, f.id DESC LIMIT $${params.length + 1}`, [...params, TREE_FINDING_CAP],
+    );
+    const assets = await findingAssetViews(db, findings);
     const rootDomainAsset = new Map<string, { key: string; companyID?: number; companyName: string }>();
-    for (const a of assetRows) {
-      if (String(a["type"]) === "root_domain" && String(a["domain"] ?? "") !== "") {
-        rootDomainAsset.set(String(a["domain"]), {
-          key: `a:${Number(a["id"])}`,
-          companyID: a["company_id"] ? Number(a["company_id"]) : undefined,
-          companyName: String(a["company_name"] ?? ""),
+    for (const views of assets.values()) {
+      for (const { asset, label, port } of views) {
+        if (asset.type === "root_domain" && !port) rootDomainAsset.set(label, {
+          key: `a:${asset.id}`, companyID: Number(asset.company_id) || undefined, companyName: asset.company_name || "",
         });
       }
     }
@@ -190,30 +175,18 @@ export function makeFindingsAssetTreeHandler(app: FastifyInstance) {
     for (const f of findings) {
       createdDates.set(f.id, f.created_at instanceof Date ? f.created_at.toISOString() : String(f.created_at));
       severities.set(f.id, f.severity);
-      const ids = (Array.isArray(f.asset_ids) ? (f.asset_ids as unknown[]) : []).map(Number).filter((n) => Number.isInteger(n) && n > 0);
-      if (ids.length === 0) {
+      const views = assets.get(String(f.id)) ?? [];
+      if (!views.length) {
         node(UNASSIGNED, { key: UNASSIGNED, kind: "none", label: "未关联资产" }).findings.add(f.id);
-        continue;
       }
-      for (const id of ids) {
-        const a = assetRows.find((r) => Number(r["id"]) === id);
-        if (!a) {
-          // 资产已被删除：按未关联处理（同一 finding 的其他有效资产仍正常挂树）。
-          node(UNASSIGNED, { key: UNASSIGNED, kind: "none", label: "未关联资产" }).findings.add(f.id);
-          continue;
-        }
-        const type = String(a["type"]);
+      for (const { asset: a, label, port } of views) {
+        const id = Number(a.id);
+        const type = port && a.type !== "endpoint" ? "service" : a.type;
         if (!ASSET_KINDS.has(type)) {
           droppedKinds.add(type);
           node(UNASSIGNED, { key: UNASSIGNED, kind: "none", label: "未关联资产" }).findings.add(f.id);
           continue;
         }
-        const label =
-          String(a["domain"] ?? "") ||
-          String(a["ip"] ?? "") ||
-          String(a["url"] ?? "") ||
-          String(a["app_name"] ?? "") ||
-          `资产 #${id}`;
         const companyID = a["company_id"] ? Number(a["company_id"]) : undefined;
 
         // 祖先链：subdomain/service/endpoint 挂根域；其余（root_domain/app/ip）直挂公司。
@@ -233,8 +206,9 @@ export function makeFindingsAssetTreeHandler(app: FastifyInstance) {
         } else if (companyID !== undefined) {
           parentKey = companyNode(companyID, String(a["company_name"] ?? "")).key;
         }
-        const an = node(`a:${id}`, {
-          key: `a:${id}`,
+        const key = port || type === "subdomain" ? `h:${label}` : `a:${id}`;
+        const an = node(key, {
+          key,
           kind: type,
           label,
           assetID: id,
@@ -310,13 +284,7 @@ export function makeFindingsAssetTreeHandler(app: FastifyInstance) {
         };
       });
 
-    return {
-      nodes: out,
-      finding_total: findingTotal,
-      truncated,
-      ...(droppedKinds.size > 0 ? { dropped_kinds: [...droppedKinds] } : {}),
-    };
-  };
+    return { nodes: out, agg, droppedKinds };
 }
 
 // ─── 导出（makeFindingsExportHandler：format=md/csv/json + scope/筛选）───────
@@ -351,6 +319,7 @@ export function makeFindingsExportHandler(app: FastifyInstance) {
     } else {
       where = ` WHERE true`;
     }
+    if (scope === "filtered" && q.asset_scope) where = await filterFindingAssets(db(), where, params, q.asset_scope);
     if (scope === "selected") {
       const ids = (q["ids"] ?? "")
         .split(",")

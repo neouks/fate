@@ -6,7 +6,7 @@ import {toast} from "sonner";
 import {auth} from "@/lib/auth";
 import {http} from "@/lib/api";
 import type {Finding,FindingReproductionDetail,FindingStepImage} from "@/lib/types";
-import {Card,CardHeader,CardTitle,CardDescription,CardContent} from "@/components/ui/card";
+import {Card,CardHeader,CardTitle,CardContent} from "@/components/ui/card";
 import {Button} from "@/components/ui/button";
 import {Alert,AlertDescription} from "@/components/ui/alert";
 import {Input} from "@/components/ui/input";
@@ -39,7 +39,7 @@ export function FindingReproductionPanel({finding,contextTask,readOnly,onChanged
  const contents=<>
 
  {error&&<Alert><AlertDescription>{error}<Button variant="ghost" onClick={()=>void act(load)}>重试</Button></AlertDescription></Alert>}
- {data?.job&&<Alert><AlertDescription>{({queued:"排队等待 Reporter",running:"Reporter 正在读取证据、整理报告并保存",completed:"完整报告已保存",incomplete:"已保存待补证稿",stale:"报告依据已更新",failed:"报告整理失败，请查看原因后重新生成",stopped:"报告整理已停止"} as Record<string,string>)[jobStatus??""]??"正在准备报告"}{data.job.error&&`：${data.job.error}`}</AlertDescription></Alert>}
+ {data?.job&&jobStatus!=="incomplete"&&<Alert><AlertDescription>{({queued:"排队等待 Reporter",running:"Reporter 正在读取证据、整理报告并保存",completed:"完整报告已保存",stale:"报告依据已更新",failed:"报告整理失败，请查看原因后重新生成",stopped:"报告整理已停止"} as Record<string,string>)[jobStatus??""]??"正在准备报告"}{data.job.error&&`：${data.job.error}`}</AlertDescription></Alert>}
  {stepIssues.has(null)&&<Alert><AlertDescription>{stepIssues.get(null)}</AlertDescription></Alert>}
  {data&&<FindingTraffic key={base+q} base={base} contextTask={contextTask} task={finding.source_task_id??finding.task_id??contextTask} bindings={traffic}
   used={new Set(repro?.steps.flatMap(step=>step.traffic_id?[step.traffic_id]:[])??[])}
@@ -65,7 +65,7 @@ export function FindingReproductionPanel({finding,contextTask,readOnly,onChanged
    <section className="task-finding-section"><h2>复现步骤</h2>{actions}<div className="flex min-w-0 flex-col gap-4">{contents}</div></section>
    {Boolean(sections?.remediation.length)&&<section className="task-finding-section"><h2>修复建议</h2>{sectionList(sections!.remediation)}</section>}
  </>;
- return <Card><CardHeader><div className="flex flex-wrap items-center justify-between gap-2"><CardTitle>漏洞报告</CardTitle>{actions}</div><CardDescription>按操作顺序说明复现过程，HTTP 请求保留原文，响应展示关键正文，完整报文可在包内下载。</CardDescription></CardHeader><CardContent className="flex min-w-0 flex-col gap-4">{contents}</CardContent></Card>;
+ return <Card><CardHeader><div className="flex flex-wrap items-center justify-between gap-2"><CardTitle>漏洞报告</CardTitle>{actions}</div></CardHeader><CardContent className="flex min-w-0 flex-col gap-4">{contents}</CardContent></Card>;
 }
 function Packet({label,value,partial,task,trafficId,side,complete}:{label:string;value:string;partial?:boolean;task?:string;trafficId?:string;side:"request"|"response";complete:boolean}){
  const copyLabel=partial?"复制当前片段":"复制报文";

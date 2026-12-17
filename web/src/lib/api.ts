@@ -83,6 +83,7 @@ import type {
   SSTask,
   Stats,
   Task,
+  TaskStorage,
   TaskArchive,
   TaskArchivePage,
   TaskAssetMutation,
@@ -224,6 +225,8 @@ export const api = {
   tasks: (params?:{page?:number;page_size?:number;q?:string;status?:string;category?:string;sort?:string;direction?:string;recent?:boolean}) =>
     get<{tasks:Task[];active:string;total?:number;page?:number;page_size?:number}>("/tasks"+(params?'?'+new URLSearchParams(Object.entries(params).filter(([,v])=>v!==undefined).map(([k,v])=>[k,String(v)])):''))
       .then(r=>({...r,tasks:arr(r.tasks),active:r.active??''})),
+  taskStorage: (ids: string[], signal?: AbortSignal) =>
+    get<Record<string, TaskStorage>>(`/tasks/storage?ids=${ids.join(",")}`, { signal }),
   taskSummary:()=>get<{total:number;by_status:Record<string,number>}>("/tasks/summary"),
   task: (id: string) => get<Task>(`/tasks/${encodeURIComponent(id)}`),
   createTask: (input: {

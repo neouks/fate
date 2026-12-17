@@ -1,6 +1,6 @@
 {
   "name": "fate-web",
-  "version": "0.17.0",
+  "version": "0.18.2",
   "private": true,
   "scripts": {
     "dev": "node scripts/dev.mjs",

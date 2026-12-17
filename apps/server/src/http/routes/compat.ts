@@ -5,6 +5,7 @@ import {activityControlFields} from '../../engine/activity-presentation.js';
 import {readActivityPage,readActivityContent,readSnapshotContent} from '../../db/activity-content.js';
 import {aggregateUsage,dashboardUsage} from '../../db/usage-ledger.js';
 import {createReadCache} from '../read-cache.js';
+import {assetLabels, findingAssetViews} from "./finding-assets.js";
 import {READABLE_FINDINGS} from "./finding-projection.js";
 import {modelTokenUsage} from '../model-token-usage.js';
 import {executionSnapshot} from '../../engine/coordinator.js';
@@ -17,7 +18,7 @@ import {readGraphFull,readGraphPage,readGraphNodePage,readBroadcastPage,readLega
 
 import type { FastifyInstance } from "fastify";
 import { RelDerivedFrom, RelSpawns, RelYields } from "../../db/exploration.js";
-import { makeFindingsAssetTreeHandler, makeFindingsExportHandler, taskFindingsWhere } from "./findings-extra.js";
+import { filterFindingAssets, makeFindingsAssetTreeHandler, makeFindingsExportHandler, taskFindingsWhere } from "./findings-extra.js";
 
 interface CtxNode {
   id: string;
@@ -346,6 +347,7 @@ export function registerCompatRoutes(app: FastifyInstance): void {
       const owner = Number(row.task_id);
       return {
         ...mapFinding(row, await taskRow(owner)), report: row.report,
+        assets: assetLabels(await findingAssetViews(db(), [row]), row.id),
         ...(owner !== Number(context) ? { inherited: true, source_task_id: String(owner) } : {}),
       };
     }
@@ -378,6 +380,7 @@ export function registerCompatRoutes(app: FastifyInstance): void {
         where += ` AND f.vulnclass=$${params.length}`;
       }
     }
+    if (q.asset_scope) where = await filterFindingAssets(db(), where, params, q.asset_scope);
     const total = await db().query<{ n: string }>(`SELECT count(*) AS n FROM ${READABLE_FINDINGS} f${where}`, params);
     const columns=q.summary_only==='1'?'f.id,f.node_id,f.task_id,f.name,f.vulnclass,f.severity,f.status,f.summary,f.asset_ids,f.created_at,f.evidence_version,f.report_evidence_version':'f.*';
     const rows = await db().query(
@@ -385,14 +388,13 @@ export function registerCompatRoutes(app: FastifyInstance): void {
       [...params, limit, (page - 1) * limit],
     );
     const taskCache = new Map<number, Record<string, unknown>>();
-    const assetIDs=[...new Set(rows.rows.flatMap(r=>Array.isArray(r.asset_ids)?r.asset_ids.map(Number):[]))];
-    const assetMap=new Map((await db().assets().getByIDs(assetIDs)).map(a=>[a.id,{id:String(a.id),type:a.type,label:a.domain||a.ip||a.url||a.app_name||a.bundle_id||String(a.id)}]));
+    const assets = await findingAssetViews(db(), rows.rows);
     const items = [];
     for (const r of rows.rows) {
       const tid = Number(r["task_id"] ?? 0);
       if (tid > 0 && !taskCache.has(tid)) taskCache.set(tid, (await taskRow(tid)) ?? {});
       const item=mapFinding(r,taskCache.get(tid));
-      item.assets=(Array.isArray(r.asset_ids)?r.asset_ids:[]).map(id=>assetMap.get(Number(id))).filter(Boolean);
+      item.assets = assetLabels(assets, r.id);
       if(contextTask && Number(contextTask)!==tid){item.inherited=true;item.source_task_id=String(tid);}
       items.push(item);
     }
@@ -490,17 +492,7 @@ export function registerCompatRoutes(app: FastifyInstance): void {
     }
     out["report"] = String(row["report"] ?? "");
     out["reproduction"]=row.reproduction??null;out["report_sections"]=row.report_sections??null;out["report_revision"]=Number(row.report_revision??0);
-    const assetIDs = Array.isArray(row["asset_ids"]) ? (row["asset_ids"] as number[]) : [];
-    if (assetIDs.length > 0) {
-      const assets = await db().assets().getByIDs(assetIDs);
-      out["assets"] = assets.map((a) => ({
-        id: String(a.id),
-        type: a.type,
-        label: a.domain || a.ip || a.url || a.app_name || a.bundle_id || String(a.id),
-      }));
-    } else {
-      out["assets"] = [];
-    }
+    out.assets = assetLabels(await findingAssetViews(db(), [row]), row.id);
     return out;
   });
 

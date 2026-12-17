@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import {assertToolBinding} from '../agent/tool-registry.js';
 import {loadToolOutput} from '../evidence/tool-outputs.js';
 import {readBlob} from '../evidence/blobs.js';
-import {evidenceBody,evidenceSnapshot} from '../evidence/store.js';
+import {evidenceBody,evidenceSnapshot,trafficRefs} from '../evidence/store.js';
 import type {ToolRunContext} from './context.js';
 import {ReadSelectionRequired} from './read-coordinate.js';
 import {utf16Page,unicodeSlice} from '../unicode.js';
@@ -28,8 +28,15 @@ export async function contextEvidence(c:ToolRunContext,item:{asset_id?:number;re
    if(!(await c.db.query(`SELECT 1 FROM traffic_evidence_snapshots s WHERE s.id=$1 AND s.task_id=$2 AND ${trafficAssetPredicate('s','$3')}`,[parts[1],c.taskID,JSON.stringify(targets)])).rowCount)throw new Error('流量不匹配指定资产；移除 asset_id 可按已知引用读取');
   }
   const side=parts[2];
-  if(side!=='request'&&side!=='response')throw new ReadSelectionRequired('请明确读取请求还是响应。',
-   ['request','response'].map(side=>({ref:'traffic:'+parts[1]+':'+side+':packet',view:'detail',offset:0})));
+  if(side!=='request'&&side!=='response'){
+   // A snapshot identifies a pair, not a byte stream. Resolve it only after
+   // the same authorization and asset checks as either packet.
+   const refs=trafficRefs(parts[1]!);
+   const read_options=Object.values(refs).map(ref=>({...continuation,ref,view:'detail',offset:0}));
+   if(offset!==0)throw new ReadSelectionRequired('流量索引没有字节偏移，请选择具体报文从头读取。',read_options);
+   return {ref:item.ref,view:'detail',status:'traffic_index',...refs,read_options,
+    note:'仅列出可读的请求和响应，未读取报文。按需将 read_options 中的项放入 items。'};
+  }
   // Older references read just the body. New references address both the head
   // and the body with one monotonically increasing byte offset.
   const page=await evidenceBody(c.db,parts[1]!,side,offset,Math.min(16000,limit*4),parts[3]==='packet');

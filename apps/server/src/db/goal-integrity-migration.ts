@@ -1,6 +1,69 @@
 import {assetContextCTE} from './asset-query.js';
 import {COVERAGE_GOAL_PATTERN} from './goal-criteria.js';
 
+// Both the live snapshot and the upgrade check use the same asset scope,
+// denominator and evidence set. Only the evidence digest changes.
+function coverageFunction(declaration:string,hash:string){
+  return `
+CREATE OR REPLACE FUNCTION ${declaration} RETURNS JSONB LANGUAGE sql STABLE AS $$
+ WITH ${assetContextCTE.replaceAll('$1','p_task')}
+ SELECT jsonb_build_object('enabled',COALESCE((SELECT coverage_enabled FROM tasks WHERE id=p_task),false),
+  'denominator',count(*),'tested',count(*) FILTER(WHERE a.id IN(SELECT asset_id FROM tested)),
+  'evidence_fingerprint',(SELECT md5(COALESCE(string_agg(jsonb_build_array(n.id,${hash},e.asset_id)::text,',' ORDER BY n.id,e.asset_id),'')) FROM exploration_nodes n JOIN exploration_anchors e ON e.node_id=n.id JOIN context_tasks c ON c.exploration_id=n.exploration_id WHERE n.kind IN('fact','finding') AND n.payload->>'finding_kind' IS DISTINCT FROM 'goal_completion' AND e.asset_id IN(SELECT id FROM target)),
+  'fingerprint',md5(COALESCE(string_agg(jsonb_build_array(a.id,a.content_version,a.id IN(SELECT asset_id FROM tested))::text,',' ORDER BY a.id),'')))
+ FROM assets a JOIN target t ON t.id=a.id;
+$$;
+`;
+}
+
+// The node version is a read cursor. Report-only edits advance both counters
+// so pagination sees the change while the execution basis stays stable.
+// Namespace the new hashes: a stale raw counter must never become valid again
+// just because the material counter later reaches the same numeric value.
+export const goalEvidenceRevisionSQL = `
+CREATE OR REPLACE FUNCTION goal_evidence_hash(p_id BIGINT) RETURNS TEXT LANGUAGE sql STABLE AS $$
+ SELECT 'v2:' || md5(jsonb_build_array(n.payload,n.state,n.content_version-n.report_revision,
+                                      f.evidence,f.status,f.evidence_version)::text)
+ FROM exploration_nodes n LEFT JOIN findings f ON f.node_id=n.id WHERE n.id=p_id;
+$$;
+${coverageFunction('goal_coverage_snapshot(p_task BIGINT)','goal_evidence_hash(n.id)')}
+
+-- Convert old proofs only once. Reconstruct the old signed input, never
+-- approve the current data merely because the goal still has a met flag.
+-- NULL cutoff checks a proof that still matched immediately before upgrade.
+CREATE OR REPLACE FUNCTION upgrade_goal_hash(p_id BIGINT,p_at TIMESTAMPTZ) RETURNS TEXT LANGUAGE sql STABLE AS $$
+ SELECT md5(jsonb_build_array(n.payload,n.state,
+   CASE WHEN p_at IS NULL OR n.report_revision=0 THEN n.content_version
+        WHEN n.content_version=n.report_revision THEN COALESCE((
+          SELECT max(e.subject_version) FROM exploration_context_events e
+          WHERE e.exploration_id=n.exploration_id AND e.node_id=n.id AND e.created_at<=p_at
+        ),0)
+        ELSE n.content_version END,
+   f.evidence,f.status,f.evidence_version)::text)
+ FROM exploration_nodes n LEFT JOIN findings f ON f.node_id=n.id WHERE n.id=p_id;
+$$;
+${coverageFunction('upgrade_goal_coverage(p_task BIGINT,p_at TIMESTAMPTZ)','upgrade_goal_hash(n.id,p_at)')}
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM graph_projection_migrations WHERE version=2) THEN
+   UPDATE goal_acceptance p
+   SET evidence_hash=goal_evidence_hash(p.evidence_id),
+       coverage=CASE WHEN p.method='coverage' THEN goal_coverage_snapshot(p.task_id) ELSE p.coverage END
+   FROM tasks t JOIN exploration_nodes g ON g.exploration_id=t.exploration_id AND g.kind='goal'
+   WHERE p.task_id=t.id AND p.goal_id=g.id AND t.deleted_at IS NULL AND p.status='approved'
+     AND g.state='met' AND p.goal_hash=goal_text_hash(g.id)
+     AND p.method=goal_verification_method(g.payload)
+     AND EXISTS (
+       SELECT 1 FROM (VALUES (NULL::timestamptz),(p.created_at)) cutoff(at_time)
+       WHERE p.evidence_hash=upgrade_goal_hash(p.evidence_id,cutoff.at_time)
+         AND (p.method='evidence' OR p.coverage=upgrade_goal_coverage(p.task_id,cutoff.at_time))
+     );
+   INSERT INTO graph_projection_migrations(version) VALUES(2);
+ END IF;
+END $$;
+DROP FUNCTION upgrade_goal_coverage(BIGINT,TIMESTAMPTZ);
+DROP FUNCTION upgrade_goal_hash(BIGINT,TIMESTAMPTZ);
+`;
+
 /** The exact coverage projection used by assetCoverage. No model-provided counts. */
 export const goalIntegritySQL = `
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS goal_operator TEXT NOT NULL DEFAULT 'AND' CHECK(goal_operator IN ('AND','OR'));
@@ -57,10 +120,6 @@ CREATE OR REPLACE FUNCTION goal_text_hash(p_id BIGINT) RETURNS TEXT LANGUAGE sql
  SELECT md5(jsonb_build_array(acceptance_revision,payload->>'text',payload->>'vulnclass')::text)
  FROM exploration_nodes WHERE id=p_id AND kind='goal';
 $$;
-CREATE OR REPLACE FUNCTION goal_evidence_hash(p_id BIGINT) RETURNS TEXT LANGUAGE sql STABLE AS $$
- SELECT md5(jsonb_build_array(n.payload,n.state,n.content_version,f.evidence,f.status,f.evidence_version)::text)
- FROM exploration_nodes n LEFT JOIN findings f ON f.node_id=n.id WHERE n.id=p_id;
-$$;
 -- Derive the required verification from the goal, not the historical proof's
 -- method. Old coverage goals accidentally accepted as evidence must fail closed.
 CREATE OR REPLACE FUNCTION goal_verification_method(p_payload JSONB) RETURNS TEXT LANGUAGE sql IMMUTABLE AS $$
@@ -72,14 +131,7 @@ $$;
 UPDATE goal_acceptance p SET status='invalidated' FROM exploration_nodes g
  WHERE g.id=p.goal_id AND g.kind='goal' AND p.status='approved'
  AND p.method<>goal_verification_method(g.payload);
-CREATE OR REPLACE FUNCTION goal_coverage_snapshot(p_task BIGINT) RETURNS JSONB LANGUAGE sql STABLE AS $$
- WITH ${assetContextCTE.replaceAll('$1','p_task')}
- SELECT jsonb_build_object('enabled',COALESCE((SELECT coverage_enabled FROM tasks WHERE id=p_task),false),
-  'denominator',count(*),'tested',count(*) FILTER(WHERE a.id IN(SELECT asset_id FROM tested)),
-  'evidence_fingerprint',(SELECT md5(COALESCE(string_agg(jsonb_build_array(n.id,goal_evidence_hash(n.id),e.asset_id)::text,',' ORDER BY n.id,e.asset_id),'')) FROM exploration_nodes n JOIN exploration_anchors e ON e.node_id=n.id JOIN context_tasks c ON c.exploration_id=n.exploration_id WHERE n.kind IN('fact','finding') AND n.payload->>'finding_kind' IS DISTINCT FROM 'goal_completion' AND e.asset_id IN(SELECT id FROM target)),
-  'fingerprint',md5(COALESCE(string_agg(jsonb_build_array(a.id,a.content_version,a.id IN(SELECT asset_id FROM tested))::text,',' ORDER BY a.id),'')))
- FROM assets a JOIN target t ON t.id=a.id;
-$$;
+${goalEvidenceRevisionSQL}
 CREATE OR REPLACE FUNCTION goal_acceptance_valid(p_id BIGINT) RETURNS BOOLEAN LANGUAGE sql STABLE AS $$
  SELECT COALESCE((SELECT p.status='approved' AND p.goal_hash=goal_text_hash(p.goal_id)
   AND p.method=goal_verification_method(g.payload)
@@ -175,12 +227,16 @@ CREATE OR REPLACE FUNCTION task_display_status(p_task BIGINT) RETURNS TEXT LANGU
  WHEN t.status='done' AND NOT task_goals_satisfied(t.exploration_id) THEN 'needs_attention'
  WHEN t.status IN ('done','failed','timeout','needs_attention') THEN t.status
  WHEN t.queued THEN 'queued'
+ WHEN t.status='running' AND task_chain_exhausted(t.id) THEN 'needs_attention'
  WHEN t.status='running' AND NOT EXISTS(SELECT 1 FROM engine_task_leases l WHERE l.task_id=t.id AND l.expires_at>now()) THEN 'needs_attention'
  ELSE t.status END FROM tasks t WHERE t.id=p_task;
 $$;
 CREATE OR REPLACE FUNCTION task_display_reason(p_task BIGINT) RETURNS TEXT LANGUAGE sql STABLE AS $$
  SELECT CASE WHEN t.status='done' AND t.manual_completed THEN '用户手工标记完成'
- WHEN t.status='done' AND NOT task_goals_satisfied(t.exploration_id) THEN '目标证明已失效，请按实际证据重新验收' WHEN task_display_status(t.id)='needs_attention' THEN COALESCE(NULLIF(t.status_reason,''),
+ WHEN t.status='done' AND NOT task_goals_satisfied(t.exploration_id) THEN '目标证明已失效，请按实际证据重新验收'
+ WHEN t.status='running' AND task_display_status(t.id)='needs_attention' AND task_chain_exhausted(t.id)
+  THEN '任务模型候补链已耗尽，请切换模型，或在恢复额度后点击“恢复”重试'
+ WHEN task_display_status(t.id)='needs_attention' THEN COALESCE(NULLIF(t.status_reason,''),
   '当前没有有效执行租约，等待处理') ELSE '' END
  FROM tasks t WHERE t.id=p_task;
 $$;

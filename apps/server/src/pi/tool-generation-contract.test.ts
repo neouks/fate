@@ -8,7 +8,9 @@ import {defineTool,type ToolDefinition} from '@earendil-works/pi-coding-agent';
 import {validateToolArguments} from '@earendil-works/pi-ai/utils/validation';
 import {buildModelSource,probeToolConstraints,type ProfileLike} from './providerFromProfile.js';
 import {applyToolSampling,currentToolCapability,toolConstraintFingerprint,toolSamplingDiagnostics} from './tool-sampling.js';
-import {ARGUMENT_RECOVERY_ENTRY,ToolArgumentRecovery} from './tool-argument-recovery.js';
+import {createWireDiagnostics} from './wire-diagnostics.js';
+import {prepareToolGeneration} from './tool-generation.js';
+import {ARGUMENT_RECOVERY_ENTRY,focusToolCorrection,ToolArgumentRecovery} from './tool-argument-recovery.js';
 import {AgentRunner} from './runner.js';
 
 const profile:ProfileLike={id:0,name:'fixture',model:'fixture',baseURL:'https://fixture.invalid/v1',apiKey:'secret-fixture',
@@ -97,7 +99,7 @@ test('native PI bounds varying malformed arguments despite interleaved successfu
   const r=await run(t,tools,(_body,i)=>({role:'assistant',content:null,tool_calls:[call(`bad-${i}`,'wait',{time:`time\" : ${i}`,note:'private-evidence-marker'}),...(i===1?[call(`read-${i}`,'read_fixture',{})]:[])]}));
   assert.equal(effects,0);assert.equal(reads,1);assert.equal(r.requests.length,3);
   assert.deepEqual(r.requests[1].tools.map((t:any)=>t.function.name),['wait']);
-  assert.equal(r.requests[1].tool_choice,undefined);assert.equal(r.requests[1].parallel_tool_calls,undefined);
+  assert.equal(r.requests[1].tool_choice,undefined);assert.equal(r.requests[0].parallel_tool_calls,undefined);assert.equal(r.requests[1].parallel_tool_calls,false);
   assert.equal(r.result.settlementReason,'tool_arguments_exhausted');
   const failures=r.receipts.filter(r=>r.toolName==='wait').map(r=>JSON.parse((r.content[0] as any).text));
   assert.deepEqual(failures.map(f=>f.attempt),[1,2,3]);assert.equal(failures.every(f=>f.executed===false),true);
@@ -199,6 +201,15 @@ test('one batch can require several corrections and a valid sibling does not cle
   assert.deepEqual(r.requests.map(body=>body.tools.map((x:any)=>x.function.name).sort()),
     [['alpha','beta','gamma'],['alpha'],['beta'],['alpha','beta','gamma']]);
   assert.deepEqual(effects,['c','a2','b2']);
+  for(const [i,name] of [[1,'alpha'],[2,'beta']] as const){
+    assert.equal(r.requests[i].parallel_tool_calls,false);
+    assert.match(r.requests[i].messages.at(-1).content,new RegExp('仅纠正 '+name));
+  }
+  const restored=r.requests[3];
+  assert.equal(restored.parallel_tool_calls,undefined);
+  assert.doesNotMatch(JSON.stringify(restored.messages),/本次参数纠正|next_tool|normal_tools_resume/);
+  assert.match(JSON.stringify(restored.messages),/TOOL_ARGUMENT_INVALID/);
+  assert.match(JSON.stringify(r.receipts),/normal_tools_resume/);
   assert.equal(events.length,5);
   for(const event of events.filter(e=>e.isError)){
     assert.equal(event.receipt.outcome,'argument_validation');
@@ -216,6 +227,39 @@ test('a relay ignoring the focused tool list cannot sneak in a second execution 
   assert.deepEqual(r.receipts.map(m=>JSON.parse((m.content[0] as any).text).attempt),[1,2,2,3]);
 });
 
+test('paging correction explains the response-wide limit and restores normal batches after repair',async t=>{
+  const effects:string[]=[];
+  const tools=[defineTool({name:'fixture_page',label:'Page',description:'Inert local page fixture',
+    parameters:{type:'object',properties:{offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:2}},
+      required:['offset','limit'],additionalProperties:false},
+    async execute(id){effects.push(id);return {content:[{type:'text',text:'Local sample page'}],details:{}};}})];
+  const r=await run(t,tools,(body,i)=>{
+    if(i===1)return replyCalls(call('initial','fixture_page',{offset:0,limit:2}));
+    if(i===2)return replyCalls(call('oversized','fixture_page',{offset:2,limit:3}));
+    const lastReceipt=()=>JSON.parse(body.messages.filter((m:any)=>m.role==='tool').at(-1).content);
+    if(i===3){
+      const receipt=lastReceipt();
+      assert.match(receipt.issue,/limit.*<= 2/s);
+      assert.deepEqual(receipt.correction,{tool:'fixture_page',max_tool_calls:1,scope:'entire_response',
+        other_tools_allowed:false,normal_tools_resume:'after_pending_corrections'});
+      return replyCalls(call('batch1','fixture_page',{offset:2,limit:2}),call('batch2','fixture_page',{offset:4,limit:1}));
+    }
+    if(i===4){
+      const receipt=lastReceipt();
+      assert.match(receipt.issue,/整个模型响应只能包含一个工具调用/);
+      assert.match(receipt.issue,/2 个调用均未执行/);
+      assert.match(receipt.recovery,/整组均不执行并消耗一次纠正机会/);
+      assert.equal(receipt.attempt,2);
+      return replyCalls(call('repair','fixture_page',{offset:2,limit:2}));
+    }
+    if(i===5)return replyCalls(call('next1','fixture_page',{offset:4,limit:1}),call('next2','fixture_page',{offset:5,limit:1}));
+    return done;
+  });
+  assert.deepEqual(effects,['initial','repair','next1','next2']);
+  assert.deepEqual(r.receipts.map(m=>m.isError),[false,true,true,true,false,false,false]);
+  assert.equal(r.result.settlementReason,undefined);
+});
+
 test('when permission changes, a missing correction target cannot block other tools',async t=>{
   const effects:string[]=[];
   let revoked=false;
@@ -224,6 +268,7 @@ test('when permission changes, a missing correction target cannot block other to
     return i===2?replyCalls(call('ok','beta',{time:2})):done;
   },{toolAuthorizationGuard:async name=>{if(name==='alpha'&&revoked)throw new Error('revoked');}});
   assert.deepEqual(r.requests[1].tools.map((x:any)=>x.function.name).sort(),['beta','gamma']);
+  assert.doesNotMatch(JSON.stringify(r.requests[1].messages),/本次参数纠正|next_tool|normal_tools_resume/);
   assert.deepEqual(effects,['ok']);
 });
 
@@ -238,4 +283,102 @@ test('PI cannot coerce null or booleans through a referenced number before autho
   assert.deepEqual(authorized,['test3']);
   assert.deepEqual(effects,[{time:4}]);
   assert.deepEqual(r.receipts.map(m=>m.isError),[true,true,false]);
+});
+
+test('normal generation presents nested contracts before the first call across a full tool set',{timeout:20000},async t=>{
+  const catalog={type:'object',additionalProperties:false,required:['books'],properties:{
+    extras:{type:'string'},books:{type:'array',items:{type:'object',additionalProperties:false,required:['title','location'],properties:{
+      annotation:{type:'string'},location:{type:'object',additionalProperties:false,required:['shelf'],properties:{
+        position:{type:'integer',minimum:1,maximum:20},shelf:{type:'string'}}},title:{type:'string'},
+    }}},
+  }};
+  const original=structuredClone(catalog);
+  let effects=0;
+  const tools=Array.from({length:59},(_,i)=>defineTool({name:'book_'+i,label:'Book',description:'Inert sample',
+    parameters:i===33?catalog:schema,async execute(){effects++;return {content:[{type:'text',text:'ok'}],details:{}};}}));
+  const r=await run(t,tools,(_body,i)=>i===1?replyCalls(call('book','book_33',{books:[{title:'Book',location:{shelf:'A',position:3}}]})):done,
+    {contextLayout:'stable-prefix-v8'});
+  assert.equal(effects,1);
+  const first=r.requests[0];
+  assert.equal(first.tools.length,59);
+  const diagnostic=createWireDiagnostics()(first)!;
+  assert.equal(diagnostic.tool_constraints.field_guides,1);
+  assert.equal(diagnostic.tool_constraints.parallel_disabled_requested,false);
+  assert.deepEqual(first.tools,r.requests[1].tools);
+  const fn=first.tools.find((t:any)=>t.function.name==='book_33').function;
+  assert.deepEqual(fn.parameters,original);
+  assert.deepEqual(catalog,original);
+  assert.deepEqual(Object.keys(fn.parameters.properties),['books','extras']);
+  assert.deepEqual(Object.keys(fn.parameters.properties.books.items.properties),['title','location','annotation']);
+  assert.match(fn.description,/books\[\]\{必填 title,location \/ 可选 annotation\}/);
+  assert.match(fn.description,/books\[\]\.location\{必填 shelf \/ 可选 position\}/);
+  assert.match(fn.description,/books\[\]\.location\.position ≥1 且 ≤20/);
+});
+
+test('the wire view preserves literal values and complex constraints and skips ambiguous summaries',()=>{
+  const item={type:'object',additionalProperties:false,properties:{a:{type:'integer'},z:{type:'string'}},
+    required:['z'],oneOf:[{required:['a']},{not:{required:['a']}}],examples:[{a:1,z:'example'}]};
+  const parameters={type:'object',properties:{list:{type:'array',items:item}}};
+  const tool={name:'catalog',description:'Inert sample',parameters};
+  for(const declaration of [{...tool,type:'function'},{name:tool.name,description:tool.description,input_schema:parameters},
+    {type:'namespace',name:'test',tools:[{type:'function',...tool}]}]){
+    const input={tools:[declaration]},copy=structuredClone(input);
+    const wire=prepareToolGeneration(input);
+    assert.deepEqual(wire,copy);
+    assert.deepEqual(input,copy);
+    assert.deepEqual(prepareToolGeneration(wire),wire);
+  }
+});
+
+test('single-call controls for Responses and Anthropic preserve tool pairs and do not force calls',()=>{
+  const fn={type:'function',name:'book',description:'Inert sample',parameters:schema};
+  const responses={tools:[fn],input:[{type:'function_call_output',call_id:'1',output:'failed'}]};
+  const r=focusToolCorrection(responses,'book') as any;
+  assert.equal(r.parallel_tool_calls,false);
+  assert.equal(createWireDiagnostics()(r)!.tool_constraints.parallel_disabled_requested,true);
+  assert.deepEqual(r.input[0],responses.input[0]);assert.equal(responses.input.length,1);
+  assert.match(r.input.at(-1).content,/仅纠正 book/);
+  const a={tools:[{name:'book',input_schema:schema}],messages:[{role:'user',content:[{type:'tool_result',tool_use_id:'1',content:'failed'}]}]};
+  const fixed=focusToolCorrection(a,'book') as any;
+  assert.deepEqual(fixed.tool_choice,{type:'auto',disable_parallel_tool_use:true});
+  assert.equal(fixed.messages.length,1);assert.equal(a.messages[0]!.content.length,1);
+  assert.deepEqual(fixed.messages[0].content[0],a.messages[0]!.content[0]);
+  assert.match(fixed.messages[0].content[1].text,/仅纠正 book/);
+  assert.equal(focusToolCorrection(a,'revoked'),a);
+});
+
+test('branch guidance is derived from required sets and never inverts a negated pair',()=>{
+  const make=(forbid:string[])=>{
+    const parameters={type:'object',properties:{label:{type:'string'},id:{type:'number'},revision:{type:'number'}},
+      oneOf:[
+        {required:['label'],not:{anyOf:[{required:['id']},{required:['revision']}]}},
+        {required:['id','revision'],not:{required:forbid}},
+      ]};
+    const fn={type:'function',name:'books',description:'Book catalogue',parameters};
+    const body={tools:[fn,{name:'books2',input_schema:parameters,description:'Catalogue'}]};
+    const wire=prepareToolGeneration(body) as typeof body;
+    assert.deepEqual(wire.tools[0]!.parameters,parameters);
+    assert.deepEqual(wire.tools[1]!.input_schema,parameters);
+    return wire.tools.map(t=>t.description);
+  };
+  for(const text of make(['label']))assert.match(text,/必填 label，不传 id,revision.*必填 id,revision，不传 label/);
+  for(const text of make(['label','revision']))assert.doesNotMatch(text,/分支只选/);
+});
+
+test('reference-bound tools reject unobserved versions before dispatch even if the relay ignores the schema',async t=>{
+  const {referenceReads}=await import('./reference-bindings.js');
+  const executed:unknown[]=[];
+  const tool=Object.assign(defineTool({name:'read_catalog',label:'Catalog',description:'Catalog',
+    parameters:{type:'object',properties:{items:{type:'array',items:{type:'object',required:['ref'],
+      properties:{ref:{type:'string'},version:{type:'integer'}}}}},required:['items']},
+    async execute(_id,args){executed.push(args);return {content:[{type:'text',text:'ok'}],details:{}};},
+  }),{[referenceReads]:true});
+  const valid={items:[{ref:'book:3'}]};
+  const result=await run(t,[tool],(_body,i)=>i>2?{role:'assistant',content:'Done'}:{
+    role:'assistant',content:null,tool_calls:[call('c'+i,tool.name,i===1?{items:[{ref:'book:3',version:0}]}:valid)],
+  });
+  assert.deepEqual(result.requests[0].tools[0].function.parameters.properties.items.items.anyOf,[{not:{required:['version']}}]);
+  assert.equal(result.requests.length,3);
+  assert.deepEqual(executed,[valid]);
+  assert.equal(JSON.parse((result.receipts[0]!.content[0] as any).text).executed,false);
 });

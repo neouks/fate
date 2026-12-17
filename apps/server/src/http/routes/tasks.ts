@@ -1,3 +1,5 @@
+import {taskStorageReader} from '../../db/task-storage.js';
+import {replaceTaskModelChain} from '../../db/task-model-chain.js';
 import {PAUSE_CONFIRM_MS} from '../../engine/pause-control.js';
 import {parseTaskGateMode} from '../../safety/task-gate-policy.js';
 import {registerHumanInputRoutes} from './human-input.js';
@@ -117,6 +119,15 @@ export function registerTaskRoutes(app: FastifyInstance): void {
         items.push(dto);
     }
     return {...result,tasks:items,active};
+  });
+
+  const readStorage=taskStorageReader(app.db,app.dataDir);
+  app.get('/api/tasks/storage',async(req,reply)=>{
+    const {ids} = req.query as {ids?:string};
+    const parts=typeof ids==='string'?ids.split(','):[];
+    if(!parts.length||parts.length>100||parts.some(id=>!/^[1-9]\d*$/.test(id)||!Number.isSafeInteger(Number(id))))
+      return reply.code(400).send({error:'请提供 1 至 100 个有效任务编号'});
+    return readStorage(parts.map(Number));
   });
 
   app.get('/api/tasks/summary',async()=>{
@@ -422,13 +433,7 @@ export function registerTaskRoutes(app: FastifyInstance): void {
     const activeID = Number.isInteger(activeRaw) && activeRaw > 0 ? activeRaw : null;
     if(new Set(ids).size!==ids.length || (activeID && !ids.includes(activeID)))return reply.code(400).send({error:'模型链不能重复，激活模型必须属于模型链'});
     const first = ids[0] ?? null;
-    await app.db.transaction(async tx=>{
-      await tx.query('SELECT id FROM tasks WHERE id=$1 FOR UPDATE',[taskID]);
-      await tx.query(`UPDATE tasks SET llm_profile_id=$2::bigint,active_llm_profile_id=COALESCE($3::bigint,$2::bigint),
-        llm_chain_revision=llm_chain_revision+1 WHERE id=$1`,[taskID,first,activeID]);
-      await tx.query(`DELETE FROM task_llm_profiles WHERE task_id=$1`,[taskID]);
-      for(let pos=0;pos<ids.length;pos++)await tx.query(`INSERT INTO task_llm_profiles(task_id,profile_id,position) VALUES($1,$2,$3)`,[taskID,ids[pos],pos]);
-    });
+    await replaceTaskModelChain(app.db,taskID,ids,activeID);
     return { ok: true, llm_profile_ids: ids, active_llm_profile_id: activeID ?? first };
   });
 

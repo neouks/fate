@@ -923,13 +923,13 @@ export default function FindingsPage() {
                         <button
                           type="button"
                           className={cn(
-                            "max-w-[16rem] truncate hover:text-foreground",
+                            "min-w-0 [overflow-wrap:anywhere] hover:text-foreground",
                             node.key === assetScope && "font-medium text-foreground",
                           )}
                           title={node.label}
                           onClick={() => setAssetScope(node.key)}
                         >
-                          {node.display}
+                          {node.label}
                         </button>
                       </React.Fragment>
                     ))}

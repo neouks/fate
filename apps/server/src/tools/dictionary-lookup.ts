@@ -10,6 +10,8 @@ interface Query {
   limit?: number;
 }
 
+const MAX_DICTIONARY_PAGE = 1000;
+
 export function dictionaryLookupTool(ctx: ToolRunContext) {
   return domainTool<Query>({
     name: 'dictionary_lookup',
@@ -23,7 +25,7 @@ export function dictionaryLookupTool(ctx: ToolRunContext) {
         category: {type:'string',description:'list 分类名称精确匹配'},
         search: {type:'string',description:'list 搜索名称；entries 搜索条目'},
         offset: {type:'integer',minimum:0,description:'list、entries 从 0 开始；续页使用 next_offset'},
-        limit: {type:'integer',minimum:1,maximum:50,description:'list 默认 20，entries 默认 50；info 不使用'},
+        limit: {type:'integer',minimum:1,maximum:MAX_DICTIONARY_PAGE,description:'list 默认 20，entries 默认 50；上限 1000，info 不使用。较大的结果会保存为工具原文引用，可用 context_get 续读'},
       }, required:['mode'], additionalProperties:false,
     },
     async run(args,c) {
@@ -42,7 +44,7 @@ export function dictionaryLookupTool(ctx: ToolRunContext) {
       const offset=args.offset??0;
       if (!Number.isSafeInteger(offset)||offset<0) throw new Error('offset 无效');
       const limit=args.limit??(args.mode==='list'?20:50);
-      if (!Number.isSafeInteger(limit)||limit<1||limit>50) throw new Error('limit 须为 1-50 的整数');
+      if (!Number.isSafeInteger(limit)||limit<1||limit>MAX_DICTIONARY_PAGE) throw new Error('limit 须为 1-1000 的整数');
       if (args.mode === 'list') {
         const rows=await c.db.query(`SELECT d.id,d.name,c.name AS category,
           (SELECT count(*)::int FROM dictionary_entries e WHERE e.dictionary_id=d.id) AS entry_count

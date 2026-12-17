@@ -1,9 +1,10 @@
+import {LLM_RECORD_BODY_LIMIT,packRecording,withRecordingSlot} from '../db/recording-storage.js';
 import type {AssistantMessage,TranscriptContext} from '@earendil-works/pi-ai';
 import type {Database} from '../db/index.js';
 
 export const LLM_RECORD_SETTING='llm_record';
 export const captureLLMHTTP=Symbol('capture LLM HTTP bodies');
-export const LLM_RECORD_BODY_LIMIT=2*1024*1024;
+export {LLM_RECORD_BODY_LIMIT};
 const sampleLimit=LLM_RECORD_BODY_LIMIT+4096; // Redact credentials crossing the stored byte limit.
 type BodyField='request_body'|'response_body'|'raw_request'|'raw_response';
 
@@ -60,7 +61,11 @@ class BodySample {
     this.truncated ||= size<chunk.byteLength;
   }
 
-  text(){return this.buffer.toString('utf8',0,this.bytes);}
+  takeText(){
+    const result=this.buffer.toString('utf8',0,this.bytes);
+    this.buffer=Buffer.alloc(0);this.bytes=0;
+    return result;
+  }
 }
 
 /** One capture per audited model call. The provider only reads the response once. */
@@ -77,7 +82,9 @@ export class LLMRecording {
     const text=redactLLMCredentials(value,this.secrets).replaceAll('\0','\uFFFD');
     if(Buffer.byteLength(text)<=LLM_RECORD_BODY_LIMIT)return text;
     this.truncated.add(field);
-    return Buffer.from(text).subarray(0,LLM_RECORD_BODY_LIMIT).toString('utf8').replace(/\uFFFD$/,'');
+    // Buffer.write never splits a UTF-8 character or copies the unbounded tail.
+    const buffer=Buffer.allocUnsafe(LLM_RECORD_BODY_LIMIT);
+    return buffer.toString('utf8',0,buffer.write(text,0,'utf8'));
   }
 
   wrap(fetcher:typeof fetch):typeof fetch{
@@ -110,25 +117,31 @@ export class LLMRecording {
         sample.append(next.value);
       }
       if(sample.truncated)this.truncated.add('raw_request');
-      this.rawRequest=this.body('raw_request',sample.text());
+      this.rawRequest=this.body('raw_request',sample.takeText());
     }finally{
       void reader.cancel().catch(()=>undefined);
     }
   }
 
   async save(db:Database,auditID:number,message:AssistantMessage,meteredUsage?:object){
-    const request=this.body('request_body',JSON.stringify({model:message.model,api:message.api,...this.context}));
-    const response=this.body('response_body',JSON.stringify({stop_reason:message.stopReason,error:message.errorMessage,
-      usage:message.usage,...(meteredUsage ? {metered_usage:meteredUsage} : {}),content:message.content}));
-    if(this.response.truncated)this.truncated.add('raw_response');
-    const rawResponse=this.body('raw_response',this.response.text());
+    const stored=await withRecordingSlot(async()=>{
+      const request=this.body('request_body',JSON.stringify({model:message.model,api:message.api,...this.context}));
+      const response=this.body('response_body',JSON.stringify({stop_reason:message.stopReason,error:message.errorMessage,
+        usage:message.usage,...(meteredUsage ? {metered_usage:meteredUsage} : {}),content:message.content}));
+      if(this.response.truncated)this.truncated.add('raw_response');
+      const rawResponse=this.body('raw_response',this.response.takeText());
+      const bodies={request_body:request,response_body:response,raw_request:this.rawRequest,raw_response:rawResponse};
+      this.rawRequest='';
+      const pack=await packRecording(bodies).catch(()=>null);
+      return pack?{request_body:'',response_body:'',raw_request:'',raw_response:'',pack}:{...bodies,pack:null};
+    });
     await db.transaction(async tx=>{
       await tx.query("SET LOCAL statement_timeout='2s'");
-      await tx.query(`INSERT INTO llm_recordings(audit_id,request_body,response_body,raw_request,raw_response,http_status,response_content_type,truncated)
-        SELECT a.id,$2,$3,$4,$5,$6,$7,$8 FROM llm_request_attempts a WHERE a.id=$1 AND
+      await tx.query(`INSERT INTO llm_recordings(audit_id,request_body,response_body,raw_request,raw_response,http_status,response_content_type,truncated,body_pack)
+        SELECT a.id,$2,$3,$4,$5,$6,$7,$8,$9 FROM llm_request_attempts a WHERE a.id=$1 AND
         (a.task_id IS NULL OR EXISTS(SELECT 1 FROM tasks t WHERE t.id=a.task_id AND t.deleted_at IS NULL FOR SHARE))
-        ON CONFLICT (audit_id) DO NOTHING`,[auditID,request,response,this.rawRequest,rawResponse,this.status,
-        redactLLMCredentials(this.contentType,this.secrets).slice(0,200),[...this.truncated]]);
+        ON CONFLICT (audit_id) DO NOTHING`,[auditID,stored.request_body,stored.response_body,stored.raw_request,stored.raw_response,this.status,
+        redactLLMCredentials(this.contentType,this.secrets).slice(0,200),[...this.truncated],stored.pack]);
     });
   }
 }

@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {retryExhaustedChain} from '../db/task-model-chain.js';
 import type {Database} from '../db/index.js';
 import {globalWorkerLimit,parseGlobalWorkerLimit} from './worker-capacity.js';
 const ADMISSION_LOCK=4_200_000_001, WORKER_LOCK=4_200_000_002;
@@ -69,6 +70,7 @@ export class Coordinator {
       queue_mode=CASE WHEN $3 THEN 'bootstrap' WHEN status IN ('done','failed','timeout') THEN '' ELSE queue_mode END,completed_at=NULL,status_reason='',
       first_run_at=CASE WHEN status IN ('done','failed','timeout') THEN NULL ELSE first_run_at END,
       deadline_at=CASE WHEN status IN ('done','failed','timeout') THEN NULL WHEN NOT $2 AND paused_at IS NOT NULL THEN deadline_at+(now()-paused_at) ELSE deadline_at END,paused_at=CASE WHEN $2 THEN COALESCE(paused_at,now()) ELSE NULL END WHERE id=$1`,[taskID,queued,bootstrap]);
+    if(!bootstrap && task.status!=='created')await retryExhaustedChain(tx,taskID);
     return !queued;
   }
 

@@ -59,6 +59,7 @@ test('mandatory contracts supersede exact old suffixes and survive custom descri
   assert.match(description,/业务约定/);assert.match(description,/每项必填非空 summary/);assert.doesNotMatch(description,/单条传 summary 等顶层/);
   const read=effectiveToolDescription('context_get','','自定义业务说明。 '+PREVIOUS_CONTEXT_ITEM_LIMIT_GUIDANCE).description;
   assert.match(read,/自定义业务说明/);assert.match(read,/对所有引用均可用/);assert.doesNotMatch(read,/禁止传此字段/);
+  assert.match(read,/current_page/);assert.match(read,/traffic_index/);
   assert.equal(effectiveToolDescription('context_get','',read).description,read);
 });
 
@@ -110,6 +111,9 @@ test('actual OpenAI and Anthropic requests preserve current domain contracts',as
       const actual=(wire.function??wire).parameters??wire.input_schema;
       assert.deepEqual(actual,tool.parameters);
       if(tool.name==='context_get'){
+        assert.match((wire.function??wire).description,/version_changed.*current_page/);
+        assert.match((wire.function??wire).description,/traffic_index.*request_ref.*response_ref/);
+        assert.match(actual.properties.items.items.properties.version.description,/0 是实际版本/);
         const args={items:[{ref:'traffic:fixture:response:packet',max_chars:4000}]};
         assert.doesNotThrow(()=>prepare({...tool,parameters:actual},args));
       }else assert.doesNotThrow(()=>prepare({...tool,parameters:actual},{facts:[fact]}));

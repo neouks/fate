@@ -1,3 +1,4 @@
+import {readWindowCursor,windowCursor} from './window-cursor.js';
 import {evidenceScopePreview,EVIDENCE_INTERPRETATION} from '../evidence/fact-integrity.js';
 import {contextQueryProperties,contextQueryGroups,CONTEXT_SEARCH_MATCHES,READABLE_DOCUMENT,type SearchMatch,type SearchTopic} from './context-search-query.js';
 import {assetScopeSummary} from '../db/asset-scope.js';
@@ -70,7 +71,10 @@ export async function searchContext(c:ToolRunContext,args:Search) {
   const sign=(kinds:string[])=>createHash('sha256').update(JSON.stringify([c.taskID,c.role,source.taskID,kinds,args.q??'',args.state??'',args.asset_id??0,args.intent_id??0,limit,...(assetIDs?[assetIDs]:[]),...(groups.length||args.observation_type?[groups,args.observation_type??'']:[])])).digest('hex');
   let signature=sign(types);
   let after=0,order:'asc'|'desc'='desc',upper=Number((await c.db.query('SELECT COALESCE(max(id),0) n FROM exploration_nodes WHERE exploration_id=$1',[source.expID])).rows[0]!.n);
-  if(args.cursor){
+  const window=args.cursor?readWindowCursor(args.cursor,signature):undefined;
+  if(window){
+    after=window.position;upper=window.upper;
+  }else if(args.cursor){
     let parsed:{signature:string;after:number;upper:number;order?:'desc'};
     try{parsed=JSON.parse(Buffer.from(args.cursor,'base64url').toString('utf8'));}catch{throw new Error('无效上下文游标');}
     const legacyTypes=['fact','finding','intent','goal','hint','digest'].sort();
@@ -116,7 +120,8 @@ export async function searchContext(c:ToolRunContext,args:Search) {
     search_scope:{types,activity_included:false,match:args.match??'literal',topic:args.topic,observation_type:args.observation_type,scope:assetIDs?'current_assets':'task',...assetScopeSummary(assetIDs),focus_truncated:focus?.has_more??false,
       guidance:ASSET_CONTEXT_GUIDANCE,...(!items.length?{note:'当前查询未命中图谱节点；可指定 asset_id 或 scope="task" 补查，不能据此断言从未执行。'}:{})},
     has_more:more,order:order==='desc'?'newest_first':'oldest_first',
-    next_cursor:more&&items.length?Buffer.from(JSON.stringify({signature,upper,after:items.at(-1)!.node_id,...(order==='desc'?{order}: {})})).toString('base64url'):null,
+    next_cursor:more&&items.length?(order==='desc'?windowCursor(signature,upper,items.at(-1)!.node_id)
+      :Buffer.from(JSON.stringify({signature,upper,after:items.at(-1)!.node_id})).toString('base64url')):null,
     detail_tool:'context_get',evidence_interpretation:EVIDENCE_INTERPRETATION};
 }
 
@@ -225,7 +230,7 @@ interface RecallArgs {asset_id?:number;items?:RecallItem[];max_chars?:number;ref
 function checkReadView(item: RecallItem, view: ContextView, supported: readonly ContextView[], version?: number) {
   if (supported.includes(view)) return;
   throw new ReadViewUnavailable(view, supported, {
-    ref: item.ref, view: 'detail', offset: 0, ...(version !== undefined ? { version } : {}),
+    ref: item.ref, view: 'detail', offset: 0, ...readLimits(item), ...(version !== undefined ? { version } : {}),
   });
 }
 function pointer(value:unknown,field?:string):unknown{
@@ -237,17 +242,30 @@ function pointer(value:unknown,field?:string):unknown{
   }
   return value;
 }
+function readLimits(item:RecallItem){
+  return {
+    ...(item.max_chars!==undefined?{max_chars:item.max_chars}:{}),
+    ...(item.asset_id!==undefined?{asset_id:item.asset_id}:{}),
+  };
+}
+
+// Only a published node's root detail starts in a coordinate space independent
+// of the previous version. Never substitute a new snapshot for a pinned page.
+function isOlderRootRead(item:RecallItem,version:number){
+  return item.version!==undefined && item.version<version && (item.view??'detail')==='detail'
+    && (item.offset??0)===0 && !item.field && item.cursor===undefined;
+}
 function checkReadVersion(item:RecallItem,version:number|undefined,view:string){
   if(item.version===undefined||item.version===version)return;
   if(version===undefined){const {version:ignored,...retry}=item;throw new ReadSelectionRequired('此引用不使用图节点 version；移除此参数后读取。',[retry]);}
   // A new version is a new coordinate space. Never carry its old offset/cursor.
   // The old field may not exist in the new document (or may never have existed).
   // A root read is always valid; let that snapshot provide verified field choices.
-  throw new ReadVersionChanged(item.version,version,{ref:item.ref,view,version,field:'',offset:0,...(item.max_chars!==undefined?{max_chars:item.max_chars}:{})});
+  throw new ReadVersionChanged(item.version,version,{ref:item.ref,view,version,field:'',offset:0,...readLimits(item)});
 }
-export function contextGetTool(c:ToolRunContext){return domainTool<RecallArgs>({name:'context_get',readOnly:true,
+export function contextGetTool(c:ToolRunContext){return domainTool<RecallArgs>({name:'context_get',readOnly:true,bindReferenceVersions:true,
   description:'按引用分页读取。detail=详情，output=输出，parents=上游，members=冷图成员。原样传 next_item 续读；仅在确需更长时指定 max_chars。field 选 JSON Pointer，省略或空串读整个视图，切换字段从 offset=0 开始。证据字段见 read_options。offset 单位以返回的 offset_unit 为准；来源任务只读。',
-  parameters:{type:'object',additionalProperties:false,properties:{asset_id:assetFilterProperties.asset_id,items:{type:'array',minItems:1,maxItems:5,items:{type:'object',additionalProperties:false,properties:{asset_id:assetFilterProperties.asset_id,ref:{type:'string',pattern:'^((node|activity|operation):[1-9][0-9]*|session:[a-zA-Z0-9_-]+|(output|attachment|traffic):.+)$',description:'只使用已返回的非零引用。用流量工具返回的 request_ref / response_ref 读取报文，按字节偏移续页。'},view:{type:'string',enum:CONTEXT_VIEWS,description:contextViewDescription},field:{type:'string',default:'',description:'JSON Pointer。node detail 中使用 /payload/contract、/payload/contract/work 或 /payload/evidence；不是 /contract。省略或空串读取整个视图，字段以 read_options 为准；原样使用 next_item。'},offset:{type:'integer',minimum:0},max_chars:{type:'integer',minimum:1,maximum:24000,description:'本条正文字符上限，适用于所有引用；不改变 offset_unit，受批量总预算限制。'},version:{type:'integer',minimum:0,description:'可选，锁定图节点版本。首次或重新读取最新版本时省略；按 next_item 续页时原样保留。版本冲突使用 read_options 从 offset=0 重读，不猜版本；session: 不传。'},cursor:{type:'string',description:'关系页游标，沿用 next_item。'}},required:['ref']}},max_chars:{type:'integer',minimum:256,maximum:24000,description:'批量总字符上限。'}},required:['items']},
+  parameters:{type:'object',additionalProperties:false,properties:{asset_id:assetFilterProperties.asset_id,items:{type:'array',minItems:1,maxItems:5,items:{type:'object',additionalProperties:false,properties:{asset_id:assetFilterProperties.asset_id,ref:{type:'string',pattern:'^((node|activity|operation):[1-9][0-9]*|session:[a-zA-Z0-9_-]+|(output|attachment|traffic):.+)$',description:'直接复制 ref。traffic:ID 仅列出选项，读取报文用 request_ref 或 response_ref。'},view:{type:'string',enum:CONTEXT_VIEWS,description:contextViewDescription},field:{type:'string',default:'',description:'JSON Pointer。node detail 中使用 /payload/contract、/payload/contract/work 或 /payload/evidence；不是 /contract。省略或空串读取整个视图，字段以 read_options 为准；原样使用 next_item。'},offset:{type:'integer',minimum:0},max_chars:{type:'integer',minimum:1,maximum:24000,description:'本条正文字符上限，适用于所有引用；不改变 offset_unit，受批量总预算限制。'},version:{type:'integer',minimum:0,description:'首次省略。0 是实际版本，不能跨节点复用。续页按 next_item 锁定版本。节点详情首页版本过旧时另附 current_page，其他版本冲突按 read_options 重读。'},cursor:{type:'string',description:'关系页游标，沿用 next_item。'}},required:['ref']}},max_chars:{type:'integer',minimum:256,maximum:24000,description:'批量总字符上限。'}},required:['items']},
   async run(args,ctx){
     if(!args.items&&args.ref){const result=await legacyContextGetTool(ctx).execute(ctx.toolCallID??'legacy-read',args as never,ctx.signal,undefined,{} as never);if(result.isError)throw new Error((result.content[0] as {text:string}).text);return JSON.parse((result.content[0] as {text:string}).text);}
     if(!args.items?.length||args.items.length>5)throw new Error('items 需要 1–5 个引用');
@@ -267,12 +285,18 @@ export function contextGetTool(c:ToolRunContext){return domainTool<RecallArgs>({
         const nativeReference = /^(output|attachment|traffic):/.exec(item.ref);
         if (nativeReference) checkReadView(item,view,REFERENCE_VIEWS[nativeReference[1] as 'output'|'attachment'|'traffic']);
         const evidence=await contextEvidence(ctx,item,take);
-        if(evidence){items.push(evidence);bytes-=Buffer.byteLength(JSON.stringify(evidence));budget-=unicodeLength(evidence.content);continue;}
+        if(evidence){
+          items.push(evidence);
+          bytes-=Buffer.byteLength(JSON.stringify(evidence));
+          if('content' in evidence)budget-=unicodeLength(evidence.content);
+          continue;
+        }
         if((view==='parents'||view==='members')&&(item.offset??0)>0&&!item.cursor)
           throw new Error('关系分页请从 offset 0 重新读取，再沿用 page_cursor 和 next_offset 续读');
         const match=/^(node|activity|operation|session):([a-zA-Z0-9_-]+)$/.exec(item.ref);if(!match)throw new Error('无效引用');
         const id=Number(match[2]);let evidenceScope:unknown;let data:unknown,version:number|undefined,sourceTask=ctx.taskID,nextCursor:string|null=null,pageCursor:string|undefined,dispatchPage=false;
         const offset=Math.max(0,item.offset??0);
+        let publishedDetail=false;
         let sliced:{content:string;total:number;source_hash:string}|undefined;
         if(match[1]==='session'){
           if(item.asset_id!==undefined)throw new Error('原始会话条目没有可靠资产归属；请按 node 引用查询或移除 asset_id 读取指定历史条目');
@@ -322,7 +346,8 @@ export function contextGetTool(c:ToolRunContext){return domainTool<RecallArgs>({
             if(view!=='parents'&&view!=='members')await assertNodeAsset(ctx,id,item.asset_id);
             sourceTask=meta.taskID;version=meta.version;
             checkReadView(item,view,nodeViews(meta.kind),version);
-            checkReadVersion(item,version,view);
+            publishedDetail=view==='detail';
+            if(!isOlderRootRead(item,version))checkReadVersion(item,version,view);
             if(view==='summary'){
               data={ref:item.ref,kind:meta.kind,state:meta.state,summary:meta.summary,version,...(['fact','finding'].includes(meta.kind)?{...evidenceScopePreview(meta.scope,meta.observation_type),evidence_interpretation:EVIDENCE_INTERPRETATION}:{})};
             }else if(view==='parents'||view==='members'){
@@ -350,17 +375,20 @@ export function contextGetTool(c:ToolRunContext){return domainTool<RecallArgs>({
             }
           }
         }
-        checkReadVersion(item,version,view);
+        // resolveGraphNode can observe a newer version than the metadata query.
+        // Decide from the actual page, never the earlier metadata or requested pin.
+        const changed=publishedDetail && version!==undefined && isOlderRootRead(item,version);
+        if(!changed)checkReadVersion(item,version,view);
         let value:unknown;
         if(!sliced){
           try{value=pointer(data,item.field);}catch(error){
             if(error instanceof Error&&error.message==='field 不存在'){
-              const options=fieldReadOptions(data,{ref:item.ref,view,version});
+              const options=fieldReadOptions(data,{ref:item.ref,view,version,...readLimits(item)});
               // Overview projections flatten payload fields; do not interpret
               // their paths as raw-node paths or silently change a read receipt.
               const nested='/payload'+item.field;
               if(view==='detail'&&item.field?.startsWith('/')&&!item.field.startsWith('/payload/')){
-                try{pointer(data,nested);options.unshift({ref:item.ref,view,version,field:nested,offset:0});}catch{/* No invented aliases. */}
+                try{pointer(data,nested);options.unshift({ref:item.ref,view,version,field:nested,offset:0,...readLimits(item)});}catch{/* No invented aliases. */}
               }
               throw new ReadSelectionRequired('field 不存在；节点 detail 的业务字段位于 /payload 下，摘要结构不能直接作为字段路径。使用 read_options 从 offset=0 读取。',options);
             }
@@ -374,13 +402,18 @@ export function contextGetTool(c:ToolRunContext){return domainTool<RecallArgs>({
         const content=sliced?.content??unicodeSlice(text,offset,offset+take),returnedChars=unicodeLength(content);budget-=returnedChars;bytes-=Buffer.byteLength(JSON.stringify(content));
         const nextOffset=offset+take<total?offset+take:null;
         const coordinate:ReadCoordinate={ref:item.ref,view,field:item.field??'',...(version!==undefined?{version}:{}),...(pageCursor?{cursor:pageCursor}:{}),unit:'unicode_codepoints',format:sliced||typeof value==='string'?'text':'json'};
-        const pageLimit={...(item.max_chars!==undefined?{max_chars:item.max_chars}:{}),...(item.asset_id!==undefined?{asset_id:item.asset_id}:{})};
+        const pageLimit=readLimits(item);
         const nextItem=nextOffset!==null?{ref:item.ref,view,field:coordinate.field,version,offset:nextOffset,...pageLimit,...(pageCursor?{cursor:pageCursor}:{})}
           :nextCursor?{ref:item.ref,view,field:coordinate.field,version,offset:0,cursor:nextCursor,...pageLimit}:undefined;
         const readReceipt={version:1,coordinate,source_hash:sliced?.source_hash??createHash('sha256').update(text).digest('hex'),start:Math.min(offset,total),end:Math.min(offset,total)+returnedChars,total};
         const historySegment=match[1]==='session'?{segment:{start:offset,end:offset+returnedChars,total,complete:offset===0&&nextOffset===null},
           ...(offset>0||nextOffset!==null?{note:'仅当前分段；未返回区间不能视为已读或无证据。'}:{})}:{};
-        items.push({ref:item.ref,view,field:coordinate.field,version,source_task_id:sourceTask,inherited:sourceTask!==ctx.taskID,content,total_chars:total,offset_unit:coordinate.unit,next_offset:nextOffset,read_receipt:readReceipt,...(evidenceScope?{evidence_scope:evidenceScope}:{}),...historySegment,...(nextItem?{next_item:nextItem}:{}),...(coordinate.field===''&&nextOffset!==null&&!['parents','members'].includes(view)&&!dispatchPage?{note:'当前仅返回整个视图 JSON 的一页；按 next_item 续读。若改读证据字段，使用 read_options 从该字段 offset=0 开始，不能复用 JSON 偏移。',read_options:fieldReadOptions(data,{ref:item.ref,view,version})}:{}),...(view==='parents'||view==='members'||dispatchPage?{page_cursor:pageCursor,next_cursor:nextOffset!==null?null:nextCursor}:{} )});
+        const page={ref:item.ref,view,field:coordinate.field,version,source_task_id:sourceTask,inherited:sourceTask!==ctx.taskID,content,total_chars:total,offset_unit:coordinate.unit,next_offset:nextOffset,read_receipt:readReceipt,...(evidenceScope?{evidence_scope:evidenceScope}:{}),...historySegment,...(nextItem?{next_item:nextItem}:{}),...(coordinate.field===''&&nextOffset!==null&&!['parents','members'].includes(view)&&!dispatchPage?{note:'当前仅返回整个视图 JSON 的一页；按 next_item 续读。若改读证据字段，使用 read_options 从该字段 offset=0 开始，不能复用 JSON 偏移。',read_options:fieldReadOptions(data,{ref:item.ref,view,version,...pageLimit})}:{}),...(view==='parents'||view==='members'||dispatchPage?{page_cursor:pageCursor,next_cursor:nextOffset!==null?null:nextCursor}:{} )};
+        items.push(changed ? {
+          ref:item.ref,view,status:'version_changed',requested_version:item.version,current_version:version,
+          note:'指定的旧版本未读取。current_page 是当前版本首页，只能按其中的 next_item 续读，不能拼接旧版本。',
+          current_page:page,
+        } : page);
       }catch(error){items.push({ref:item.ref,view,index:i,error:error instanceof Error?error.message:String(error),...(error instanceof ReadSelectionRequired?{error_code:error.code,read_options:error.read_options}: {}),...(error instanceof ReadViewUnavailable?{supported_views:error.supported_views}:{}),...(error instanceof ReadVersionChanged?{current_version:error.current_version}:{})});}
     }
     const failed=items.filter(item=>'error' in item).length;
@@ -408,7 +441,7 @@ export async function workerLaunchContext(c:ToolRunContext,intentID:number){
   const drafts=await ownObservations({...c,intentID});
   const assetEvidence=await searchContext({...c,intentID},{types:['fact','finding'],limit:10});
   // Initial coordination hints only, not other Workers' transcripts or tool calls.
-  const peers=(await c.db.query(`SELECT n.id,n.state,n.owner,left(n.payload->>'summary',300) summary,
+  const peers=(await c.db.query(`SELECT n.id,n.content_version,n.state,n.owner,left(n.payload->>'summary',300) summary,
     left(n.payload->'contract'->>'objective',500) objective
     FROM exploration_nodes n WHERE n.exploration_id=$1 AND n.kind='intent' AND n.id<>$2
       AND n.state IN ('open','running','paused') AND exploration_node_readable($1,n.id)
@@ -418,7 +451,7 @@ export async function workerLaunchContext(c:ToolRunContext,intentID:number){
           AND mine.rel='derived_from' AND peer.rel='derived_from')
     ORDER BY n.id DESC LIMIT 6`,[c.expID,intentID])).rows;
   return {intent_id:intentID,asset_evidence:assetEvidence,asset_context_guidance:ASSET_CONTEXT_GUIDANCE,private_observations:drafts.map(d=>({ref:`node:${d.node_id}`,kind:d.kind,summary:String((d.payload as Record<string,unknown>).summary??'').slice(0,300),staged:true,version:Number(d.draft_version)})),upstream:[...parents.map(n=>({ref:`node:${n.id}`,version:n.content_version,summary:String(n.payload.summary??'').slice(0,600)})),...inherited],more_parents:rows.rows.length>20,
-    related_directions:peers.map(p=>({ref:`node:${p.id}`,state:p.state,owner:p.owner,summary:p.summary,objective:p.objective})),
+    related_directions:peers.map(p=>({ref:`node:${p.id}`,version:Number(p.content_version),state:p.state,owner:p.owner,summary:p.summary,objective:p.objective})),
     progress:progressSummary((await c.db.query('SELECT progress FROM worker_checkpoints WHERE intent_id=$1',[intentID])).rows[0]?.progress??node?.payload.progress),previous_result:resultSummary(node?.payload.previous_result),execution_stop:stopSummary(node?.payload.execution_stop),
     ...(previousAttempt?{previous_attempt:previousAttempt}:{}),
     own_findings:await searchContext(c,{intent_id:intentID,types:['fact','finding'],limit:10}),

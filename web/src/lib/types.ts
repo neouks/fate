@@ -4,6 +4,15 @@ export type GoalOperator = "AND" | "OR";
 export type TaskStatus = "created" | "queued" | "running" | "pausing" | "paused" | "needs_attention" | "done" | "failed" | "timeout";
 export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
 
+export interface TaskStorage {
+  total_bytes: number;
+  recording_bytes: number;
+  database_bytes: number;
+  evidence_bytes: number;
+  file_bytes: number;
+  partial: boolean;
+}
+
 export interface Task {
   command_gate_mode?: import("./task-gate-policy").TaskGateMode | null;
   goal_operator?: GoalOperator;
@@ -739,7 +748,7 @@ export interface FindingQuery {
 // ---- Findings by asset (资产视图) ----
 export type FindingAssetKind = "company" | "root_domain" | "subdomain" | "ip" | "service" | "app" | "endpoint" | "none";
 
-// FindingAssetNode 是资产树的一个节点。key 形如 a:<id>(资产)、c:<id>(企业)、
+// FindingAssetNode 是资产树的一个节点。key 形如 a:<id>(资产)、h:<host:port>(主机端口)、c:<id>(企业)、
 // r:<domain>(库里没有资产行的根域名)、__none__(未关联资产)。
 export interface FindingAssetNode {
   key: string;

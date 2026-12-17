@@ -133,6 +133,7 @@ import type {
   DeleteTaskResult,
   LLMProfile,
   Task,
+  TaskStorage,
   TaskArchive,
   TaskCategory,
   TaskStatus,
@@ -395,6 +396,21 @@ export default function TasksPage() {
   }, []);
 
   const pageIds = React.useMemo(() => paginated.map((t) => t.id), [paginated]);
+  // Load storage independently from the ten-second status poll and the duration clock.
+  const storageKey = activeTab === "current" ? [...pageIds].sort().join(",") : "";
+  const [storage, setStorage] = React.useState<Record<string, TaskStorage | null>>({});
+  const readStorage = React.useCallback(async (signal: AbortSignal) => {
+    if (!storageKey) return;
+    const ids = storageKey.split(",");
+    try {
+      const sizes = await api.taskStorage(ids, signal);
+      if (!signal.aborted) setStorage(Object.fromEntries(ids.map(id => [id, sizes[id] ?? null])));
+    } catch {
+      if (!signal.aborted) setStorage(Object.fromEntries(ids.map(id => [id, null])));
+    }
+  }, [storageKey]);
+  useVisiblePoll(readStorage, 60_000);
+
   const pageSelectedCount = React.useMemo(
     () => pageIds.filter((id) => selectedIds.has(id)).length,
     [pageIds, selectedIds],
@@ -936,6 +952,7 @@ export default function TasksPage() {
                       align="right"
                       onSort={sortTasksBy}
                     />
+                    <TableHead className="text-right">占用大小</TableHead>
                     <TableHead className="text-right">Token</TableHead>
                     <TableHead className="sticky right-0 z-10 bg-card text-right shadow-[-1px_0_0_0_hsl(var(--border))]">
                       操作
@@ -947,6 +964,7 @@ export default function TasksPage() {
                     <TaskRow
                       key={task.id}
                       task={task}
+                      storage={storage[task.id]}
                       unreadFindings={0}
                       // running 任务才吃 nowSec;其余行传 0 —— props 不变,memo 就能拦下每秒 tick
                       // 带来的整表重渲染,只让在跑的那几行走时长。
@@ -980,12 +998,12 @@ export default function TasksPage() {
       <TabsContent value="archived">
         <TaskArchivesPanel onChanged={load} />
       </TabsContent>
-      <TaskPreviewSheet task={previewTask} nowSec={nowSec} onClose={() => setPreviewTaskID(null)} />
+      <TaskPreviewSheet task={previewTask} storage={previewTask ? storage[previewTask.id] : undefined} nowSec={nowSec} onClose={() => setPreviewTaskID(null)} />
     </Tabs>
   );
 }
 
-function TaskPreviewSheet({ task, nowSec, onClose }: { task: Task | null; nowSec: number; onClose: () => void }) {
+function TaskPreviewSheet({ task, storage, nowSec, onClose }: { task: Task | null; storage?: TaskStorage | null; nowSec: number; onClose: () => void }) {
   const goalsTotal = task?.goals_total ?? 0;
   const goalsMet = task?.goals_met ?? 0;
   const goalsPct = goalsTotal > 0 ? Math.min(100, Math.max(0, Math.round((goalsMet / goalsTotal) * 100))) : 0;
@@ -1072,6 +1090,10 @@ function TaskPreviewSheet({ task, nowSec, onClose }: { task: Task | null; nowSec
                     <div className="flex flex-col gap-1.5">
                       <dt className="text-muted-foreground text-xs">运行时长</dt>
                       <dd className="text-base font-medium tabular-nums">{fmtDuration(taskDuration(task, nowSec))}</dd>
+                    </div>
+                    <div className="col-span-2 flex flex-col gap-1.5">
+                      <dt className="text-muted-foreground text-xs">占用大小</dt>
+                      <dd className="text-base font-medium tabular-nums"><StorageSize storage={storage} /></dd>
                     </div>
                     <div className="col-span-2 flex flex-col gap-2">
                       <dt className="flex items-center justify-between gap-3 text-xs">
@@ -1244,6 +1266,7 @@ function SortableTaskHead({
 // wholesale on every parent render.
 const TaskRow = React.memo(function TaskRow({
   task,
+  storage,
   unreadFindings,
   nowSec,
   onDelete,
@@ -1256,6 +1279,7 @@ const TaskRow = React.memo(function TaskRow({
   onSelectedChange,
 }: {
   task: Task;
+  storage?: TaskStorage | null;
   unreadFindings: number;
   nowSec: number;
   onDelete: (id: string, options: DeleteTaskOptions) => Promise<void>;
@@ -1361,6 +1385,9 @@ const TaskRow = React.memo(function TaskRow({
             </span>
           );
         })()}
+      </TableCell>
+      <TableCell className="text-right text-xs whitespace-nowrap tabular-nums">
+        <StorageSize storage={storage} />
       </TableCell>
       <TableCell
         className="text-right text-xs whitespace-nowrap tabular-nums"
@@ -1641,7 +1668,40 @@ function TaskArchiveAction({ task, onArchive }: { task: Task; onArchive: (task: 
   return <ArchiveConfirmDialog count={1} trigger={trigger} onConfirm={() => onArchive(task)} />;
 }
 
-function formatArchiveSize(bytes: number) {
+function StorageSize({ storage }: { storage?: TaskStorage | null }) {
+  if (storage === undefined) return <span className="text-muted-foreground text-xs">统计中…</span>;
+  if (!storage) return <span className="text-muted-foreground" title="占用大小暂时无法读取，将自动重试">—</span>;
+  const items = [
+    ["模型请求与响应录制", storage.recording_bytes],
+    ["其他数据库内容", storage.database_bytes],
+    ["证据文件", storage.evidence_bytes],
+    ["工作区、会话和附件", storage.file_bytes],
+  ] as const;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span tabIndex={0} className="cursor-help rounded-sm underline decoration-dotted decoration-muted-foreground/60 underline-offset-4 focus-visible:outline-ring">
+          {storage.partial && "≥ "}{formatStorageSize(storage.total_bytes)}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent className="block w-64 space-y-2">
+        <p className="font-medium">任务占用估算</p>
+        <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1">
+          {items.map(([name, bytes]) => (
+            <React.Fragment key={name}>
+              <dt>{name}</dt>
+              <dd className="text-right tabular-nums">{formatStorageSize(bytes)}</dd>
+            </React.Fragment>
+          ))}
+        </dl>
+        <p className="whitespace-normal leading-relaxed opacity-80">同一任务的证据按内容去重。共享证据在各任务中分别计入，不含数据库索引和日志开销。</p>
+        {storage.partial && <p>部分文件无法读取，仅显示已统计的大小。</p>}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+function formatStorageSize(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`;
   if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
@@ -1840,9 +1900,9 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                   <TableCell className="text-xs">
                     {archive.phase === "workspace_compressed" ? (
                       <>
-                        <div className="whitespace-nowrap">节省 {formatArchiveSize(archive.original_size - archive.compressed_size)}</div>
+                        <div className="whitespace-nowrap">节省 {formatStorageSize(archive.original_size - archive.compressed_size)}</div>
                         <div className="whitespace-nowrap text-muted-foreground">
-                          {formatArchiveSize(archive.original_size)} → {formatArchiveSize(archive.compressed_size)}
+                          {formatStorageSize(archive.original_size)} → {formatStorageSize(archive.compressed_size)}
                         </div>
                       </>
                     ) : archive.phase === "workspace_pending_cleanup" ? (

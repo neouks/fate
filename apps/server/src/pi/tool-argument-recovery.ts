@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import type {ToolDefinition} from '@earendil-works/pi-coding-agent';
+import type {ContextEvent,ToolDefinition} from '@earendil-works/pi-coding-agent';
 
 export const ARGUMENT_RECOVERY_ENTRY='fate_tool_argument_recovery_v1';
 export const ARGUMENT_TOOL_LIMIT=3;
@@ -57,10 +57,44 @@ export function focusToolCorrection(payload:unknown,name:string):unknown{
   if(!Array.isArray(body.tools))return payload;
   const tool=body.tools.find((t:any)=>(t.function??t).name===name);
   if(!tool)return payload;
-  // Keep optional protocol fields absent on transports that don't send them.
-  // The host also checks the response, even if the relay ignores the tool list.
-  return {...body,tools:[tool],...(body.tool_choice!==undefined?{tool_choice:tool.input_schema?{type:'auto'}:'auto'}:{}),
-    ...(body.parallel_tool_calls!==undefined?{parallel_tool_calls:false}:{})};
+  // One visible tool still permits many invocations of that same tool.
+  // Send the protocol's cardinality control only for correction requests.
+  // Keep auto/text available. The execution guard remains authoritative.
+  const notice='【本次参数纠正】仅纠正 '+name+'，整条回复最多调用一次。查看该工具的失败回执，按本次声明重新构造完整参数。多条同名调用也会整组拒绝。勿重放成功项，缺少必要信息时仅用正文说明。';
+  const focused={...body,tools:[tool]};
+  if(tool.input_schema){
+    const messages=Array.isArray(body.messages)?body.messages.slice():[];
+    const last=messages.at(-1);
+    // Anthropic tool_result blocks must stay first in their user turn.
+    if(last?.role==='user'&&Array.isArray(last.content))
+      messages[messages.length-1]={...last,content:[...last.content,{type:'text',text:notice}]};
+    else messages.push({role:'user',content:notice});
+    return {...focused,messages,tool_choice:{type:'auto',disable_parallel_tool_use:true}};
+  }
+  const key=Array.isArray(body.input)?'input':'messages';
+  const history=body[key];
+  return {...focused,parallel_tool_calls:false,...(body.tool_choice!==undefined?{tool_choice:'auto'}:{}),
+    ...(Array.isArray(history)?{[key]:[...history,{role:'user',content:notice}]}:{})};
+}
+
+/** Recovery controls belong to one request. Retain the error and original
+ * arguments for correction and audit, but never teach a later turn to obey a
+ * stale next_tool. Only the host's typed receipt can be projected this way. */
+export function projectArgumentFeedback(messages:ContextEvent['messages'],pending?:string){
+  const lastAssistant=messages.findLastIndex(m=>m.role==='assistant');
+  return messages.map((message,index)=>{
+    if(message.role!=='toolResult'||!message.isError||message.content.length!==1||
+      (message.details as {outcome?:string}|undefined)?.outcome!=='argument_validation')return message;
+    const content=message.content[0];
+    if(content?.type!=='text')return message;
+    try{
+      const receipt=JSON.parse(content.text);
+      if(receipt?.error_code!=='TOOL_ARGUMENT_INVALID'||receipt.executed!==false||!receipt.next_tool||
+        (index>lastAssistant&&receipt.next_tool===pending))return message;
+      const {next_tool,correction,recovery,...history}=receipt;
+      return {...message,content:[{type:'text' as const,text:JSON.stringify(history)}]};
+    }catch{return message;}
+  });
 }
 
 /** Counts contract failures, not external operation failures. Other successful
@@ -99,7 +133,9 @@ export class ToolArgumentRecovery {
     return {exhausted,text:JSON.stringify({error_code:'TOOL_ARGUMENT_INVALID',phase:'argument_validation',executed:false,
       tool:name,issue,attempt:count,tool_limit:ARGUMENT_TOOL_LIMIT,run_failures:this.state.total,run_limit:ARGUMENT_RUN_LIMIT,
       next_tool:exhausted?undefined:this.state.pending,
+      correction:exhausted?undefined:{tool:this.state.pending,max_tool_calls:1,scope:'entire_response',
+        other_tools_allowed:false,normal_tools_resume:'after_pending_corrections'},
       recovery:exhausted?'参数纠正预算已耗尽；停止新操作，保存已有结果并报告工具与缺失信息。':
-        '按下一轮实际声明的工具逐个纠正，每次只提交一个完整调用。检查字段名、必填项和类型。不得猜补事实、证据、标识符或重复成功操作。缺少信息时用正文说明阻塞。'})};
+        `当前处于参数纠错阶段：下一条响应最多只能包含一个工具调用，且必须为 ${this.state.pending}；禁止同时提交同名工具的第二次调用或任何其他工具调用，否则整组均不执行并消耗一次纠正机会。这是临时限制，待纠正项全部通过后恢复正常工具集合。检查字段名、必填项和类型。不得猜补事实、证据、标识符或重复成功操作。缺少信息时可仅用正文说明阻塞。`})};
   }
 }

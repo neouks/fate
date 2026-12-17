@@ -15,6 +15,7 @@ import { nonStreamingFetch } from './nonStreaming.js';
 import {observeWireRequest, type WireObserver} from './wire-diagnostics.js';
 import {captureLLMHTTP,type LLMRecording} from './llm-recording.js';
 import {literalBaseURL,literalFetch} from './literal-base-url.js';
+import {prepareToolGeneration} from './tool-generation.js';
 import {applyToolSampling,saveToolCapability,toolConstraintFingerprint,type ToolConstraintCapability} from './tool-sampling.js';
 
 export interface ProfileLike {
@@ -135,7 +136,7 @@ function configuredStreams(module:unknown,profile:ProfileLike,api:string,transpo
             result.thinking={...thinking,budget_tokens:Math.min(thinking.budget_tokens,Math.max(1024,limit-1024))};
           }
         }
-        const constrained=applyToolSampling(result,profile);
+        const constrained=prepareToolGeneration(applyToolSampling(result,profile));
         if(profile.streaming!==false)observe?.(constrained);
         return constrained;
       };
