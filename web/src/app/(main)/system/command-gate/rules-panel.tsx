@@ -295,7 +295,7 @@ export function RulesPanel({
                       id="rule-tool"
                       required
                       maxLength={200}
-                      placeholder="* 表示所有工具"
+                      placeholder="* 表示所有受检工具"
                       value={draft.tool}
                       onChange={(e) => setDraft({ ...draft, tool: e.target.value })}
                     />

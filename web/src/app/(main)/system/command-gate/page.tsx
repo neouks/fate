@@ -80,7 +80,7 @@ export default function CommandGatePage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold">门禁拦截</h1>
-          <p className="text-sm text-muted-foreground">管理执行前规则、模型审查和人工审批。任务单独设置的策略优先。</p>
+          <p className="text-sm text-muted-foreground">逐次检查命令和工具操作。拦截仅影响当前调用，派单、上下文查询和结果写回可继续。</p>
         </div>
         <Button disabled={saving || !dirty} onClick={() => void save()}>
           <Save data-icon="inline-start" />

@@ -23,9 +23,9 @@ test('task creation commits selected audit mode and restores it through the task
  await db.query(readFileSync(new URL('../db/sql/command-gate.sql',import.meta.url),'utf8'));
  for(const mode of [undefined,'block','off','ask'] as (TaskGateMode|undefined)[]){
   const created=await db.tasks().createTaskWithOptions('受控验收','只读验证',{commandGateMode:mode});
-  assert.equal(created.command_gate_mode,mode??'block');
+  assert.equal(created.command_gate_mode,mode??'off');
   const read=await new TaskStore(new Database(pool)).getTask(created.id);
-  assert.equal(read?.command_gate_mode,mode??'block');
+  assert.equal(read?.command_gate_mode,mode??'off');
  }
  const before=Number((await db.query('SELECT count(*) n FROM tasks')).rows[0].n);
  await assert.rejects(db.tasks().createTaskWithOptions('无效策略','只读验证',{commandGateMode:'invalid' as TaskGateMode}),{statusCode:400});

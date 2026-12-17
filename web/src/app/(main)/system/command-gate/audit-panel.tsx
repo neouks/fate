@@ -75,8 +75,7 @@ export function ReviewSettings({
       <CardHeader>
         <CardTitle>模型兜底审查</CardTitle>
         <CardDescription>
-          仅审查规则未命中的调用。独立发送当前完整参数，不携带历史对话；不会修改主 Agent
-          的上下文缓存。启用后产生额外模型用量。
+          此开关也适用于选择「开启拦截」或「提问确认」的任务。仅在受检操作未命中规则时发送当前工具名和完整参数，不携带历史对话。启用后产生额外模型用量。
         </CardDescription>
         <CardAction>
           <Switch aria-label="启用模型审查" checked={value.enabled} onCheckedChange={(enabled) => patch({ enabled })} />

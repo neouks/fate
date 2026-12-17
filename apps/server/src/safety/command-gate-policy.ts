@@ -7,7 +7,7 @@ export interface GateRule {
   scope: GateScope; tool: string; match: 'contains' | 'regex'; pattern: string; reason: string;
 }
 export interface GateConfig {enabled: boolean; disabledBuiltins: string[]; rules: GateRule[];builtinOverrides?: GateRule[];review?: ReviewConfig;}
-export interface GateInput {toolName: string; args: Record<string, unknown>;}
+export interface GateInput {toolName: string; args: Record<string, unknown>; executionTool?: boolean;}
 export interface GateMatch {id: string; name: string; reason: string; scope: GateScope;technical?:boolean;}
 export const DEFAULT_GATE_CONFIG: GateConfig = {enabled:true, disabledBuiltins:[], rules:[]};
 export const BUILTIN_GATE_RULES:readonly GateRule[] = [
@@ -133,7 +133,20 @@ export function validateGateConfig(value:unknown):GateConfig {
 
 const MAX_TEXT=512*1024;
 const EXECUTION_TOOL=/^(bash|shell_open|shell_send|codemode)$|mcp__|exec|command|script|query|sql|request|http|fetch/i;
-const INTERNAL_TEXT_TOOLS=new Set(['record_fact','report_finding','context_get','read_tool_output','read_attachment','read','write','edit','grep','find','ls','ask_user','todo_write']);
+// These host operations carry descriptions, evidence or scheduling data. They
+// do not execute the commands they may quote. Unknown tools stay in scope.
+const HOST_TOOLS=new Set([
+  'ask_user','add_intent','dispatch_intents','steer_work','kill_work','todo_write','add_hint',
+  'prove_goal','set_goals','set_constraints','register_user_target','add_task_scope',
+  'list_tasks','get_task','list_llm_profiles','spawn_task','pause_task','resume_task',
+  'context_get','context_search','graph_overview','traffic_search','bind_finding_traffic',
+  'asset_search','asset_get','insert_assets','dictionary_lookup','get_search_content',
+  'record_fact','report_finding','list_findings','get_finding','update_finding_report',
+  'read_tool_output','read_attachment','read','grep','find','ls','shell_read','shell_close','shell_list',
+]);
+export function isGateTool(input:GateInput):boolean {
+  return input.executionTool===true||!HOST_TOOLS.has(input.toolName);
+}
 /** Decode common transport encodings, never evaluate user supplied code. */
 export function normalizeGateText(text:string):string {
   let current=text.normalize('NFKC');
@@ -149,7 +162,8 @@ export function normalizeGateText(text:string):string {
 export function collectGateInput(input:GateInput):Record<GateScope,string> {
   const all:string[]=[],commands:string[]=[],sql:string[]=[],http:string[]=[];
   let bytes=0,nodes=0;
-  const execution=EXECUTION_TOOL.test(input.toolName),internal=INTERNAL_TEXT_TOOLS.has(input.toolName);
+  const execution=input.executionTool||EXECUTION_TOOL.test(input.toolName);
+  const internal=!execution&&['write','edit'].includes(input.toolName);
   function visit(value:unknown,key:string,depth:number){
     if(++nodes>10000||depth>20)throw new Error('工具参数层级或数量超过门禁检查上限');
     if(typeof value==='string'){
@@ -170,7 +184,7 @@ export function effectiveGateRules(config:GateConfig):GateRule[]{
    .sort((a,b)=>b.priority-a.priority||a.id.localeCompare(b.id));
 }
 export function evaluateGate(config:GateConfig,input:GateInput):GateMatch|undefined {
-  if(!config.enabled)return;
+  if(!config.enabled||!isGateTool(input))return;
   let parts:Record<GateScope,string>;
   try{parts=collectGateInput(input);}catch(error){return {id:'inspection-limit',technical:true,name:'参数检查上限',scope:'arguments',reason:(error as Error).message};}
   const candidates=effectiveGateRules(config).filter(r=>r.enabled);

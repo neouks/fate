@@ -1,7 +1,7 @@
 import type {Database} from '../db/index.js';
 export type TaskGateMode='block'|'off'|'ask';
 export function parseTaskGateMode(value:unknown):TaskGateMode {
- if(value===undefined)return 'block';
+ if(value===undefined)return 'off';
  if(value!=='block'&&value!=='off'&&value!=='ask')throw Object.assign(new Error('模型审计拦截策略只能为 block、off 或 ask'),{statusCode:400});
  return value;
 }

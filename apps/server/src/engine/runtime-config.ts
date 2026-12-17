@@ -95,18 +95,25 @@ async function createAdmittedRunner(db:Database,taskID:number,role:string,option
  let renewing=false;
  const heartbeat=setInterval(()=>{if(renewing)return;renewing=true;void db.control().query("UPDATE runtime_role_configs SET expires_at=now()+interval '20 seconds' WHERE id=$1 AND finished_at IS NULL AND expires_at>clock_timestamp() RETURNING id",[id]).then(r=>{if(!r.rowCount)controller.abort('执行器已过期');}).catch(()=>{}).finally(()=>{renewing=false;});},5000);heartbeat.unref();
  let runner!:AgentRunner;
+ // Only approvals awaiting a result need a completion write. The execution
+ // wrapper and PI's activity stream may both observe the same receipt.
+ const awaitingResults=new Set<string>();
+ const onAwaitingResult=(callID:string)=>{awaitingResults.add(callID);};
+ const completeReview=async(callID:string,isError:boolean)=>{
+  if(awaitingResults.delete(callID))await completeGateCalls(db,{role,runtimeID:id},callID,isError);
+ };
  try{
  runner=await AgentRunner.create({...options,signal,
   wrapExecutionTool:tool=>{
    const wrapped=options.wrapExecutionTool?.(tool)??tool;
-   return {...wrapped,execute:async(...args)=>withGateScope({taskID,conversationID,intentID:options.intentID,role,runtimeID:id,onPending:async pendingID=>{await options.onActivity?.({kind:'host_status',phase:'action_review',text:`工具 ${tool.name} 的展开参数或最终请求正等待审批 #${pendingID}，请在门禁拦截页面核对。`});}},async()=>{
+   return {...wrapped,execute:async(...args)=>withGateScope({taskID,conversationID,intentID:options.intentID,role,runtimeID:id,onAwaitingResult,onPending:async pendingID=>{await options.onActivity?.({kind:'host_status',phase:'action_review',text:`工具 ${tool.name} 的展开参数或最终请求正等待审批 #${pendingID}，请在门禁拦截页面核对。`});}},async()=>{
     let isError=true;
     try{const result=await wrapped.execute(...args);isError=result.isError===true;return result;}
-    finally{await completeGateCalls(db,{role,runtimeID:id},args[0],isError);}
+    finally{await completeReview(args[0],isError);}
    })};
   },
   onActivity:async activity=>{
-   if(activity.kind==='tool_end')await completeGateCalls(db,{runtimeID:id,role},activity.toolCallId,activity.isError);
+   if(activity.kind==='tool_end')await completeReview(activity.toolCallId,activity.isError);
    await options.onActivity?.(activity);
   },
   humanInput:taskID>0&&!conversationID&&['worker','planner','mainagent'].includes(role)?(prompt,signal)=>{options.resourceLease.ready();return waitForHumanInput(db,{taskID,runtimeID:id,role,turnID:options.turnID??id,intentID:options.intentID,mainSegment:options.mainSegment},prompt,signal);}:undefined,
@@ -134,8 +141,8 @@ async function createAdmittedRunner(db:Database,taskID:number,role:string,option
    const prior=await guard?.({...g,skillDocument:skillAccess==='document'});
    if(prior?.block)return prior;
    let reviewed=false;
-   const gate=await checkCommandGate(db,{taskID,conversationID,intentID:options.intentID,role,runtimeID:id,onReview:()=>{reviewed=true;},
-    onPending:async pendingID=>{await options.onActivity?.({kind:'host_status',phase:'action_review',text:`工具 ${g.toolName} 正等待人工审批 #${pendingID}，可在门禁拦截页面核对参数并决定；尚未执行。`});}},g);
+   const gate=await checkCommandGate(db,{taskID,conversationID,intentID:options.intentID,role,runtimeID:id,onAwaitingResult,onReview:()=>{reviewed=true;},
+    onPending:async pendingID=>{await options.onActivity?.({kind:'host_status',phase:'action_review',text:`工具 ${g.toolName} 正等待人工审批 #${pendingID}，可在门禁拦截页面核对参数并决定；尚未执行。`});}},{...g,executionTool:registrations.get(g.toolName)!==undefined});
    if(gate)return gate;
    if(!reviewed)return prior;
    g.signal?.throwIfAborted();

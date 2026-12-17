@@ -73,7 +73,9 @@ export function journalTools(journal:WorkerOperationJournal,ctx:ToolRunContext,e
             // A domain tool can translate cancellation into a normal error result.
             // Never treat that as proof of completion on a host stop or deadline.
             ctx.signal?.throwIfAborted();
-            deadline?.throwIfAborted();
+            // The HTTP deadline can expire while approval is pending. A returned
+            // refusal is a settled receipt, not a lost response from the target.
+            if((result.details as {outcome?:string}|undefined)?.outcome!=='gate_blocked')deadline?.throwIfAborted();
           }catch(error){
             // Native cancellation has settled and returned an explicit error. It is
             // not a lost executor receipt, nor proof that prior effects rolled back.

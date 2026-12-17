@@ -8,7 +8,7 @@ import {roleToolDescription,roleToolParameters} from '../agent/tool-description-
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { ToolRunContext } from "./context.js";
 import {saveToolOutput} from '../evidence/tool-outputs.js';
-import {ToolResultError} from './errors.js';
+import {GateBlockedError,ToolResultError} from './errors.js';
 import {normalizeToolArguments} from './arguments.js';
 
 export const MAX_TOOL_OUTPUT = 20 * 1024;
@@ -116,7 +116,7 @@ export function domainTool<T>(spec: DomainToolSpec<T>, ctx: ToolRunContext) {
         return {
           content: [{ type: "text" as const, text: clampOutput(JSON.stringify({ ...(err instanceof ToolResultError ? err.details : {}), error: msg })) }],
           isError: true,
-          details: undefined,
+          details: err instanceof GateBlockedError ? {outcome:'gate_blocked'} : undefined,
         };
       }
     },

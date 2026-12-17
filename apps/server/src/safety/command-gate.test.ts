@@ -11,8 +11,8 @@ import {evaluateGate,DEFAULT_GATE_CONFIG,validateGateConfig,BUILTIN_GATE_RULES,e
 import {parseReviewVerdict,DEFAULT_REVIEW_CONFIG,type Reviewer} from './command-review.js';
 import {checkCommandGate,completeGateCalls,finishGateRuntime,decideGateApproval,withGateScope,assertCommandGate} from './command-gate.js';
 import {registerCommandGateRoutes} from '../http/routes/command-gate.js';
-test('task creation validates three modes and defaults to block',()=>{
- assert.equal(parseTaskGateMode(undefined),'block');
+test('task creation validates three modes and defaults to off',()=>{
+ assert.equal(parseTaskGateMode(undefined),'off');
  for(const mode of ['block','off','ask'])assert.equal(parseTaskGateMode(mode),mode);
  for(const invalid of [null,true,false,'allow','disabled',0,{}])assert.throws(()=>parseTaskGateMode(invalid),{statusCode:400});
 });
@@ -125,8 +125,8 @@ test('persistent review and execution audit',{skip:process.env.FATE_TEST_POSTGRE
  });
  await t.test('task modes persist and override global switch without affecting other tasks',async()=>{
  assert.equal((await db.query('SELECT command_gate_mode FROM tasks WHERE id=1')).rows[0].command_gate_mode,null);
- await db.query("INSERT INTO tasks(id,name) VALUES(2,'new');INSERT INTO tasks(id,name,command_gate_mode) VALUES(3,'off','off'),(4,'ask','ask')");
- assert.equal((await db.query('SELECT command_gate_mode FROM tasks WHERE id=2')).rows[0].command_gate_mode,'block');
+ await db.query("INSERT INTO tasks(id,name) VALUES(3,'new');INSERT INTO tasks(id,name,command_gate_mode) VALUES(2,'block','block'),(4,'ask','ask')");
+ assert.equal((await db.query('SELECT command_gate_mode FROM tasks WHERE id=3')).rows[0].command_gate_mode,'off');
  const runtime=randomUUID();await db.query("INSERT INTO runtime_role_configs VALUES($1,NULL,now()+interval '1 hour')",[runtime]);
  await db.query('UPDATE command_gate_config SET config=$1,revision=revision+1',[JSON.stringify({...DEFAULT_GATE_CONFIG,enabled:false,review:{...DEFAULT_REVIEW_CONFIG,enabled:false}})]);
  const danger=()=>({...input(),args:{command:'mysql -e "DROP DATABASE production"'}});

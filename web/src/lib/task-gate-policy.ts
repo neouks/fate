@@ -5,7 +5,7 @@ export const taskGateLabels: Record<TaskGateMode, string> = {
   ask: "提问确认",
 };
 export const taskGateDescriptions: Record<TaskGateMode, string> = {
-  block: "执行前检查规则并审查模型调用，危险操作或无法完成审查时直接拒绝。",
+  block: "命令或工具操作命中规则时，只拒绝本次调用。未命中时按全局设置决定是否进行模型审查。",
   off: "按创建任务时的选择关闭审计；即使全局开启，也不检查规则、不调用审查模型、不发起危险操作审批。工具授权仍然有效。",
-  ask: "检测到危险操作时暂停本次调用，由你查看参数后批准或拒绝；超时不执行。",
+  ask: "命中规则或已启用的模型审查提示风险时，只暂停本次调用等待确认。拒绝或超时后该操作不执行。",
 };
