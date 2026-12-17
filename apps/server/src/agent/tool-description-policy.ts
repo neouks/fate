@@ -1,5 +1,5 @@
 import {INTENT_GRANULARITY_GUIDANCE} from './intent-granularity.js';
-import {CONTEXT_ITEM_LIMIT_GUIDANCE,INTENT_RETRY_GUIDANCE} from '../tools/input-contracts.js';
+import {CONTEXT_ITEM_LIMIT_GUIDANCE,PREVIOUS_CONTEXT_ITEM_LIMIT_GUIDANCE,RECORD_FACT_GUIDANCE,INTENT_RETRY_GUIDANCE} from '../tools/input-contracts.js';
 import { WORKER_FINDING_BRIEF, FINDING_WRITE_GUIDANCE } from './finding-write-policy.js';
 import { REPORTER_SAVE_GUIDANCE } from '../evidence/report-sections.js';
 import {GOAL_PROOF_PROTOCOL} from './goal-proof-policy.js';
@@ -51,6 +51,10 @@ export const CONTEXT_READ_PAGING_GUIDANCE = '省略 field 或 field="" 始终读
 
 /** Runtime requirements cannot be replaced by editable business guidance. */
 export function mandatoryToolContract(name: string, description: string): string {
+  if(name==='record_fact'){
+    description=description.replace('单条传 summary 等顶层字段；独立结论批量只传 facts 数组，不混用。','').replace('单条传 summary 等顶层字段；批量只传 facts 数组，不混用。','');
+    return description.includes(RECORD_FACT_GUIDANCE)?description:description+' '+RECORD_FACT_GUIDANCE;
+  }
   if(name==='prove_goal')return description.includes(GOAL_PROOF_PROTOCOL)?description:description+' '+GOAL_PROOF_PROTOCOL;
   if(name==='todo_write'){
     const previous='只改待办状态时优先传 updates:[{index,status}] 与 version（当前态势的 todos_version 或上次写入回执 version），其余条目保持不变；下标从 0 开始。修改内容或 review 时传完整 todos，不能与 updates/version 混用。每个完整条目必须提供 content 和 status，不猜测缺失状态。';
@@ -68,6 +72,7 @@ export function mandatoryToolContract(name: string, description: string): string
     if(!description.includes(guidance))description+=' '+guidance;
   }
   if(name==='context_get'){
+    description=description.replace(PREVIOUS_CONTEXT_ITEM_LIMIT_GUIDANCE,'').replace('offset 使用 Unicode 字符坐标。','offset 单位以 offset_unit 为准。');
     const guidance='asset_id 可选，items.asset_id 可覆盖批量默认值；用于校验节点、活动、操作、流量或工具输出的资产关联。已知跨资产依赖直接按 ref 读取；附件和原始会话没有可靠资产归属，不传 asset_id。';
     if(!description.includes(guidance))description+=' '+guidance;
   }
@@ -88,7 +93,7 @@ export function describeToolContract(name: string, description: string): string 
   if (name === 'prove_goal') return description + ' 每次只证明一项目标，引用已有事实或发现，由 note 说明依据；不生成额外报告。以 met/completion_satisfied 回执为准；AND 全部目标、OR 任一目标完成即可。';
   if (name === 'dispatch_intents') return description + ' 提交非空 intent_ids；仅用户明确要求批量下发时传 all_open: true。';
   if (name === 'record_fact') return description.replaceAll('缺项仍保存但不计覆盖','缺少资产关联不计覆盖').replaceAll('缺少资产或 scope 时仍保存但不计覆盖','缺少资产关联不计覆盖')
-    + ' 每条必填 evidence、observation_type、scope.tested/not_tested/limitations；未知条件如实标未知，summary 不得超出已测条件。confirmed 仅表示报告保存，不代表宿主核实语义。不得提交历史压缩占位符或猜测编号。批量逐项核对回执。';
+    + ' 未知条件如实标未知，summary 不得超出已测条件。confirmed 仅表示报告保存，不代表宿主核实语义。不得提交历史压缩占位符或猜测编号。批量逐项核对回执。';
   if (name === 'steer_work') return description + ' stop_criteria 不传 fact_ids；reuse_evidence 必须传 fact_ids。adjust_method 必须传 method 和 reason、不传 fact_ids，仅在原目标、原验收项和原授权内调整方法；说明已观察到的失败或重复尝试。不能新增目标、验收项、资产范围或工具授权；相同纠偏不重复发送，收尾或完成后不再追加。目标变化先 kill_work 确认结束，再 add_intent(replaces_intent_id)，使用新会话。原授权和禁止事项仍有效。';
   if (name === 'kill_work') return description + ' 支持等待中或运行中意图；核对返回 state，停止失败不得下发替代意图，不能绕过用户暂停或取消。';
   if (name === 'insert_assets') return description + ' 整批失败返回工具错误，部分成功只重试失败项。';

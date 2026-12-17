@@ -1,7 +1,6 @@
 import {evidenceScopePreview,EVIDENCE_INTERPRETATION} from '../evidence/fact-integrity.js';
 import {contextQueryProperties,contextQueryGroups,CONTEXT_SEARCH_MATCHES,READABLE_DOCUMENT,type SearchMatch,type SearchTopic} from './context-search-query.js';
 import {assetScopeSummary} from '../db/asset-scope.js';
-import {contextItemLimitError} from './input-contracts.js';
 import {ASSET_CONTEXT_GUIDANCE,currentAssetFocus,contextAssetBindings,contextAssetSummary,resolveAssetFilter,assetFilterProperties,assertNodeAsset} from '../db/asset-context.js';
 import {contextEvidence} from './context-evidence.js';
 import {unicodeLength,unicodeSlice} from '../unicode.js';
@@ -247,16 +246,8 @@ function checkReadVersion(item:RecallItem,version:number|undefined,view:string){
   throw new ReadVersionChanged(item.version,version,{ref:item.ref,view,version,field:'',offset:0,...(item.max_chars!==undefined?{max_chars:item.max_chars}:{})});
 }
 export function contextGetTool(c:ToolRunContext){return domainTool<RecallArgs>({name:'context_get',readOnly:true,
-  description:'按引用分页读取。detail=详情，output=输出，parents=上游，members=冷图成员。原样传 next_item 续读；仅在确需更长时指定 max_chars。field 选 JSON Pointer，省略或空串读整个视图，切换字段从 offset=0 开始。证据字段见 read_options。offset 按 Unicode 字符计数；来源任务只读。',
-  parameters:{type:'object',properties:{asset_id:assetFilterProperties.asset_id,items:{type:'array',minItems:1,maxItems:5,items:{type:'object',properties:{asset_id:assetFilterProperties.asset_id,ref:{type:'string',pattern:'^((node|activity|operation):[1-9][0-9]*|session:[a-zA-Z0-9_-]+|(output|attachment|traffic):.+)$',description:'只使用已返回的非零引用。用流量工具返回的 request_ref / response_ref 读取报文，按字节偏移续页。'},view:{type:'string',enum:CONTEXT_VIEWS,description:contextViewDescription},field:{type:'string',default:'',description:'JSON Pointer。node detail 中使用 /payload/contract、/payload/contract/work 或 /payload/evidence；不是 /contract。省略或空串读取整个视图，字段以 read_options 为准；原样使用 next_item。'},offset:{type:'integer',minimum:0},max_chars:{type:'integer',minimum:1,maximum:24000,description:'本条 Unicode 字符上限，限图谱引用。'},version:{type:'integer',minimum:0,description:'可选，锁定图节点版本。首次或重新读取最新版本时省略；按 next_item 续页时原样保留。版本冲突使用 read_options 从 offset=0 重读，不猜版本；session: 不传。'},cursor:{type:'string',description:'关系页游标，沿用 next_item。'}},required:['ref'],allOf:[{not:{required:['ref','max_chars'],properties:{ref:{pattern:'^(output|attachment|traffic):'}}}}]}},max_chars:{type:'integer',minimum:256,maximum:24000,description:'批量总字符上限。'}},required:['items']},
-  prepareArguments(input) {
-    const args=input as RecallArgs;
-    if(Array.isArray(args?.items))for(const [index,item] of args.items.entries()){
-      const error=contextItemLimitError(item,index);
-      if(error)throw new Error(error);
-    }
-    return args;
-  },
+  description:'按引用分页读取。detail=详情，output=输出，parents=上游，members=冷图成员。原样传 next_item 续读；仅在确需更长时指定 max_chars。field 选 JSON Pointer，省略或空串读整个视图，切换字段从 offset=0 开始。证据字段见 read_options。offset 单位以返回的 offset_unit 为准；来源任务只读。',
+  parameters:{type:'object',additionalProperties:false,properties:{asset_id:assetFilterProperties.asset_id,items:{type:'array',minItems:1,maxItems:5,items:{type:'object',additionalProperties:false,properties:{asset_id:assetFilterProperties.asset_id,ref:{type:'string',pattern:'^((node|activity|operation):[1-9][0-9]*|session:[a-zA-Z0-9_-]+|(output|attachment|traffic):.+)$',description:'只使用已返回的非零引用。用流量工具返回的 request_ref / response_ref 读取报文，按字节偏移续页。'},view:{type:'string',enum:CONTEXT_VIEWS,description:contextViewDescription},field:{type:'string',default:'',description:'JSON Pointer。node detail 中使用 /payload/contract、/payload/contract/work 或 /payload/evidence；不是 /contract。省略或空串读取整个视图，字段以 read_options 为准；原样使用 next_item。'},offset:{type:'integer',minimum:0},max_chars:{type:'integer',minimum:1,maximum:24000,description:'本条正文字符上限，适用于所有引用；不改变 offset_unit，受批量总预算限制。'},version:{type:'integer',minimum:0,description:'可选，锁定图节点版本。首次或重新读取最新版本时省略；按 next_item 续页时原样保留。版本冲突使用 read_options 从 offset=0 重读，不猜版本；session: 不传。'},cursor:{type:'string',description:'关系页游标，沿用 next_item。'}},required:['ref']}},max_chars:{type:'integer',minimum:256,maximum:24000,description:'批量总字符上限。'}},required:['items']},
   async run(args,ctx){
     if(!args.items&&args.ref){const result=await legacyContextGetTool(ctx).execute(ctx.toolCallID??'legacy-read',args as never,ctx.signal,undefined,{} as never);if(result.isError)throw new Error((result.content[0] as {text:string}).text);return JSON.parse((result.content[0] as {text:string}).text);}
     if(!args.items?.length||args.items.length>5)throw new Error('items 需要 1–5 个引用');
@@ -270,18 +261,18 @@ export function contextGetTool(c:ToolRunContext){return domainTool<RecallArgs>({
         await recallPermission(ctx,'context_get');
         if(item.max_chars!==undefined){
           if(!Number.isSafeInteger(item.max_chars)||item.max_chars<1||item.max_chars>24000)throw new Error('items.max_chars 必须是 1–24000 的整数');
-          const error=contextItemLimitError(item,i);if(error)throw new Error(error);
         }
+        const remaining=args.items.length-i;
+        const take=Math.max(1,Math.min(item.max_chars??24000,Math.floor(budget/remaining),Math.floor(bytes/remaining/6)));
         const nativeReference = /^(output|attachment|traffic):/.exec(item.ref);
         if (nativeReference) checkReadView(item,view,REFERENCE_VIEWS[nativeReference[1] as 'output'|'attachment'|'traffic']);
-        const evidence=await contextEvidence(ctx,item);
-        if(evidence){items.push(evidence);bytes-=Buffer.byteLength(JSON.stringify(evidence));budget-=400;continue;}
+        const evidence=await contextEvidence(ctx,item,take);
+        if(evidence){items.push(evidence);bytes-=Buffer.byteLength(JSON.stringify(evidence));budget-=unicodeLength(evidence.content);continue;}
         if((view==='parents'||view==='members')&&(item.offset??0)>0&&!item.cursor)
           throw new Error('关系分页请从 offset 0 重新读取，再沿用 page_cursor 和 next_offset 续读');
         const match=/^(node|activity|operation|session):([a-zA-Z0-9_-]+)$/.exec(item.ref);if(!match)throw new Error('无效引用');
         const id=Number(match[2]);let evidenceScope:unknown;let data:unknown,version:number|undefined,sourceTask=ctx.taskID,nextCursor:string|null=null,pageCursor:string|undefined,dispatchPage=false;
-        const offset=Math.max(0,item.offset??0),remaining=args.items.length-i;
-        const take=Math.min(item.max_chars??24000,Math.floor(budget/remaining),Math.floor(bytes/remaining/6));
+        const offset=Math.max(0,item.offset??0);
         let sliced:{content:string;total:number;source_hash:string}|undefined;
         if(match[1]==='session'){
           if(item.asset_id!==undefined)throw new Error('原始会话条目没有可靠资产归属；请按 node 引用查询或移除 asset_id 读取指定历史条目');

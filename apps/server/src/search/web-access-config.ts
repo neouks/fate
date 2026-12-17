@@ -99,7 +99,7 @@ export function searchSelection(config: WebAccessConfig, value: unknown): string
   }
   const names = [...new Set(selected.split(',').map(name => name.trim()))];
   for (const name of names) {
-    if (!isSource(name) || !config.sources.includes(name)) throw new Error('请求的搜索来源未启用，请在网络搜索设置中选择该供应商');
+    if (!isSource(name) || !config.sources.includes(name)) throw new Error(`请求的搜索来源未启用；当前可用：${config.sources.filter(source=>sourceReady(config,source)).join(', ')||'无'}。省略 provider 使用默认来源，或选择 auto；不要重复请求未启用的来源。`);
     if (!sourceReady(config, name)) throw new Error(`${PROVIDERS[name].label} ${name === 'searxng' ? '服务地址' : 'API Key'} 未配置，请先配置或改用自动来源`);
   }
   return names.join(',');

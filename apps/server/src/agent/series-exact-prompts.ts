@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import upstream from './fixtures/series-exact/upstream.json' with {type:'json'};
 import adaptations from './fixtures/series-exact/tool-adaptations.json' with {type:'json'};
+import {RECORD_FACT_GUIDANCE} from '../tools/input-contracts.js';
 
 export const SERIES_PROMPT_COMMIT=upstream.commit;
 export const SERIES_PROMPT_KEYS=['goals','planner','mainagent','worker','auto','pentest','reporter'] as const;
@@ -59,5 +60,6 @@ export function seriesRuntimeToolPrompt(role:string,cwd:string,tools:readonly st
  const artifacts=stableContext&&role!=='goals'
   ? '\n工作文件只写宿主执行上下文指定的 cwd，使用相对路径，不写 /tmp 或其他 Agent 的目录。scripts/ 放脚本，outputs/ 放需保留的结果，tmp/ 放可清理的临时文件；目录不存在时按需创建。工作文件不替代已发布事实和证据。\n'
   :seriesArtifactPrompt(role,cwd);
- return seriesTrafficPrompt(role,tools)+artifacts+seriesExecutionPrompt(role,tools);
+ return seriesTrafficPrompt(role,tools)+artifacts+seriesExecutionPrompt(role,tools)+
+  (tools.includes('record_fact')?'\n【当前事实工具协议】'+RECORD_FACT_GUIDANCE+' 历史示例的输入结构以本轮工具声明为准。\n':'');
 }

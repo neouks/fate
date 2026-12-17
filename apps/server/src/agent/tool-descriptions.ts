@@ -21,7 +21,7 @@ export const PREVIOUS_CONTEXT_GET_DESCRIPTION = '按 items 读取引用；summar
 export const TOOL_DESCRIPTIONS: Record<string, string> = {
   add_intent: '创建工作意图。summary 说明要做什么和目的，asset_ids 引用相关资产，parent_ids/contract.basis 引用已有事实。每项只解决一个可独立验收的问题；本问题必要步骤与证据保留，依赖结果的后续工作另行派单，contract 按需填写。实际调用并核对逐项成功回执才算派单；已有相同工作不重复提交，局部交叉先核对已有产出。',
   dispatch_intents: '请求宿主下发已有待执行意图，仅 Main 可用；执行前检查任务状态和意图归属。',
-  record_fact: '执行中及时保存已形成的新结论，提交成功立即入图，不等意图结束。相关观察合并为一条 fact，summary 概括该结论，detail 汇总观察、方法、条件和限制，evidence 保留关键原文。只写增量，已保存内容引用即可；独立结论可分次写回，不按请求拆碎。单条传 summary 等顶层字段；独立结论批量只传 facts 数组，不混用。asset_ids 仅列实际涉及资产，scope 描述实际验证范围。核对逐项回执，部分成功只重试失败项。',
+  record_fact: '执行中及时保存已形成的新结论，提交成功立即入图，不等意图结束。相关观察合并为一条 fact，summary 概括该结论，detail 汇总观察、方法、条件和限制，evidence 保留关键原文。只写增量，已保存内容引用即可；独立结论可分次写回，不按请求拆碎。单条或多条均放入 facts 数组，每项必须填写 summary、evidence、scope、observation_type。asset_ids 仅列实际涉及资产，scope 描述实际验证范围。核对逐项回执，部分成功只重试失败项。',
   asset_search: '检索本任务及直接来源资产摘要。普通检索提供 DSL，untested=true 查无明确范围测试记录的资产，不代表从未测试；legacy_tested 提示历史范围待核实。用 next_offset 续页，详情用 asset_get。',
   asset_get: '按 ids 和字段组读取资产；identity/fingerprint 默认返回，dns/params/auth/extra 按需选择。field 使用 JSON Pointer；next 参数原样续读 Unicode 正文。',
   insert_assets: '边发现边用 assets 数组登记资产。按 Schema 填写各类型字段：record_value 必须为数组，endpoint 使用 url/method/params，HTTP service 使用 url 和指纹，app 使用 app_name。results/errors 逐项返回，成功即入图，探索结论用 record_fact。',

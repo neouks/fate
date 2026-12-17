@@ -1,4 +1,6 @@
 import {isIP} from 'node:net';
+import {RECORD_FACT_GUIDANCE} from './input-contracts.js';
+import {normalizeToolArguments} from './arguments.js';
 import {factScopeSchema,validateFactIntegrity,evidenceScopePreview,EVIDENCE_INTERPRETATION} from '../evidence/fact-integrity.js';
 import {contextBindingReceipt} from '../db/asset-context.js';
 import {followUpSchema,normalizeFollowUp,type FollowUp} from '../agent/direction-review.js';
@@ -39,28 +41,38 @@ export function recordFactTool(ctx: ToolRunContext) {
   return domainTool<RecordFactArgs>(
     {
       name: "record_fact",
-      description: "执行中及时保存已形成的新结论，成功立即入图，不等意图结束。相关观察合并，独立结论可分次或用 facts 批量写回；只写增量，细节放 detail，必须附 evidence。实测防护状态用 protection 连同 asset_ids 写入画像，核对逐项回执。",
+      description: "执行中及时保存已形成的新结论，成功立即入图，不等意图结束。相关观察合并，细节放 detail，实测防护状态用 protection 连同 asset_ids 写入画像。"+RECORD_FACT_GUIDANCE,
       promptSnippet: "及时写回已形成的结论，合并相关观察，附真实证据",
       parameters: {
         type: 'object',
         additionalProperties: false,
         properties: {
-          ...singleProperties,
           facts: {
             type: 'array', minItems: 1, maxItems: 20,
             items: {type:'object', properties:singleProperties, required, additionalProperties:false},
-            description: '仅用于彼此独立、无法归并的结论，在一次调用中提交；每项独立保存，部分成功只重试失败项',
+            description: '必填；单条结论也放入数组，多条仅用于彼此独立、无法归并的结论。每项独立保存，部分成功只重试失败项',
           },
         },
-        oneOf: [
-          {required, not:{required:['facts']}},
-          {required:['facts'], not:{anyOf:Object.keys(singleProperties).map(key=>({required:[key]}))}},
-        ],
+        required: ['facts'],
+      },
+      prepareArguments(input) {
+        // Older native sessions can still emit the single-item shape. Wrap only
+        // its structure; never infer a summary, evidence, or unknown fields.
+        if(!input||typeof input!=='object'||Array.isArray(input))return input as RecordFactArgs;
+        const value=input as Record<string,unknown>;
+        const normalized=Object.hasOwn(value,'facts')?value as RecordFactArgs:
+          {facts:[normalizeToolArguments(value,{type:'object',properties:singleProperties}) as FactInput]};
+        if(Array.isArray(normalized.facts))for(const [index,fact] of normalized.facts.entries()){
+          if(!fact||typeof fact!=='object'||Array.isArray(fact))continue;
+          const missing=required.filter(key=>!Object.hasOwn(fact,key));
+          if(missing.length)throw new Error(`RECORD_FACT_REQUIRED: facts[${index}] 缺少必填 ${missing.join('、')}；保留已有内容并补齐真实结论或证据后提交。detail 不能代替 summary。本次未执行，未保存任何事实。`);
+        }
+        return normalized;
       },
       transactional:false,
       async run(args, ctx) {
         assertDirectWrite(args);
-        const save=async(args:Partial<FactInput>,ctx:ToolRunContext)=>{const result=await ctx.db.transaction(async db=>{
+        const save=async(args:Partial<FactInput>,ctx:ToolRunContext,legacyCallID?:string)=>{const result=await ctx.db.transaction(async db=>{
         await ctx.hooks.assertOwnership?.(db);
         assertDirectWrite(args);
         if(args.important_reason!==undefined&&(typeof args.important_reason!=='string'||!args.important_reason.trim()||Array.from(args.important_reason).length>500))throw new Error('important_reason 需要 1–500 字符');
@@ -79,7 +91,7 @@ export function recordFactTool(ctx: ToolRunContext) {
             throw new Error('WAF 观察不需要 source_ip');
         }
         if (c.toolCallID) {
-          const old=(await db.query("SELECT id,payload,content_version FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND tool_call_id=$2",[c.expID,c.toolCallID])).rows[0];
+          const old=(await db.query("SELECT id,payload,content_version FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND tool_call_id=ANY($2::text[]) ORDER BY id LIMIT 1",[c.expID,[c.toolCallID,...(legacyCallID?[legacyCallID]:[]) ]])).rows[0];
           if (old) {
             const payload=old.payload as Record<string,unknown>;
             if (!sameSource(c,origin,payload)) throw new Error('工具调用编号已用于其他来源');
@@ -120,7 +132,7 @@ export function recordFactTool(ctx: ToolRunContext) {
         const results=[];
         for(let i=0;i<args.facts.length;i++){
           ctx.signal?.throwIfAborted();
-          try{results.push(await save(args.facts[i]!,{...ctx,toolCallID:ctx.toolCallID?`${ctx.toolCallID}:item:${i}`:undefined}));}
+          try{results.push(await save(args.facts[i]!,{...ctx,toolCallID:ctx.toolCallID?`${ctx.toolCallID}:item:${i}`:undefined},args.facts.length===1?ctx.toolCallID:undefined));}
           catch(error){results.push({fact_id:0,error:error instanceof Error?error.message:String(error),
             ...(error instanceof GraphWriteDenied?{error_code:'GRAPH_WRITE_DENIED'}:{})});}
         }

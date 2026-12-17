@@ -5,6 +5,8 @@ import {RETIRED_TOOLS} from './tool-registry.js';
 import type {AgentRunnerOptions} from '../pi/runner.js';
 import type {Database} from '../db/index.js';
 import type {ToolDefinition} from '@earendil-works/pi-coding-agent';
+import {resolvedConfig} from '../search/web-access-config.js';
+import {searchToolContract} from '../search/tool-contract.js';
 
 export function compactToolSchema(tool:ToolDefinition):ToolDefinition {
  // Only exact, reviewed text substitutions. Rewriting by property name erased
@@ -15,5 +17,7 @@ export function compactToolSchema(tool:ToolDefinition):ToolDefinition {
 export async function prepareToolDeclarations(db:Database,role:string,options:Pick<AgentRunnerOptions,'customTools'|'toolAllowlist'>){
  const bound=await applyToolBindings(db,role,(options.toolAllowlist??[]).map(name=>({name})));
  const names=[...new Set(bound.map(t=>t.name))].filter(name=>!nativeToolRejection(role,name)&&!RETIRED_TOOLS.has(name));
- return {toolAllowlist:names,customTools:(options.customTools??[]).filter(t=>names.includes(t.name)).map(t=>({...compactToolSchema(t),exposure:'direct' as const}))};
+ const tools=(options.customTools??[]).filter(t=>names.includes(t.name));
+ const search=tools.some(t=>t.name==='web_search')?await resolvedConfig(db):undefined;
+ return {toolAllowlist:names,customTools:tools.map(t=>({...compactToolSchema(search?searchToolContract(t,search):t),exposure:'direct' as const}))};
 }

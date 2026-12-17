@@ -7,13 +7,15 @@ import {readBlob} from '../evidence/blobs.js';
 import {evidenceBody,evidenceSnapshot} from '../evidence/store.js';
 import type {ToolRunContext} from './context.js';
 import {ReadSelectionRequired} from './read-coordinate.js';
-import {utf16Page} from '../unicode.js';
+import {utf16Page,unicodeSlice} from '../unicode.js';
 
 /** Evidence references reuse the original access checks and offset units. Never arbitrary filesystem reads. */
-export async function contextEvidence(c:ToolRunContext,item:{asset_id?:number;ref:string;offset?:number;field?:string;view?:string;cursor?:string;version?:number}) {
+export async function contextEvidence(c:ToolRunContext,item:{asset_id?:number;ref:string;offset?:number;field?:string;view?:string;cursor?:string;version?:number;max_chars?:number},budget=24000) {
  const match=/^(output|attachment|traffic):(.+)$/.exec(item.ref);if(!match)return;
  if(item.field||item.cursor||item.version!==undefined||item.view&&item.view!=='detail')throw new Error('证据引用仅支持 detail 与 offset');
  const offset=item.offset??0;if(!Number.isSafeInteger(offset)||offset<0)throw new Error('无效证据偏移');
+ const limit=Math.max(1,Math.min(item.max_chars??(match[1]==='traffic'?1200:400),budget));
+ const continuation={ref:item.ref,...(item.asset_id!==undefined?{asset_id:item.asset_id}:{}),...(item.max_chars!==undefined?{max_chars:item.max_chars}:{})};
  let body:string,hash:string;
  if(match[1]==='traffic'){
   await assertToolBinding(c.db,c.role,'traffic_body');
@@ -30,9 +32,15 @@ export async function contextEvidence(c:ToolRunContext,item:{asset_id?:number;re
    ['request','response'].map(side=>({ref:'traffic:'+parts[1]+':'+side+':packet',view:'detail',offset:0})));
   // Older references read just the body. New references address both the head
   // and the body with one monotonically increasing byte offset.
-  const page=await evidenceBody(c.db,parts[1]!,side,offset,1200,parts[3]==='packet');
+  const page=await evidenceBody(c.db,parts[1]!,side,offset,Math.min(16000,limit*4),parts[3]==='packet');
+  // Page size is a content budget; byte coordinates always describe the original
+  // packet, including binary data. Never treat a character count as its offset.
+  const content=page.binary?page.content.slice(0,Math.max(4,Math.floor(limit/4)*4)):unicodeSlice(page.content,0,limit);
+  const readBytes=page.binary?Buffer.from(content,'base64').length:Buffer.byteLength(content,'utf8');
+  const next=page.offset+readBytes<page.total?page.offset+readBytes:null;
+  Object.assign(page,{content,next_offset:next,truncated:next!==null});
   return {...page,ref:item.ref,view:'detail',offset_unit:'byte',
-   ...(page.next_offset!==null?{next_item:{ref:item.ref,...(item.asset_id!==undefined?{asset_id:item.asset_id}:{}),offset:page.next_offset}}:{})};
+   ...(next!==null?{next_item:{...continuation,offset:next}}:{})};
  }
  if(match[1]==='output'){
   await assertToolBinding(c.db,c.role,'read_tool_output');
@@ -48,7 +56,7 @@ export async function contextEvidence(c:ToolRunContext,item:{asset_id?:number;re
   if(!r)throw new Error('附件不存在或不属于本任务');hash=String(r.sha256);
   const bytes=await readBlob(c.db,hash);if(bytes.includes(0))throw new Error('二进制附件需要由相应解析器处理');body=bytes.toString('utf8');
  }
- const page=utf16Page(body,offset,400);
+ const page=utf16Page(body,offset,limit);
  return {ref:item.ref,view:'detail',offset_unit:'utf16',source_hash:hash,...page,
-  ...(page.next_offset!==null?{next_item:{ref:item.ref,...(item.asset_id!==undefined?{asset_id:item.asset_id}:{}),offset:page.next_offset}}:{})};
+  ...(page.next_offset!==null?{next_item:{...continuation,offset:page.next_offset}}:{})};
 }

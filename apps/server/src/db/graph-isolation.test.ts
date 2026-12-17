@@ -3,6 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import pg from 'pg';
+import {validateToolArguments} from '@earendil-works/pi-ai/utils/validation';
 import {postgresDSN} from '../config/index.js';
 import {Database} from './index.js';
 import {graphSources,resolveGraphNode} from './graph_view.js';
@@ -174,6 +175,32 @@ test('graph access and write ownership', {skip:process.env.FATE_TEST_POSTGRES!==
    await save();
    assert.equal((await db.query(`SELECT 1 FROM exploration_nodes n JOIN exploration_edges e ON e.dst_id=n.id
      JOIN exploration_anchors a ON a.node_id=n.id WHERE tool_call_id='note' AND a.asset_id=1 AND e.src_id=100`)).rowCount,1);
+ });
+ await t.test('canonical and legacy fact arguments preserve replay identity, source ownership and partial writes',async()=>{
+   const tool=recordFactTool(worker);
+   const fact={summary:'contract fixture',evidence:'fixture record',observation_type:'observed',asset_ids:[1],
+     scope:{tested:'local record',not_tested:'other records',limitations:'isolated fixture'}};
+   const save=async(id:string,input:Record<string,unknown>)=>{
+     const args=validateToolArguments(tool,{type:'toolCall',name:tool.name,id,arguments:tool.prepareArguments!(input) as never});
+     const result=await tool.execute(id,args,undefined,undefined,{} as never);
+     return {error:result.isError,data:JSON.parse((result.content[0] as {text:string}).text)};
+   };
+   // The previous test saved this call in the old single-record format.
+   const replay=await save('note',fact);
+   assert.equal(replay.error,undefined,JSON.stringify(replay.data));
+   assert.equal((await db.query("SELECT 1 FROM exploration_nodes WHERE tool_call_id LIKE 'note%' ")).rowCount,1);
+   const first=await save('canonical',{facts:[fact]});
+   assert.equal(first.error,undefined,JSON.stringify(first.data));
+   assert.deepEqual((await save('canonical',fact)).data.fact_ids,first.data.fact_ids);
+   const {summary,...missing}=fact;
+   await assert.rejects(save('invalid',missing));
+   assert.equal((await db.query("SELECT 1 FROM exploration_nodes WHERE tool_call_id LIKE 'invalid%' ")).rowCount,0);
+   const partial=await save('partial',{facts:[fact,{...fact,asset_ids:[3]}]});
+   assert.equal(partial.error,undefined);assert.ok(partial.data.fact_ids[0]>0);assert.equal(partial.data.fact_ids[1],0);
+   assert.match(partial.data.results[1].error,/资产/);
+   await db.query("UPDATE exploration_nodes SET owner='worker-b' WHERE id=100");
+   try{assert.equal((await save('canonical',{facts:[fact]})).error,true);}
+   finally{await db.query("UPDATE exploration_nodes SET owner='worker-a' WHERE id=100");}
  });
  await t.test('finding publication, receipt and wakeup commit atomically and stale receipts cannot expose detached nodes',async()=>{
    const save=()=>reportFindingTool(worker).execute('finding-fixture',{

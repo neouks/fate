@@ -1,6 +1,7 @@
 import {createMcpExtension,type ExtensionAPI,type ExtensionFactory} from '@earendil-works/pi-coding-agent';
 import {createServerTransport} from './mcpTransport.js';
 import type {AgentRunnerOptions} from './runner.js';
+import {prepareMcpArguments} from './mcp-arguments.js';
 
 export const MCP_RESOURCE_TOOLS=['list_mcp_resources','list_mcp_resource_templates','read_mcp_resource'];
 /** Report useful launch evidence without copying stderr URLs, arguments or secrets. */
@@ -78,7 +79,7 @@ export function platformMcpExtension(opts:AgentRunnerOptions,fail:(error:Error)=
             const owner={server,tool:definition.label.slice(server.length+1)};
             owners.set(definition.name,owner);opts.resourceOwners?.set(definition.name,owner);
           }
-          target.registerTool(definition);
+          target.registerTool(prepareMcpArguments(definition));
         });
         return Reflect.get(target,key);
       },
