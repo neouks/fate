@@ -26,7 +26,6 @@ import {
   PauseIcon,
   PlayIcon,
   RadioIcon,
-  ChevronDownIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -42,13 +41,7 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { ModelPicker } from "@/components/model-picker";
@@ -84,7 +77,6 @@ const TrafficTab = dynamic(() => import("./_tabs/traffic-tab").then((m) => m.Tra
   loading: TaskDetailLoading,
 });
 const TABS = [
-  { value: "sessions", label: "任务", icon: ClipboardListIcon },
   { value: "profiles", label: "画像", icon: FingerprintIcon },
   { value: "findings", label: "发现", icon: BugIcon },
   { value: "graph", label: "探索", icon: NetworkIcon },
@@ -170,19 +162,19 @@ function TaskDetailInner() {
   const [paused, setPaused] = React.useState(false);
   const [loaded, setLoaded] = React.useState(false);
   const { view: tab, explore, panel, section } = taskNavigation(searchParams);
-  const tabNav = React.useRef<HTMLDivElement>(null);
+  const tabNav = React.useRef<HTMLElement>(null);
   React.useEffect(() => {
     const nav = tabNav.current;
     if (nav && nav.scrollWidth > nav.clientWidth) {
-      nav.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      nav.querySelector('[aria-selected="true"], [data-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
-  }, [id, loaded, tab]);
+  }, [id, loaded, tab, section]);
   const navigate = (patch: Record<string, string | null>) => {
     const next = taskViewURL(window.location.search, patch);
     // Radix can select on pointer down and focus before React commits the new URL.
     if (window.location.pathname + window.location.search !== next) window.history.pushState(null, "", next);
   };
-  const setTab = (value: string) => navigate({ tab: value, panel: null, ...(value === "sessions" ? { section: "chat" } : {}), ...(value !== "findings" ? { finding: null } : {}) });
+  const setTab = (value: string) => navigate({ tab: value, panel: null, ...(value !== "findings" ? { finding: null } : {}) });
   const [visited, setVisited] = React.useState<string[]>(["sessions", tab]);
   React.useEffect(() => setVisited((v) => (v.includes(tab) ? v : [...v, tab])), [tab]);
   const [visitedSections, setVisitedSections] = React.useState<string[]>([section]);
@@ -382,47 +374,37 @@ function TaskDetailInner() {
             {task.name || task.description || `任务 #${id}`}
           </h1>
         </div>
-        <Tabs ref={tabNav} value={tab} onValueChange={setTab} className="task-header-tabs min-w-0 overflow-x-auto">
-          <TabsList aria-label="任务导航">
-            {TABS.map(({ value, label, icon: Icon }) =>
-              value === "sessions" ? (
-                <div key={value} className="task-header-task-menu flex shrink-0 items-center" data-selected={tab === value}>
-                  <TabsTrigger value={value} aria-label="任务视图" onClick={() => setTab(value)}>
+        <nav ref={tabNav} aria-label="任务导航" className="task-header-tabs min-w-0 overflow-x-auto">
+          <div className="flex w-max items-center gap-0.5 pl-1">
+            <Select
+              value={tab === "sessions" ? section : ""}
+              onValueChange={(value) => navigate({ tab: "sessions", section: value, panel: null, finding: null })}
+            >
+              <SelectTrigger size="sm" aria-label="选择任务视图" className="task-header-task-select" data-selected={tab === "sessions"}>
+                <ClipboardListIcon aria-hidden="true" />
+                <SelectValue placeholder="任务" />
+              </SelectTrigger>
+              <SelectContent position="popper" align="start">
+                <SelectGroup>
+                  {TASK_SECTIONS.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+            <Tabs value={tab} onValueChange={setTab}>
+              <TabsList aria-label="其他任务视图">
+                {TABS.map(({ value, label, icon: Icon }) => (
+                  <TabsTrigger value={value} key={value}>
                     <Icon data-icon="inline-start" aria-hidden="true" />
-                    {tab === value ? TASK_SECTIONS.find((item) => item.value === section)?.label : label}
+                    {label}
+                    {value === "findings" && findingCount !== null && (
+                      <span className="ml-1 rounded-md bg-muted px-1.5 text-xs tabular-nums">{findingCount}</span>
+                    )}
                   </TabsTrigger>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <Button variant="ghost" size="icon-sm" aria-label="选择任务视图">
-                        <ChevronDownIcon aria-hidden="true" />
-                      </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start" className="min-w-36">
-                      <DropdownMenuRadioGroup
-                        value={section}
-                        onValueChange={(value) => navigate({ tab: "sessions", section: value, panel: null, finding: null })}
-                      >
-                        {TASK_SECTIONS.map((item) => (
-                          <DropdownMenuRadioItem key={item.value} value={item.value}>
-                            {item.label}
-                          </DropdownMenuRadioItem>
-                        ))}
-                      </DropdownMenuRadioGroup>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </div>
-              ) : (
-                <TabsTrigger value={value} key={value}>
-                  <Icon data-icon="inline-start" aria-hidden="true" />
-                  {label}
-                  {value === "findings" && findingCount !== null && (
-                    <span className="ml-1 rounded-md bg-muted px-1.5 text-xs tabular-nums">{findingCount}</span>
-                  )}
-                </TabsTrigger>
-              )
-            )}
-          </TabsList>
-        </Tabs>
+                ))}
+              </TabsList>
+            </Tabs>
+          </div>
+        </nav>
         <div className="task-header-actions flex shrink-0 items-center justify-end gap-1">
           <ExecutionModeControl task={task} onUpdated={load} />
           <PlannerTodos key={`planner-todos:${id}`} todos={plannerState?.taskId===id?plannerState.todos:null} connected={plannerState?.taskId===id&&plannerState.connected} />
