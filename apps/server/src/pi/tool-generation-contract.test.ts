@@ -1,0 +1,241 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {defineTool,type ToolDefinition} from '@earendil-works/pi-coding-agent';
+import {validateToolArguments} from '@earendil-works/pi-ai/utils/validation';
+import {buildModelSource,probeToolConstraints,type ProfileLike} from './providerFromProfile.js';
+import {applyToolSampling,currentToolCapability,toolConstraintFingerprint,toolSamplingDiagnostics} from './tool-sampling.js';
+import {ARGUMENT_RECOVERY_ENTRY,ToolArgumentRecovery} from './tool-argument-recovery.js';
+import {AgentRunner} from './runner.js';
+
+const profile:ProfileLike={id:0,name:'fixture',model:'fixture',baseURL:'https://fixture.invalid/v1',apiKey:'secret-fixture',
+  contextWindowK:32,maxTokens:512,streaming:false,format:'openai'};
+const schema={type:'object',properties:{time:{type:'number'},note:{type:'string'}},required:['time'],additionalProperties:false};
+const capability=(p=profile)=>({status:'probe_passed' as const,probe_version:2 as const,fingerprint:toolConstraintFingerprint(p),checked_at:Date.now(),diagnostic:'fixture'});
+const call=(id:string,name:string,args:unknown)=>({id,type:'function',function:{name,arguments:typeof args==='string'?args:JSON.stringify(args)}});
+
+async function fixture(t:test.TestContext,reply:(body:any,index:number)=>any){
+  const requests:any[]=[];
+  const server=createServer(async(req,res)=>{
+    const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(chunk);
+    const body=JSON.parse(Buffer.concat(chunks).toString());requests.push(body);
+    const message=reply(body,requests.length);
+    res.setHeader('Content-Type','application/json');
+    if(message.error){res.statusCode=400;res.end(JSON.stringify(message));return;}
+    res.end(JSON.stringify({id:'fixture',object:'chat.completion',created:0,model:'fixture',choices:[{index:0,message,
+      finish_reason:message.tool_calls?'tool_calls':'stop'}],usage:{prompt_tokens:20,completion_tokens:10,total_tokens:30}}));
+  });
+  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const p={...profile,baseURL:`http://127.0.0.1:${(server.address() as {port:number}).port}/v1`};
+  t.after(async()=>{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));});
+  return {p,requests,source:await buildModelSource(p)};
+}
+async function run(t:test.TestContext,tools:ToolDefinition[],reply:(body:any,index:number)=>any,options:Partial<Parameters<typeof AgentRunner.create>[0]>={}){
+  const f=await fixture(t,reply),dir=mkdtempSync(path.join(tmpdir(),'fate-argument-recovery-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const runner=await AgentRunner.create({...f.source,cwd:dir,agentDir:dir,inMemory:true,nativeMinimal:true,
+    systemPrompt:'Inert local test',customTools:tools,toolAllowlist:tools.map(t=>t.name),maxTurns:8,maxDurationMs:15000,
+    signal:new AbortController().signal,...options});
+  t.after(()=>runner.dispose());
+  const result=await runner.prompt('Run local fixture');
+  const receipts=runner.sessionEntries.flatMap(e=>e.type==='message'&&e.message.role==='toolResult'?[e.message]:[]);
+  return {...f,result,receipts,runner};
+}
+
+test('strict sampling requires a fresh exact-profile probe and preserves unsupported contracts',()=>{
+  const original={tools:[{type:'function',function:{name:'wait',parameters:schema}},
+    {type:'function',function:{name:'union',parameters:{...schema,oneOf:[{required:['time']},{required:['note']}]}}}]};
+  const untested=applyToolSampling(original,profile) as any;
+  assert.deepEqual(untested,original);
+  assert.equal(currentToolCapability(profile,{...capability(),probe_version:undefined}),undefined);
+  const wire=applyToolSampling(original,{...profile,toolConstraints:capability()}) as any;
+  assert.equal(wire.tools[0].function.strict,true);assert.equal(wire.parallel_tool_calls,false);
+  assert.deepEqual(wire.tools[0].function.parameters.required,['time','note']);
+  assert.equal(wire.tools[1].function.strict,false);assert.deepEqual(wire.tools[1].function.parameters,original.tools[1]!.function.parameters);
+  assert.equal((original.tools[0]!.function as any).strict,undefined);
+  const args=validateToolArguments({name:'wait',description:'fixture',parameters:schema},{type:'toolCall',id:'1',name:'wait',arguments:{time:4,note:null}});
+  assert.deepEqual(args,{time:4});
+  assert.deepEqual(toolSamplingDiagnostics(wire),{declared:2,strict_requested:1,locally_validated_only:1});
+  for(const change of [{model:'other'},{apiKey:'rotated'},{baseURL:'https://other.invalid'},{streaming:true},{proxy:'http://localhost:1234'},{format:'anthropic'}])
+    assert.equal(currentToolCapability({...profile,...change},capability()),undefined);
+  assert.equal(currentToolCapability(profile,{...capability(),checked_at:Date.now()-25*3600000}),undefined);
+  const ds={...profile,model:'deepseek-fixture'};
+  const mixed=applyToolSampling(original,{...ds,toolConstraints:capability(ds)}) as any;
+  assert.deepEqual(mixed,original);
+});
+
+test('strict probes detect a relay that accepts strict but ignores argument constraints',async t=>{
+  const f=await fixture(t,()=>({role:'assistant',content:null,tool_calls:[call('probe','contract_probe',{summary:'not_allowed',time:'not_a_number'})]}));
+  const result=await probeToolConstraints(f.p,f.source);
+  assert.equal(result.status,'not_enforced');assert.equal(f.requests.length,1);assert.equal(f.requests[0].tools[0].function.strict,true);
+  assert.doesNotMatch(JSON.stringify(result),/secret-fixture/);
+});
+
+test('strict probes require both constrained generation and invalid-schema rejection',async t=>{
+  const f=await fixture(t,body=>body.tools[0].function.parameters.additionalProperties===true
+    ?{error:{message:'Strict schema requires additionalProperties false',type:'invalid_request_error'}}
+    :{role:'assistant',content:null,tool_calls:[call('probe','contract_probe',{summary:'schema_value',time:4})]});
+  const result=await probeToolConstraints(f.p,f.source);assert.equal(result.status,'probe_passed',JSON.stringify(result));assert.equal(f.requests.length,2);
+  const verified=await buildModelSource({...f.p,toolConstraints:result});
+  await verified.modelRuntime.completeSimple(verified.model,{tools:[{name:'wait',description:'fixture',parameters:schema}],
+    messages:[{role:'user',content:'probe wire',timestamp:0}]},{maxTokens:64});
+  assert.equal(f.requests[2].tools[0].function.strict,true);
+});
+
+test('a compliant sample without schema enforcement is not a verified capability',async t=>{
+  const f=await fixture(t,()=>({role:'assistant',content:null,tool_calls:[call('probe','contract_probe',{summary:'schema_value',time:4})]}));
+  assert.equal((await probeToolConstraints(f.p,f.source)).status,'unavailable');assert.equal(f.requests.length,2);
+});
+
+test('native PI bounds varying malformed arguments despite interleaved successful tools',{timeout:20000},async t=>{
+  let effects=0,reads=0;
+  const tools=[defineTool({name:'wait',label:'Wait',description:'fixture',parameters:schema,async execute(){effects++;return {content:[{type:'text',text:'done'}],details:{}};}}),
+    defineTool({name:'read_fixture',label:'Read',description:'fixture',parameters:{type:'object',properties:{}},async execute(){reads++;return {content:[{type:'text',text:'read'}],details:{}};}})];
+  const r=await run(t,tools,(_body,i)=>({role:'assistant',content:null,tool_calls:[call(`bad-${i}`,'wait',{time:`time\" : ${i}`,note:'private-evidence-marker'}),...(i===1?[call(`read-${i}`,'read_fixture',{})]:[])]}));
+  assert.equal(effects,0);assert.equal(reads,1);assert.equal(r.requests.length,3);
+  assert.deepEqual(r.requests[1].tools.map((t:any)=>t.function.name),['wait']);
+  assert.equal(r.requests[1].tool_choice,undefined);assert.equal(r.requests[1].parallel_tool_calls,undefined);
+  assert.equal(r.result.settlementReason,'tool_arguments_exhausted');
+  const failures=r.receipts.filter(r=>r.toolName==='wait').map(r=>JSON.parse((r.content[0] as any).text));
+  assert.deepEqual(failures.map(f=>f.attempt),[1,2,3]);assert.equal(failures.every(f=>f.executed===false),true);
+  assert.doesNotMatch(JSON.stringify(failures),/private-evidence-marker/);
+  assert.equal(r.runner.sessionEntries.filter(e=>e.type==='custom'&&e.customType===ARGUMENT_RECOVERY_ENTRY).length,3);
+});
+
+test('native PI correction executes valid input once and leaves external errors outside preflight policy',{timeout:20000},async t=>{
+  let effects=0;
+  const tool=defineTool({name:'wait',label:'Wait',description:'fixture',parameters:schema,async execute(_id,args){effects++;assert.equal(args.time,4);
+    return {isError:true,content:[{type:'text',text:'Validation failed for tool "wait": external failure'}],details:{}};}});
+  const r=await run(t,[tool],(_body,i)=>i<3?{role:'assistant',content:null,tool_calls:[call(`call-${i}`,'wait',i===1?{time:'invalid'}:{time:4})]}:{role:'assistant',content:'Done'});
+  assert.equal(effects,1);assert.equal(r.receipts.length,2);
+  assert.equal(JSON.parse((r.receipts[0]!.content[0] as any).text).executed,false);
+  assert.match((r.receipts[1]!.content[0] as any).text,/external failure/);
+  const saved=r.runner.sessionEntries.filter(e=>e.type==='custom'&&e.customType===ARGUMENT_RECOVERY_ENTRY);
+  assert.equal(saved.length,2);assert.equal((saved.at(-1) as any).data.total,1);assert.equal((saved.at(-1) as any).data.pending,undefined);
+});
+
+test('argument recovery survives restored state and caps failures spread over tools',()=>{
+  const before=new ToolArgumentRecovery();before.reject('wait',schema,'invalid');before.reject('wait',schema,'different');
+  const after=new ToolArgumentRecovery();after.restore(before.snapshot());assert.equal(after.reject('wait',schema,'different again').exhausted,true);
+  after.reset();for(let i=0;i<6;i++)assert.equal(after.reject(`tool${i}`,schema,'invalid').exhausted,i===5);
+  after.reset();assert.equal(after.reject('wait',schema,'raw sensitive malformed JSON',true).text.includes('raw sensitive'),false);
+});
+
+test('worker JSONL resume retains argument budgets instead of starting another repair loop',{timeout:20000},async t=>{
+  const f=await fixture(t,(_body,i)=>({role:'assistant',content:null,tool_calls:[call(`bad-${i}`,'wait',{time:`invalid-${i}`})]}));
+  const dir=mkdtempSync(path.join(tmpdir(),'fate-argument-resume-')),file=path.join(dir,'session.jsonl');
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  let effects=0;
+  const tool=defineTool({name:'wait',label:'Wait',description:'fixture',parameters:schema,async execute(){effects++;return {content:[],details:{}};}});
+  for(let index=1;index<=4;index++){
+    const runner=await AgentRunner.create({...f.source,cwd:dir,agentDir:dir,resumeSessionPath:file,nativeMinimal:true,
+      systemPrompt:'Inert local fixture',customTools:[tool],toolAllowlist:['wait'],maxTurns:index===3?4:1,maxDurationMs:15000,
+      signal:new AbortController().signal,platform:{role:'worker',taskID:1,policy:{version:'domain-v1',compaction:'native'}}});
+    try{
+      const result=await runner.prompt('Continue fixture');
+      if(index>=3)assert.equal(result.settlementReason,'tool_arguments_exhausted');
+      const entry=runner.sessionEntries.findLast(e=>e.type==='custom'&&e.customType===ARGUMENT_RECOVERY_ENTRY);
+      assert.equal(entry?.type==='custom'&&(entry.data as any).total,Math.min(index,3));
+    }finally{await runner.dispose();}
+  }
+  assert.equal(effects,0);assert.equal(f.requests.length,3);
+});
+
+test('malformed JSON never executes and receives a bounded JSON correction receipt',{timeout:20000},async t=>{
+  let effects=0;
+  const tool=defineTool({name:'wait',label:'Wait',description:'fixture',parameters:schema,async execute(){effects++;return {content:[],details:{}};}});
+  const r=await run(t,[tool],(_body,i)=>({role:'assistant',content:null,tool_calls:[call(`json-${i}`,'wait','{"time":4,"note":"unterminated')]}));
+  assert.equal(effects,0);assert.equal(r.requests.length,3);
+  for(const receipt of r.receipts){const value=JSON.parse((receipt.content[0] as any).text);assert.equal(value.error_code,'TOOL_ARGUMENT_INVALID');assert.equal(value.executed,false);}
+});
+
+test('worker closes with its settlement tools after exhausting argument corrections',{timeout:20000},async t=>{
+  let effects=0,reports=0;
+  const tools=[defineTool({name:'wait',label:'Wait',description:'fixture',parameters:schema,async execute(){effects++;return {content:[],details:{}};}}),
+    defineTool({name:'report_fixture',label:'Report',description:'fixture',parameters:{type:'object',properties:{}},
+      async execute(){reports++;return {content:[{type:'text',text:'Saved fixture report'}],details:{}};}})];
+  const r=await run(t,tools,(body,i)=>{
+    if(i<=3)return {role:'assistant',content:null,tool_calls:[call(`bad-${i}`,'wait',{time:`invalid-${i}`})]};
+    assert.deepEqual(body.tools.map((t:any)=>t.function.name),['report_fixture']);
+    return i===4?{role:'assistant',content:null,tool_calls:[call('report','report_fixture',{})]}:{role:'assistant',content:'Blocked; saved existing results'};
+  },{platform:{role:'worker',taskID:1,policy:{version:'domain-v1',compaction:'native'}},settlementTools:['report_fixture'],maxWrapupTurns:2});
+  assert.equal(effects,0);assert.equal(reports,1);assert.equal(r.requests.length,5);assert.equal(r.result.settlementReason,'tool_arguments_exhausted');
+});
+
+test('a generic 400 does not certify strict enforcement',async t=>{
+  const f=await fixture(t,(_body,i)=>i===1?
+    {role:'assistant',content:null,tool_calls:[call('probe','contract_probe',{summary:'schema_value',time:4})]}:
+    {error:{message:'Invalid tool choice type',type:'invalid_request_error'}});
+  assert.equal((await probeToolConstraints(f.p,f.source)).status,'unavailable');
+  assert.deepEqual(f.requests[1].tools[0].function.parameters,{...f.requests[0].tools[0].function.parameters,additionalProperties:true});
+});
+
+test('strict Anthropic requests stay within supported schema and union limits',()=>{
+  const p={...profile,format:'anthropic'};
+  const tools=Array.from({length:18},(_,i)=>({name:'fixture_'+i,input_schema:i?schema:{
+    ...schema,properties:{time:{type:'number',minimum:0}}}}));
+  const wire=applyToolSampling({tools},{...p,toolConstraints:capability(p)}) as any;
+  assert.deepEqual(wire.tools[0],tools[0]);
+  assert.equal(toolSamplingDiagnostics(wire).strict_requested,16);
+  assert.deepEqual(wire.tools.at(-1),tools.at(-1));
+});
+
+function localTools(effects:string[]){
+  return ['alpha','beta','gamma'].map(name=>defineTool({name,label:name,description:'Local data only',parameters:schema,
+    async execute(id){effects.push(id);return {content:[{type:'text',text:'OK'}],details:{}};}}));
+}
+const replyCalls=(...tools:ReturnType<typeof call>[])=>({role:'assistant',content:null,tool_calls:tools});
+const done={role:'assistant',content:'Done'};
+
+test('one batch can require several corrections and a valid sibling does not clear them',async t=>{
+  const effects:string[]=[],events:any[]=[];
+  const r=await run(t,localTools(effects),(_body,i)=>[
+    replyCalls(call('a','alpha',{}),call('b','beta',{}),call('c','alpha',{time:2})),
+    replyCalls(call('a2','alpha',{time:3})),replyCalls(call('b2','beta',{time:4})),done,
+  ][i-1],{onActivity:event=>{if(event.kind==='tool_end')events.push(event);}});
+  assert.deepEqual(r.requests.map(body=>body.tools.map((x:any)=>x.function.name).sort()),
+    [['alpha','beta','gamma'],['alpha'],['beta'],['alpha','beta','gamma']]);
+  assert.deepEqual(effects,['c','a2','b2']);
+  assert.equal(events.length,5);
+  for(const event of events.filter(e=>e.isError)){
+    assert.equal(event.receipt.outcome,'argument_validation');
+    assert.equal(JSON.parse(event.text).executed,false);
+  }
+});
+
+test('a relay ignoring the focused tool list cannot sneak in a second execution or loop on unknown tools',async t=>{
+  const effects:string[]=[];
+  const r=await run(t,localTools(effects),(_body,i)=>i===1?replyCalls(call('bad','alpha',{})):
+    i===2?replyCalls(call('first','alpha',{time:1}),call('extra','beta',{time:2})):
+      replyCalls(call('unknown'+i,'unregistered',{})));
+  assert.deepEqual(effects,[]);
+  assert.equal(r.requests.length,3);assert.equal(r.result.settlementReason,'tool_arguments_exhausted');
+  assert.deepEqual(r.receipts.map(m=>JSON.parse((m.content[0] as any).text).attempt),[1,2,2,3]);
+});
+
+test('when permission changes, a missing correction target cannot block other tools',async t=>{
+  const effects:string[]=[];
+  let revoked=false;
+  const r=await run(t,localTools(effects),(_body,i)=>{
+    if(i===1){revoked=true;return replyCalls(call('bad','alpha',{}));}
+    return i===2?replyCalls(call('ok','beta',{time:2})):done;
+  },{toolAuthorizationGuard:async name=>{if(name==='alpha'&&revoked)throw new Error('revoked');}});
+  assert.deepEqual(r.requests[1].tools.map((x:any)=>x.function.name).sort(),['beta','gamma']);
+  assert.deepEqual(effects,['ok']);
+});
+
+test('PI cannot coerce null or booleans through a referenced number before authorization',async t=>{
+  const effects:unknown[]=[],authorized:string[]=[];
+  const tool=defineTool({name:'fixture_number',label:'Fixture',description:'Data only',
+    parameters:{...schema,properties:{time:{$ref:'#/$defs/time'},note:{type:'string'}},$defs:{time:{type:'number'}}},
+    prepareArguments(input){return input;},
+    async execute(_id,input){effects.push(input);return {content:[],details:{}};}});
+  const r=await run(t,[tool],(_body,i)=>i<=3?replyCalls(call('test'+i,tool.name,{time:[true,null,4][i-1],note:null})):done,
+    {guard:async event=>{authorized.push(event.toolCallId);return {block:false};}});
+  assert.deepEqual(authorized,['test3']);
+  assert.deepEqual(effects,[{time:4}]);
+  assert.deepEqual(r.receipts.map(m=>m.isError),[true,true,false]);
+});

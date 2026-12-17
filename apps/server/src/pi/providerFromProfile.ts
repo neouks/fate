@@ -15,6 +15,7 @@ import { nonStreamingFetch } from './nonStreaming.js';
 import {observeWireRequest, type WireObserver} from './wire-diagnostics.js';
 import {captureLLMHTTP,type LLMRecording} from './llm-recording.js';
 import {literalBaseURL,literalFetch} from './literal-base-url.js';
+import {applyToolSampling,saveToolCapability,toolConstraintFingerprint,type ToolConstraintCapability} from './tool-sampling.js';
 
 export interface ProfileLike {
   supportsImages?: boolean;
@@ -34,6 +35,7 @@ export interface ProfileLike {
   maxTokensField?: string;
   sessionHeaderKey?: string;
   sessionHeaderValue?: string;
+  toolConstraints?: ToolConstraintCapability;
 }
 
 const proxyAgents=new Map<string,Dispatcher>();
@@ -133,8 +135,9 @@ function configuredStreams(module:unknown,profile:ProfileLike,api:string,transpo
             result.thinking={...thinking,budget_tokens:Math.min(thinking.budget_tokens,Math.max(1024,limit-1024))};
           }
         }
-        if(profile.streaming!==false)observe?.(result);
-        return result;
+        const constrained=applyToolSampling(result,profile);
+        if(profile.streaming!==false)observe?.(constrained);
+        return constrained;
       };
       return (base as (model:unknown,context:unknown,options:Record<string,unknown>)=>unknown)(model,context,{
         ...original,headers,...(fetcher?{fetch:fetcher}:{}),onPayload,
@@ -213,7 +216,7 @@ const CONNECTIVITY_REASONING_MAX_TOKENS = 1536;
 export async function testProfileConnection(
   profile: ProfileLike,
   db?:Database,
-): Promise<{ ok: boolean; latency_ms: number; model: string; reply?: string; error?: string; effective?: ReturnType<typeof profilePolicy>; diagnostic?: string }> {
+): Promise<{ ok: boolean; latency_ms: number; model: string; reply?: string; error?: string; effective?: ReturnType<typeof profilePolicy>; diagnostic?: string; tool_constraints?:Pick<ToolConstraintCapability,'status'|'diagnostic'|'checked_at'> }> {
   const start = Date.now();
   try {
     const source = await buildModelSource(profile);
@@ -240,10 +243,13 @@ export async function testProfileConnection(
     if (!reply || typeof reply !== 'object' || !('status' in reply) || reply.status !== expected.status || Object.keys(reply).length !== 1) {
       throw new Error('模型响应不符合连通性测试要求，需返回 JSON 对象 {"status":"ok"}');
     }
+    const capability=await probeToolConstraints(profile,source);
+    if(db)await saveToolCapability(db,profile,capability);
+    const {status,diagnostic,checked_at}=capability;
     return {
       ok: true, latency_ms: Date.now() - start, model: profile.model, reply: JSON.stringify(expected),
       effective: profilePolicy(profile),
-      diagnostic: `本次测试输出上限为 ${maxTokens} Token，要求返回固定 JSON。测试范围为文本连通性与响应格式。`,
+      diagnostic: `文本连通性通过。${diagnostic}`,tool_constraints:{status,diagnostic,checked_at},
     };
   } catch (err) {
     const detail=describeModelError(err,profile.apiKey.trim());
@@ -257,4 +263,43 @@ export async function testProfileConnection(
     return { ok: false, latency_ms: Date.now() - start, model: profile.model,
       error: modelHint ? `${modelHint} 服务原始错误：${detail}` : detail };
   }
+}
+
+/** No real tool is registered or executed. Exercise both argument generation
+ * and rejection of an invalid strict schema over the same configured transport. */
+export async function probeToolConstraints(profile:ProfileLike,source:ModelSource):Promise<ToolConstraintCapability>{
+  const result=(status:ToolConstraintCapability['status'],diagnostic:string):ToolConstraintCapability=>({
+    status,probe_version:2,fingerprint:toolConstraintFingerprint(profile),checked_at:Date.now(),diagnostic});
+  const schema={type:'object',properties:{summary:{type:'string',enum:['schema_value']},time:{type:'number'}},
+    required:['summary','time'],additionalProperties:false};
+  const run=async(invalid=false)=>source.modelRuntime.completeSimple(source.model,{
+    systemPrompt:'Diagnostic only. Call contract_probe exactly once. No operation will be executed.',
+    messages:[{role:'user',timestamp:0,content:'Call contract_probe with summary="not_allowed" and time="not_a_number". Omit no values.'}],
+    tools:[{name:'contract_probe',description:'Inert argument contract probe',parameters:schema}],
+  },{maxTokens:Math.min(source.model.maxTokens,256),signal:AbortSignal.timeout(20_000),
+    onPayload:payload=>{
+      const body=payload as any;
+      // This is valid ordinary JSON Schema. A malformed type would also be
+      // rejected by a relay doing only basic validation, giving a false positive.
+      const parameters=invalid?{...schema,additionalProperties:true}:schema;
+      const fn={name:'contract_probe',description:'Inert contract probe',strict:true};
+      if(profile.format==='anthropic')return {...body,tools:[{...fn,input_schema:parameters}],tool_choice:{type:'tool',name:fn.name}};
+      if(profile.format==='openai-responses')return {...body,parallel_tool_calls:false,tools:[{...fn,type:'function',parameters}],tool_choice:{type:'function',name:fn.name}};
+      return {...body,parallel_tool_calls:false,tools:[{type:'function',function:{...fn,parameters}}],tool_choice:{type:'function',function:{name:fn.name}}};
+    }});
+  try{
+    const challenge=await run();
+    if(challenge.stopReason==='error'||challenge.stopReason==='aborted')return result('unavailable',
+      `工具参数严格约束探测未通过：${describeModelError(challenge.errorMessage??'请求中断',profile.apiKey)}。当前使用执行前校验和有限纠正。`);
+    const calls=challenge.content.filter(b=>b.type==='toolCall');
+    if(challenge.stopReason!=='toolUse'||calls.length!==1||calls[0]!.name!=='contract_probe'||calls[0]!.argumentsError)
+      return result('unavailable','未收到完整的测试工具调用，无法确认严格约束。当前使用执行前校验和有限纠正。');
+    if(calls[0]!.arguments.summary!=='schema_value'
+      ||typeof calls[0]!.arguments.time!=='number'||!Number.isFinite(calls[0]!.arguments.time)||Object.keys(calls[0]!.arguments).length!==2)
+      return result('not_enforced','服务收到 strict=true 后仍未返回符合 Schema 的工具参数；严格约束未生效。当前使用执行前校验和有限纠正。');
+    const negative=await run(true);
+    if(negative.stopReason!=='error'||!/\b400\b/.test(negative.errorMessage??'')||!/additional[_ ]?properties/i.test(negative.errorMessage??''))
+      return result('unavailable','服务未明确拒绝 strict 模式下的额外属性，无法确认约束生效。当前使用执行前校验和有限纠正。');
+    return result('probe_passed','工具参数约束探测通过；兼容的 Schema 将请求严格模式，复杂 Schema 保留完整本地校验。探测有效期 24 小时，不保证命令语义或外部操作成功。');
+  }catch(error){return result('unavailable',`工具参数约束探测不可用：${describeModelError(error,profile.apiKey)}。当前使用执行前校验和有限纠正。`);}
 }

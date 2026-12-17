@@ -70,13 +70,14 @@ const EFFORT_LEVELS: { value: string; label: string }[] = [
 
 type ModelCheck =
   | { state: "queued" | "checking" }
-  | { state: "available"; latency?: number }
+  | { state: "available"; latency?: number; constraints?:{status:string;diagnostic:string} }
   | { state: "unavailable"; error: string };
 
 function ConfigurationStatus({ profile, check }: { profile: LLMProfile; check?: ModelCheck }) {
   if (!check) return <Badge variant="outline">{profile.api_key_hint ? "已配置" : "未配置 Key"}</Badge>;
   if (check.state === "available") {
-    return <Badge variant="success">可用{check.latency != null && ` · ${check.latency} ms`}</Badge>;
+    return <Badge variant={check.constraints?.status==='probe_passed'?'success':'warning'}
+      title={check.constraints?.diagnostic}>文本可用{check.latency != null && ` · ${check.latency} ms`}</Badge>;
   }
   if (check.state === "unavailable") return <Badge variant="destructive">不可用</Badge>;
   return check.state === "checking"
@@ -121,7 +122,7 @@ function useModelChecks() {
           const result = await api.testSavedLLM(id, signal);
           if (controller.signal.aborted) return;
           update(id, result.ok
-            ? { state: "available", latency: result.latency_ms }
+            ? { state: "available", latency: result.latency_ms, constraints:result.tool_constraints }
             : { state: "unavailable", error: result.error || "模型未通过连接测试" });
         } catch (error) {
           if (controller.signal.aborted) return;
@@ -452,8 +453,9 @@ function ProfileSheet({
       );
       // 回复内容一并展示：看得见模型确实说了话，才算和会话里跑通是一回事。
       if (r.ok)
-        toast.success(`连接成功 · ${r.latency_ms ?? "?"}ms · ${r.model ?? model}`, {
-          description: `文本连通性通过；不代表限速、候补、图片或完整窗口已验证。${r.reply ? `回复：${r.reply}` : ""}`,
+        (r.tool_constraints?.status==='probe_passed'?toast.success:toast.warning)(`连接成功 · ${r.latency_ms ?? "?"}ms · ${r.model ?? model}`, {
+          description: r.diagnostic??`文本连通性通过；工具参数约束尚未验证。${r.reply ? `回复：${r.reply}` : ""}`,
+          duration:12000,
         });
       else toast.error(`连接失败：${r.error ?? "未知"}`);
     } catch (e) {
@@ -830,7 +832,7 @@ function ProfileSheet({
           <Button variant="outline" onClick={previewConfiguration}>预览实际配置</Button>
           <Button variant="outline" onClick={testConnection} disabled={testing}>
             {testing ? <Loader2Icon className="animate-spin" /> : <PlugZapIcon />}
-            {testing ? "测试中…" : "测试连接"}
+            {testing ? "测试中…" : "测试连接与工具约束"}
           </Button>
           <Button onClick={save} disabled={saving} className="flex-1">
             {saving && <Loader2Icon className="animate-spin" />}
@@ -1011,6 +1013,11 @@ export default function LLMPage() {
                     {failed && (
                       <p className="line-clamp-2 pl-6 text-destructive text-xs wrap-anywhere" title={check.error}>
                         {check.error}
+                      </p>
+                    )}
+                    {check?.state==='available'&&check.constraints&&(
+                      <p className="line-clamp-2 pl-6 text-muted-foreground text-xs wrap-anywhere" title={check.constraints.diagnostic}>
+                        {check.constraints.diagnostic}
                       </p>
                     )}
                     <div className="mt-auto flex gap-2 pt-1">

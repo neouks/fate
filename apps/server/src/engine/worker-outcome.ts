@@ -6,6 +6,7 @@ import {OperationUncertainError,operationReviewMessage,pendingWorkerOperations} 
 import {TOKEN_LIMIT_REACHED, TOKEN_USAGE_UNCERTAIN, UNSETTLED_WORKER_USAGE} from '../db/worker-token-budget.js';
 
 const failures={
+  tool_arguments_exhausted:['工具参数纠正次数已用尽','检查未执行回执中的字段和类型，并核对模型配置的工具约束测试结果。'],
   model_quota:['模型服务余额或额度不足','检查当前模型账户余额、可用额度和配额重置时间。'],
   model_auth:['模型服务认证或授权失败','核对 API Key 和该账户的模型访问权限。'],
   model_config:['模型配置缺失或不可用','检查 Worker 绑定的模型、服务地址、协议和密钥配置。'],

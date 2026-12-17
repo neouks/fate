@@ -36,6 +36,10 @@ test('stop receipt carries specific evidence change and redacted bounded detail 
   assert.match(receipt.diagnostic.title,/版本已变化/);
   assert.match(receipt.diagnostic.detail!,/#42.*v1 → v2/);
   assert.match(receipt.diagnostic.advice!,/核对/);
+  const invalid=await workerStopReceipt(db,1,node,'tool_arguments_exhausted','turn','record_fact 参数纠正未通过',[]);
+  assert.ok(workerStopIsError(invalid.reason));
+  assert.match(invalid.diagnostic.title,/参数纠正/);
+  assert.doesNotMatch(invalid.summary,/连续失败/);
   const request=await workerStopReceipt(db,1,node,'compaction_error','turn','会话压缩失败：摘要模型请求失败。HTTP 402',[]);
   assert.match(request.diagnostic.title,/会话压缩失败.*余额/);
   const text=diagnosticText('Bearer hidden1 https://user:hidden2@local/?api_key=hidden3&token=hidden4 {"password":"hidden5"} sk-hidden6 '+'a'.repeat(3000));

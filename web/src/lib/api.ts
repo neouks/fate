@@ -247,7 +247,7 @@ export const api = {
       category_id: input.categoryId ?? null,
       description: input.description,
       goal: input.goal,
-      command_gate_mode: input.commandGateMode ?? "block",
+      command_gate_mode: input.commandGateMode ?? "off",
       goal_operator: input.goalOperator ?? "AND",
       llm_profile_ids: input.llmProfileIds ?? [],
       source_task_ids: input.sourceTaskIds ?? [],
@@ -875,7 +875,7 @@ export const api = {
     context_window_k = 0,
   ) => post("/llm", { provider, model, base_url, proxy, api_key, rate_per_second, rate_per_minute, context_window_k }),
   testSavedLLM: (id: string, signal: AbortSignal) =>
-    http<{ ok: boolean; error?: string; latency_ms?: number }>("/llm/test", {
+    http<{ ok: boolean; error?: string; latency_ms?: number; tool_constraints?:{status:string;diagnostic:string} }>("/llm/test", {
       method: "POST",
       body: JSON.stringify({ profile_id: Number(id) }),
       signal,
@@ -894,7 +894,7 @@ export const api = {
     options: {context_window_k?:number;max_tokens?:number;detected_max_tokens?:number;max_tokens_field?:string;supports_images?:boolean} = {},
   ) =>
     // reply = 模型实际回复(已截断);一个字都不回的配置后端直接判失败
-    post<{ ok: boolean; error?: string; latency_ms?: number; model?: string; reply?: string }>("/llm/test", {
+    post<{ ok: boolean; error?: string; latency_ms?: number; model?: string; reply?: string; diagnostic?:string; tool_constraints?:{status:string;diagnostic:string} }>("/llm/test", {
       provider,
       model,
       base_url,

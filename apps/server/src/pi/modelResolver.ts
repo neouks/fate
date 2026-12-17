@@ -9,6 +9,7 @@ import type { LLMProfile } from '../db/platform.js';
 import type { ModelResolver } from '../engine/engine.js';
 import type { ModelSource } from '../agent/roles.js';
 import { buildModelSource } from './providerFromProfile.js';
+import {readToolCapability} from './tool-sampling.js';
 import {meterProvider,type CompactionObserver} from './usage-meter.js';
 import {USAGE_STORAGE_ERROR} from './usage-outbox.js';
 import type {UsageScope} from '../db/usage-ledger.js';
@@ -80,7 +81,8 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
   const summaryCooldowns=new Map<string,{until:number}>();
   const sourceFor=async(profile:LLMProfile,taskID:number,role:string,conversationID?:number)=>{
     const headerSession=conversationID?`conversation:${conversationID}`:`task:${taskID||'platform'}:${role}`;
-    const scopedProfile={...profile,sessionHeaderValue:profile.sessionHeaderKey?headerSession:undefined};
+    const scopedProfile={...profile,sessionHeaderValue:profile.sessionHeaderKey?headerSession:undefined,
+      toolConstraints:await readToolCapability(db,profile)};
     const key=createHash('sha256').update(JSON.stringify(scopedProfile)).digest('hex');
     let source=cache.get(key);
     if(!source){if(cache.size>=32)cache.clear();source=build(scopedProfile);cache.set(key,source);source.catch(()=>cache.delete(key));}

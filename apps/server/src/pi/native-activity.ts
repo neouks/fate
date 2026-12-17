@@ -58,5 +58,7 @@ export function nativeToolActivities(message:any,assistant:any,runtime:string,se
  if(!call)throw new Error('Native tool result has no matching original call; source retained');
  const texts=(message.content??[]).filter((b:any)=>b.type==='text').map((b:any)=>b.text);
  return [withNativeActivity({kind:'tool_start',toolCallId:call.id,toolName:call.name,args:call.arguments,custom_tool_calls:customToolCalls},runtime,sequence),
-  withNativeActivity({kind:'tool_end',toolCallId:call.id,toolName:call.name,isError:!!message.isError,text:texts.length?texts.join('\n'):undefined},runtime,sequence)];
+  withNativeActivity({kind:'tool_end',toolCallId:call.id,toolName:call.name,isError:!!message.isError,
+    ...(message.isError&&message.details?.outcome==='argument_validation'?{receipt:{outcome:'argument_validation'}}:{}),
+    text:texts.length?texts.join('\n'):undefined},runtime,sequence)];
 }

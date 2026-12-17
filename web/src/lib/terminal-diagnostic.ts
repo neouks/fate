@@ -51,6 +51,7 @@ function toolDomainFailureLabel(toolName: string, text: string) {
 export function toolFailureLabel(result: Activity | undefined, toolName: string) {
   if (!result?.is_error) return undefined;
   const receipt = result.metadata?.tool_receipt;
+  if (receipt?.outcome === 'argument_validation') return '参数校验未通过，未执行';
   if (receipt?.outcome === 'operation_uncertain') {
     if (receipt.phase === 'receipt_persistence') return '已返回，保存失败';
     if (receipt.phase === 'before_execution') return '执行前中断';

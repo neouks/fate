@@ -1,6 +1,8 @@
 import {classifyCustomToolCalls,type CustomToolIdentity,type CustomToolCall} from './custom-tool-usage.js';
 import {toolAllowedInSession} from '../agent/tool-registry.js';
 import {toolFailureLimit} from './tool-failure-policy.js';
+import {ARGUMENT_RECOVERY_ENTRY,focusToolCorrection,ToolArgumentRecovery,trackPreparedArguments} from './tool-argument-recovery.js';
+import type {ToolCall} from '@earendil-works/pi-ai';
 import {SDK_NATIVE_TOOLS,nativeToolRejection} from '../agent/native-tools.js';
 import {webAccessLifecycle} from '../search/web-access-host.js';
 import {WORKER_FACT_GUIDANCE} from '../agent/worker-fact-policy.js';
@@ -92,10 +94,11 @@ export interface RunnerModelPolicy {
 export interface ToolGuardDecision {
 	block: boolean;
 	reason?: string;
+  outcome?: 'gate_blocked';
   /** A durable prerequisite changed: restrict tools and allow only a bounded writeback phase. */
   settle?: GuardSettlementReason;
 }
-export type GuardSettlementReason = 'basis_changed' | 'basis_unavailable' | 'tool_retries_exhausted';
+export type GuardSettlementReason = 'basis_changed' | 'basis_unavailable' | 'tool_retries_exhausted' | 'tool_arguments_exhausted';
 
 /** 一次工具调用的门控上下文 */
 export interface ToolGuardContext {
@@ -347,6 +350,13 @@ export class AgentRunner {
       activityDelivery.emit(() => opts.onActivity?.({kind:'host_status',phase:'closing',text:tokenClosingPrompt}));
     };
     const correction={pending:false,resuming:false,aborting:undefined as Promise<void>|undefined};
+    const argumentRecovery=new ToolArgumentRecovery();
+    const preparedArguments=trackPreparedArguments();
+    const argumentCalls=new Map<string,ToolCall>();
+    const validatedCalls=new Set<string>();
+    let focusedArgumentCorrection:string|undefined;
+    let invalidCorrection:string|undefined;
+    let invalidCorrectionReceipt:string|undefined;
     let invalidateNativeEntries=()=>{};
     const activityExtension: ExtensionFactory = api => {
       api.on('message_end', event => {
@@ -385,6 +395,30 @@ export class AgentRunner {
       context.abort();
     };
     const diagnosticsExtension: ExtensionFactory = api => {
+      const persistRecovery=()=>sessionManager.appendCustomEntry(ARGUMENT_RECOVERY_ENTRY,argumentRecovery.snapshot());
+      api.on('agent_start',()=>{
+        argumentCalls.clear();validatedCalls.clear();
+        focusedArgumentCorrection=undefined;
+        argumentRecovery.reset();
+        if(opts.platform?.role==='worker'||correction.resuming){
+          const entry=sessionManager.getBranch().findLast(item=>item.type==='custom'&&item.customType===ARGUMENT_RECOVERY_ENTRY);
+          if(entry?.type==='custom')argumentRecovery.restore(entry.data);
+        }else if(sessionManager.getBranch().findLast(item=>item.type==='custom'&&item.customType===ARGUMENT_RECOVERY_ENTRY))
+          persistRecovery();
+      });
+      api.on('tool_call',event=>{
+        // This SDK hook is reached only AFTER preparation and schema validation.
+        // An external tool's error text must never be mistaken for preflight failure.
+        if(event.parentToolCallId)return;
+        if(invalidCorrection)return {block:true,reason:invalidCorrection,terminate:false};
+        const call=argumentCalls.get(event.toolCallId);
+        const definition=session.getToolDefinition(event.toolName);
+        if(call&&definition){
+          const issue=preparedArguments.issue(call.arguments,event.input,definition);
+          if(issue)return {block:true,reason:issue,terminate:false};
+        }
+        validatedCalls.add(event.toolCallId);
+      });
       let failure:ReturnType<typeof summaryFailure>;
       let tokensBefore=0;
       let lengthCooldownUntil=0;
@@ -591,12 +625,44 @@ export class AgentRunner {
           return {messages:event.messages};
         }
       });
-      api.on('message_end', event => {
+      api.on('message_end', (event,context) => {
         const message=event.message;
-        if(message.role!=='toolResult'||!message.isError)return;
+        if(message.role==='assistant'){
+          argumentCalls.clear();validatedCalls.clear();
+          invalidCorrectionReceipt=undefined;
+          const calls=message.content.filter(block=>block.type==='toolCall');
+          for(const call of calls)argumentCalls.set(call.id,call);
+          invalidCorrection=focusedArgumentCorrection&&!closing.active&&calls.length&&
+            (calls.length!==1||calls[0]!.name!==focusedArgumentCorrection)
+            ?`本轮只允许一次 ${focusedArgumentCorrection} 调用，整组未执行。`:undefined;
+          return;
+        }
+        if(message.role!=='toolResult')return;
+        // A successful sibling in the original batch is not a correction.
+        if(validatedCalls.has(message.toolCallId)&&message.toolName===focusedArgumentCorrection){
+          argumentRecovery.resolve(message.toolName);
+          persistRecovery();
+        }
+        if(!message.isError)return;
         const original=toolResultText(message);
         let text=closingToolError(message.toolName,original,closing,opts.settlementTools);
-        if(original?.includes('was not executed: the response hit the output token limit'))
+        const call=argumentCalls.get(message.toolCallId);
+        const target=invalidCorrection?focusedArgumentCorrection!:message.toolName;
+        const schema=session.getToolDefinition(target)?.parameters;
+        if(call&&schema&&!validatedCalls.has(message.toolCallId)&&original&&!context.signal?.aborted&&!opts.signal?.aborted
+          &&!closing.active&&!original.includes('was not executed: the response hit the output token limit')
+          &&original!=='Operation aborted'&&(invalidCorrection||original!==`Tool ${message.toolName} not found`)){
+          if(!invalidCorrectionReceipt){
+            const failure=argumentRecovery.reject(target,schema,invalidCorrection??original,!invalidCorrection&&!!call.argumentsError);
+            persistRecovery();
+            text=failure.text;
+            if(invalidCorrection)invalidCorrectionReceipt=text;
+            activityDelivery.emit(()=>opts.onActivity?.({kind:'host_status',phase:'tool_argument_correction',
+              text:`工具 ${target} 的参数校验未通过，本次未执行。${failure.exhausted?'纠正次数已耗尽，准备收尾。':'已向模型返回字段约束，纠正计入原请求预算。'}`}));
+          }else text=invalidCorrectionReceipt;
+          return {message:{...message,details:{outcome:'argument_validation'},content:[{type:'text' as const,text}]}};
+        }
+        if(!validatedCalls.has(message.toolCallId)&&original?.includes('was not executed: the response hit the output token limit'))
           text=JSON.stringify({error_code:'TOOL_OUTPUT_TRUNCATED',executed:false,error:original,
             recovery:'本次模型输出被截断，同一响应中的工具均未执行，并非工具本身执行失败。下一次只发一个必要工具，使用简短完整参数，不重发整组长调用；todo_write 只改状态时用 updates/version。思考与工具参数可能共用输出上限，缩短本轮内容，不猜补被截断的数据。',
             ...(closing.active?{closing_rule:CLOSING_RULE}:{})});
@@ -606,7 +672,20 @@ export class AgentRunner {
         if(finalResponse.done){context.abort();return event.payload;}
         if(hostContextFailure.error||compactionHealth.error){context.abort();return event.payload;}
         if(closing.active)enterClosing();
-        const payload=opts.contextLayout?orderTools(compactWireToolDeclarations(event.payload)):event.payload;
+        // Only restrict execution when the current wire request actually
+        // declares the tool. Revocation or a changed loadout can remove it.
+        let focused=event.payload;
+        focusedArgumentCorrection=undefined;
+        if(!closing.active&&Array.isArray((event.payload as {tools?:unknown}|null)?.tools)){
+          while(argumentRecovery.pending){
+            const name=argumentRecovery.pending;
+            focused=focusToolCorrection(event.payload,name);
+            if(focused!==event.payload){focusedArgumentCorrection=name;break;}
+            argumentRecovery.resolve(name);
+            persistRecovery();
+          }
+        }
+        const payload=opts.contextLayout?orderTools(compactWireToolDeclarations(focused)):focused;
         await opts.onRequestSize?.(requestSize(payload));
         return payload;
       });
@@ -645,6 +724,9 @@ export class AgentRunner {
 			});
 		};
 
+    // PI turns a pre-execution refusal into an ordinary error without details.
+    // Keep its ID only for this turn. Never classify errors by model-visible text.
+    const gateDenials=new Set<string>();
 		const guardExtension: ExtensionFactory | undefined = opts.toolAllowlist || opts.platform?.role==='planner' || opts.guard || opts.settlementTools || opts.stopWhen
 			? (pi) => {
 					pi.on('tool_call', async (event, context): Promise<ToolCallEventResult | undefined> => {
@@ -660,6 +742,7 @@ export class AgentRunner {
 							args: event.input as Record<string, unknown>,
 						});
 						if (decision?.block) {
+              if(decision.outcome==='gate_blocked')gateDenials.add(event.toolCallId);
               if(decision.settle&&!closing.control){
                 closing.control={reason:decision.settle,prompt:decision.reason??'意图依据不可用，停止新探测并保存已有观察',
                   limit:turns+compactionHealth.requests+1+Math.max(1,opts.maxWrapupTurns??2),announced:false};
@@ -708,11 +791,29 @@ export class AgentRunner {
     let outputRecoveryUsed=false;
     const failedCalls = new Map<string,{name:string;count:number}>();
     const worker = opts.platform?.role === 'worker';
+    const closeArgumentFailures=(context:{abort():void})=>{
+      const argumentExhaustion=argumentRecovery.exhaustedTool;
+      if(!argumentExhaustion||closing.control||closing.active)return false;
+      const text=`工具 ${argumentExhaustion} 的参数纠正预算已耗尽（同一契约最多 3 次，累计最多 6 次）；其他工具成功不会清零。无效调用均未执行。停止新操作，保存已有观察并说明缺失信息或模型服务的参数约束问题。`;
+      activityDelivery.emit(()=>opts.onActivity?.({kind:'host_status',phase:'tool_arguments_exhausted',text}));
+      closing.control={reason:'tool_arguments_exhausted',prompt:text,
+        limit:turns+compactionHealth.requests+Math.max(1,opts.maxWrapupTurns??2),announced:false,excludedTool:argumentExhaustion};
+      if(!worker||!opts.settlementTools){context.abort();return true;}
+      enterClosing();return false;
+    };
 		const budgetExtension: ExtensionFactory = (pi) => {
       enterClosing=()=>{if(!closing.active)clearWorkerQueue();closing.active=true;if(opts.settlementTools)pi.setActiveTools(pi.getAllTools().map(tool=>tool.name)
         .filter(name=>permitted(name) && opts.settlementTools!.includes(name) && name!==closing.control?.excludedTool));};
       pi.on('agent_start', () => { if(!correction.resuming){rejectedIntentTurns = 0; consecutiveWorkerToolFailures = 0; failedCalls.clear();} });
+      pi.on('tool_execution_end',event=>{
+        if(!event.isError)return;
+        // Template expansion and HTTP redirects can be refused inside execute().
+        if(event.result?.details?.outcome==='gate_blocked')gateDenials.add(event.toolCallId);
+        if(event.parentToolCallId&&gateDenials.has(event.toolCallId))gateDenials.add(event.parentToolCallId);
+      });
       pi.on('turn_start',(_event,context)=>{
+        gateDenials.clear();
+        if(closeArgumentFailures(context))return;
         if(turns+compactionHealth.requests>=requestLimit()){
           if(!closing.control && !tokenClosingPrompt)closing.reason='turn_limit';context.abort();
         }
@@ -748,7 +849,9 @@ export class AgentRunner {
         }
         // Cancellation is control input, not a repeated tool failure. Keep prior guards.
         if(correction.pending)return;
-        const intentResults = _event.toolResults.filter(result => result.toolName === 'add_intent');
+        if(closeArgumentFailures(context))return;
+        const executionResults=_event.toolResults.filter(result=>!result.isError||!gateDenials.has(result.toolCallId));
+        const intentResults = executionResults.filter(result => result.toolName === 'add_intent');
         const intentSucceeded = intentResults.some(result => !result.isError);
         if (intentSucceeded) {
           rejectedIntentTurns = 0;
@@ -759,7 +862,7 @@ export class AgentRunner {
           : new Map();
         const newFailures = new Map<string,{name:string;count:number}>();
         let repeatedTool: {name:string; denied:boolean} | undefined;
-        for (const result of _event.toolResults) {
+        for (const result of executionResults) {
           if (worker) {
             consecutiveWorkerToolFailures = result.isError ? consecutiveWorkerToolFailures + 1 : 0;
             if(consecutiveWorkerToolFailures===11)repeatedTool={name:result.toolName,denied:false};
@@ -851,7 +954,7 @@ export class AgentRunner {
 				(e): e is ExtensionFactory => typeof e === 'function',
 			).map(factory=>wrapRegisteredTools(opts.toolAllowlist||opts.platform?.role==='planner'?restrictRegisteredTools(factory,permitted):factory,tool=>{
         const wrapped=opts.wrapExecutionTool?.(tool)??tool;
-        return {...wrapped,exposure:tool.exposure??'direct'};
+        return preparedArguments.wrap({...wrapped,exposure:tool.exposure??'direct'});
       })),
 			noSkills: true, // Only the explicitly bound platform Skills below; no cwd/global discovery.
 			skillsOverride: opts.skillsDir
@@ -890,7 +993,7 @@ export class AgentRunner {
 			resourceLoader: loader,
 			tools:undefined,
       excludeTools:SDK_NATIVE_TOOLS.filter(name=>nativeToolRejection(opts.platform?.role,name,opts.platform?opts.platform.taskID>0:true)||opts.toolAllowlist&&!permitted(name)),
-			customTools:(opts.toolAllowlist?customTools.filter(t=>permitted(t.name)):customTools).map(t=>opts.wrapExecutionTool?.(t)??t),
+			customTools:(opts.toolAllowlist?customTools.filter(t=>permitted(t.name)):customTools).map(t=>preparedArguments.wrap(opts.wrapExecutionTool?.(t)??t)),
 		});
 
 		const runner = new AgentRunner(session, opts, activityDelivery);
@@ -1054,7 +1157,7 @@ export class AgentRunner {
 					if (u) {
 						this.emitActivity({ kind: 'usage', input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite });
 					}
-        }else if(event.message.role==='toolResult'&&this.opts.nativeActivityRuntime){
+        }else if(event.message.role==='toolResult'){
           // Native message_end follows result extensions. Hash this authoritative
           // text, not the earlier tool event before extension transformations.
           const m=event.message;
@@ -1072,7 +1175,7 @@ export class AgentRunner {
 				},event.parentToolCallId);
 				break;
 			case 'tool_execution_end':
-        if(this.opts.nativeActivityRuntime&& !('parentToolCallId' in event&&event.parentToolCallId)){this.nativeToolDurations.set(event.toolCallId,event.durationMs);break;}
+        if(!event.parentToolCallId){this.nativeToolDurations.set(event.toolCallId,event.durationMs);break;}
 				this.emitActivity({
 					kind: 'tool_end',
 					toolCallId: event.toolCallId,
@@ -1368,7 +1471,7 @@ function toolReceipt(result:unknown){
     return {outcome:d.outcome,operation_id:d.operation_id,
       phase:d.phase==='receipt_persistence'||d.phase==='before_execution'||d.phase==='tool_execution'?d.phase:'unknown',
       timeout:d.reason==='tool_timeout'};
-  if(d.outcome==='timeout'||d.outcome==='edit_precondition_failed'||d.outcome==='steering_cancelled')
+  if(d.outcome==='argument_validation'||d.outcome==='timeout'||d.outcome==='edit_precondition_failed'||d.outcome==='steering_cancelled')
     return {outcome:d.outcome};
 }
 

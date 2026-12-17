@@ -1,4 +1,5 @@
 import { createHash, randomBytes, createHmac } from 'node:crypto';
+import {toolSamplingDiagnostics} from './tool-sampling.js';
 
 export const observeWireRequest = Symbol('observe final provider payload');
 export type WireObserver = (payload: unknown) => void;
@@ -79,6 +80,7 @@ export function createWireDiagnostics() {
       messages: compare(current.messages, prior?.messages),
       payload_bytes: Buffer.byteLength(JSON.stringify(body)),
       max_output_tokens: body.max_tokens ?? body.max_completion_tokens ?? body.max_output_tokens ?? null,
+      tool_constraints:toolSamplingDiagnostics(body),
       tool_result_bytes: toolResultBytes,
       ...(Array.isArray(body.messages)?{tool_result_blocks:toolResults,unpaired_tool_result_blocks:unpairedToolResults}:{}),
       reasoning_replay_bytes: reasoningBytes,
