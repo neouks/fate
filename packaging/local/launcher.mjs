@@ -9,6 +9,7 @@ import {linkBuildModules,prepareWorkspace} from './workspace.mjs';
 import {prepareLocalDefaults} from './defaults.mjs';
 import {runCommand as run} from './process-runner.mjs';
 import {acquireDeploymentLock} from './deployment-lock.mjs';
+import {ensureLinuxBuildTools} from './linux-build-tools.mjs';
 import {userConfigDir} from './dependency-cache.mjs';
 import {buildCachedWeb,publishBuild,recoverBuild,recoverWebOutput,stageWebOutput} from './build-transaction.mjs';
 import {createServer} from 'node:net';
@@ -98,6 +99,7 @@ async function ensureDependencies(label, directory, files, modules, installedLoc
     console.log(`已核对${label}依赖版本与安装记录，复用已安装依赖。`);
     return;
   }
+  if (directory === server) await ensureLinuxBuildTools(run);
   console.log(`${label}依赖与锁文件记录不一致，正在重新安装…`);
   function verify() {
     const snapshot=dependencySnapshot(directory,installedLock);

@@ -10,6 +10,8 @@
 | Linux x64 / ARM64 | Python 3.8+、PostgreSQL 16+、Bash；node-pty 在 Linux 本地安装时需要 make 和 C++ 编译器，例如 Debian/Ubuntu 的 `build-essential`。Chromium 还需要对应发行版的系统共享库。 |
 | macOS x64 / ARM64 | Python 3.8+、PostgreSQL 16+；原生依赖优先使用对应架构的预编译文件，无法使用时需安装 Xcode Command Line Tools。 |
 
+Linux 本地部署和在线更新在安装后端依赖前会检查 `node-pty` 所需的编译工具。缺少工具时，启动器会通过系统包管理器安装并复查，然后继续构建。普通用户通过 `sudo` 安装，交互终端按系统要求输入密码。无人值守的部署需要以管理员权限运行，或由管理员预先配置允许相应命令的免密码 sudo。复用已验证的依赖缓存时可直接构建或启动。
+
 启动器可下载 Node.js 22.19+，优先复用本机 Chrome/Edge，找不到时下载 Chromium。Alpine 等 musl 系统应先通过发行版包管理器安装 Node.js、npm、Chromium 和构建工具，官方 Node.js Linux 下载包面向 glibc。浏览器缺少共享库时需要安装 Playwright 要求的系统依赖；不支持其浏览器下载的发行版可通过 `FATE_BROWSER_EXECUTABLE_PATH` 指向本机兼容 Chromium。
 
 启动器把实际使用的 Python 绝对路径作为 `FATE_PYTHON_EXECUTABLE` 传给服务，并启用 UTF-8。在 Bash 中使用 `"$FATE_PYTHON_EXECUTABLE" script.py`，PowerShell 中使用 `& $env:FATE_PYTHON_EXECUTABLE script.py`。系统设置中显式配置的 Python 路径优先级更高。
