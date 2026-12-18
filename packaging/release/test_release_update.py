@@ -116,19 +116,20 @@ class ReleaseUpdateTest(unittest.TestCase):
                 result = {"OSType": "linux", "Architecture": "amd64"}
             elif "config" in command:
                 result = {"services": {"fate": {"image": image}}}
-            elif "pull" in command:
-                raise subprocess.CalledProcessError(1, command)
             elif "inspect" in command:
-                return subprocess.CompletedProcess(command, 1)
+                return subprocess.CompletedProcess(command, 1, stderr="Error: No such image")
             elif command[-1] == "version":
                 result = {}
             else:
                 self.fail(f"Unexpected Docker operation: {command}")
             return subprocess.CompletedProcess(command, 0, json.dumps(result))
 
-        with patch.object(deploy.subprocess, "run", side_effect=docker), patch.object(deploy.time, "sleep"):
-            with self.assertRaisesRegex(RuntimeError, "没有可用"):
+        with patch.object(deploy.subprocess, "run", side_effect=docker), \
+                patch.object(deploy, "pull_image", return_value="Error response from daemon: denied") as pull, \
+                patch.object(deploy.time, "sleep"):
+            with self.assertRaisesRegex(RuntimeError, "Error response from daemon: denied"):
                 updater.update_docker(root, dotenv, deploy.deploy, {})
+            self.assertEqual(pull.call_count, 2)
         self.assertEqual(dotenv.read_text(), original)
         updater.update_docker(root, dotenv, lambda *_: None, {})
         self.assertEqual(dotenv.read_text(), f"FATE_PORT=8080\nFATE_IMAGE={image}\n")

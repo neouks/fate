@@ -1,9 +1,11 @@
-"""Bounded, serialized deployment; never delete user volumes on failure."""
+"""Serialized deployment; never replace containers before their images are ready."""
 import os
 import json
+from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
 import subprocess
+import sys
 import time
 
 
@@ -76,6 +78,26 @@ def can_build_image(root, image):
     return image == prefix + manifest['version']
 
 
+def pull_image(command, root, env):
+    """Stream Compose output and keep the final diagnostic for failed pulls."""
+    tail = deque(maxlen=8)
+    with subprocess.Popen(command, cwd=root, env=env, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True, encoding='utf-8',
+                          errors='replace') as process:
+        try:
+            for line in process.stdout:
+                print(line, file=sys.stderr, end='', flush=True)
+                if line.strip():
+                    tail.append(line.rstrip())
+            status = process.wait()
+        except BaseException:
+            process.kill()
+            raise
+    if status:
+        return '\n'.join([f'Docker 退出码 {status}。', *tail])
+    return None
+
+
 def deploy(root, dotenv=None, env=None):
     root = Path(root).resolve()
     env = dict(os.environ if env is None else env)
@@ -117,15 +139,19 @@ def _deploy(root, dotenv, env):
     if legacy:
         print('检测到原有数据库配置，继续使用原 PostgreSQL 服务和数据卷。', flush=True)
 
-    def available(image, expected):
+    def image_check_error(image, expected):
         result = docker('image', 'inspect', image, check=False, capture_output=True, text=True)
         if result.returncode:
-            return False
+            return result.stderr.strip() or f'Docker 镜像检查退出码 {result.returncode}。'
         metadata = json.loads(result.stdout)[0]
         actual = normalize_platform(metadata['Os'] + '/' + metadata['Architecture'])
-        return actual == normalize_platform(expected)
+        if actual != normalize_platform(expected):
+            return f'本地镜像的平台是 {actual}，部署要求 {expected}。'
+        return None
 
     offline = env.get('FATE_DOCKER_OFFLINE', '').lower() in ('1', 'true', 'yes')
+    if not offline:
+        print('拉取期间会显示 Docker 进度，可按 Ctrl+C 取消。', flush=True)
 
     # Pull each service independently: an unavailable PostgreSQL image cannot be
     # masked by a successful Fate fallback. No container is replaced until all exist.
@@ -135,29 +161,36 @@ def _deploy(root, dotenv, env):
             raise RuntimeError(f'服务 {name} 缺少镜像名称。')
         expected = service.get('platform') or env.get('DOCKER_DEFAULT_PLATFORM') or host_platform
         print(f'正在准备 {name} 镜像：{image}（{expected}）…', flush=True)
-        pulled = False
+        pull_error = None
         for attempt in range(0 if offline else 2):
-            try:
-                run('pull', name, timeout=180)
-                pulled = True
+            pull_error = pull_image(['docker', *compose, 'pull', name], root, env)
+            if pull_error is None:
                 break
-            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-                if attempt == 0:
-                    print('拉取失败，2 秒后重试一次…', flush=True)
-                    time.sleep(2)
-        if available(image, expected):
-            if not pulled:
+            if attempt == 0:
+                print('拉取失败，2 秒后重试一次…', flush=True)
+                time.sleep(2)
+        check_error = image_check_error(image, expected)
+        if check_error is None:
+            if pull_error or offline:
                 print(f'复用本机架构匹配的镜像 {image}。', flush=True)
             continue
+        failure = f'服务 {name} 的镜像 {image}（{expected}）准备失败。'
+        if pull_error:
+            failure += f'\n镜像拉取失败。\n{pull_error}'
         if (not offline and env.get('FATE_DOCKER_UPDATE') != '1' and name == 'fate' and
                 can_build_image(root, image)):
-            print('没有可用的匹配镜像，正在用当前源码构建…', flush=True)
-            docker('build', '--platform', expected, '-f', str(root / 'packaging/docker/Dockerfile'),
-                   '-t', image, str(root), timeout=1800)
-            if available(image, expected):
+            print('正在尝试用当前源码构建镜像…', flush=True)
+            try:
+                docker('build', '--platform', expected, '-f', str(root / 'packaging/docker/Dockerfile'),
+                       '-t', image, str(root), timeout=1800)
+            except (OSError, subprocess.SubprocessError) as error:
+                raise RuntimeError(f'{failure}\n源码构建失败。{error}\n当前容器和数据卷尚未替换。') from error
+            check_error = image_check_error(image, expected)
+            if check_error is None:
                 continue
-        raise RuntimeError(f'服务 {name} 没有可用的 {expected} 镜像 {image}。请检查仓库访问，'
-                           '或用 docker load -i 导入对应架构的离线镜像；当前容器和数据卷尚未替换。')
+        if offline:
+            failure += '\n当前为离线模式。'
+        raise RuntimeError(f'{failure}\n本地镜像检查失败。\n{check_error}\n当前容器和数据卷尚未替换。')
 
     try:
         run('up', '--no-build', '--pull', 'never', '-d', '--wait', '--wait-timeout', '240', timeout=300)
