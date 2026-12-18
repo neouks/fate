@@ -41,7 +41,7 @@ export function registerSessionControls(app:FastifyInstance){
   if(t.conversationID)await app.engine.conversations.assertWritable(t.conversationID);
   if(t.mainSeg!==undefined){
    const last=await app.db.query('SELECT COALESCE(MAX(main_seg),0) n FROM activity WHERE exploration_id=$1',[t.expID]);
-   if(t.mainSeg<Number(last.rows[0]?.n??0))throw Object.assign(new Error('历史主 Agent 会话只读'),{statusCode:409});
+   if(t.mainSeg<Number(last.rows[0]?.n??0))throw Object.assign(new Error('历史 Main Agent 会话只读'),{statusCode:409});
   }
  }
  async function settings(t:Target){

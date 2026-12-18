@@ -1,4 +1,5 @@
 "use client";
+import { agentNameForRole } from "@/lib/agent-names";
 import * as React from "react";
 import { Bot } from "lucide-react";
 import { api } from "@/lib/api";
@@ -42,8 +43,8 @@ export function RelatedSessions({ taskId, visible = true, onSelect }: { taskId: 
       {rows.map((row) => (
         <Button key={row.id} variant="ghost" className="h-auto justify-start py-3" onClick={() => onSelect(row)}>
           <Bot />
-          <span className="min-w-0 flex-1 truncate text-left">{row.title || row.agent_name || row.agent_key}</span>
-          <span className="text-xs text-muted-foreground">{row.read_only ? "历史只读" : row.running ? "运行中" : row.agent_key}</span>
+          <span className="min-w-0 flex-1 truncate text-left">{row.title || row.agent_name || (agentNameForRole(row.agent_key) ?? row.agent_key)}</span>
+          <span className="text-xs text-muted-foreground">{row.read_only ? "历史只读" : row.running ? "运行中" : (agentNameForRole(row.agent_key) ?? row.agent_key)}</span>
         </Button>
       ))}
     </div>

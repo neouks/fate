@@ -1,8 +1,7 @@
-import type { AgentToolAccess, AgentToolAccessPatch } from "@/lib/types";
+import type { ResourceBindingMatrix } from "@/lib/types";
 
-type Tool = AgentToolAccess["tools"][number];
-export type Capability = "interactive_shell";
-const groups: Array<{ id: string; name: string; capability?: Capability; tools: Record<string, string> }> = [
+type Tool = ResourceBindingMatrix["resources"][number];
+const groups: Array<{ id: string; name: string; tools: Record<string, string> }> = [
   {
     id: "files",
     name: "文件与代码",
@@ -19,7 +18,6 @@ const groups: Array<{ id: string; name: string; capability?: Capability; tools: 
   {
     id: "shell",
     name: "交互式终端",
-    capability: "interactive_shell",
     tools: {
       shell_open: "打开终端",
       shell_send: "发送终端输入",
@@ -31,7 +29,7 @@ const groups: Array<{ id: string; name: string; capability?: Capability; tools: 
   {
     id: "search",
     name: "网络搜索",
-    tools: { web_search: "搜索网络", fetch_content: "获取网页内容", get_search_content: "读取搜索结果" },
+    tools: { web_search: "搜索公开网页" },
   },
   {
     id: "network",
@@ -44,7 +42,7 @@ const groups: Array<{ id: string; name: string; capability?: Capability; tools: 
   },
   {
     id: "knowledge",
-    name: "资产与知识图谱",
+    name: "资产与上下文",
     tools: {
       context_search: "搜索上下文",
       context_get: "读取上下文",
@@ -53,6 +51,13 @@ const groups: Array<{ id: string; name: string; capability?: Capability; tools: 
       asset_get: "查看资产",
       insert_assets: "写入资产",
       record_fact: "记录事实",
+      dictionary_lookup: "查看已维护的字典",
+    },
+  },
+  {
+    id: "findings",
+    name: "发现与报告",
+    tools: {
       report_finding: "上报发现",
       list_findings: "列出发现",
       get_finding: "读取发现详情",
@@ -96,26 +101,27 @@ const groups: Array<{ id: string; name: string; capability?: Capability; tools: 
 
 export function groupTools(tools: Tool[]) {
   const assigned = new Set(groups.flatMap((g) => Object.keys(g.tools)));
+  const builtins = tools.filter((tool) => !tool.tool_kind || tool.tool_kind === "builtin");
+  const custom = tools.filter((tool) => tool.tool_kind && tool.tool_kind !== "builtin");
+  const customTypes: Record<string, string> = { bash: "自定义命令工具", script: "自定义脚本工具", http: "自定义 API 工具" };
   return [
-    ...groups.map((g) => ({ ...g, items: tools.filter((t) => t.kind === "builtin" && t.key in g.tools) })),
+    ...groups.map(({ id, name, tools: descriptions }) => ({
+      id, name,
+      items: builtins.filter((tool) => Object.hasOwn(descriptions, tool.id))
+        .map((tool) => ({ ...tool, description: descriptions[tool.id] })),
+    })),
     {
       id: "other",
       name: "其他内置工具",
-      items: tools.filter((t) => t.kind === "builtin" && !assigned.has(t.key)),
-      capability: undefined,
+      items: builtins.filter((tool) => !assigned.has(tool.id)),
     },
-    { id: "custom", name: "自定义工具", items: tools.filter((t) => t.kind !== "builtin"), capability: undefined },
+    {
+      id: "custom",
+      name: "自定义工具",
+      items: custom.map((tool) => ({
+        ...tool,
+        description: tool.description?.trim() || customTypes[tool.tool_kind ?? ""] || "自定义工具",
+      })),
+    },
   ].filter((g) => g.items.length);
-}
-export function toolLabel(tool: Tool) {
-  return tool.kind === "builtin" ? (groups.find((g) => tool.key in g.tools)?.tools[tool.key] ?? tool.key) : tool.key;
-}
-/** Granting interactive shell tools also opens its Agent gate in the same transaction. */
-export function toolChanges(tools: Tool[], enabled: boolean, capability?: Capability): AgentToolAccessPatch[] {
-  return [
-    ...(enabled && capability ? [{ kind: "capability" as const, key: capability, enabled: true }] : []),
-    ...tools
-      .filter((t) => t.bound !== enabled)
-      .map((t) => ({ kind: "tool" as const, key: t.key, registration_id: t.registration_id, enabled })),
-  ];
 }

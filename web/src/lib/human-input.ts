@@ -1,9 +1,11 @@
+import {agentNames} from './agent-names';
+
 export interface HumanInputRequest {
  id:string;task_id:string;role:'worker'|'planner'|'mainagent';turn_id:string;intent_id?:string;main_seg:number;tool_call_id?:string;activity_id?:number;
  question:string;kind:'input'|'editor'|'select'|'confirm';options?:string[];placeholder?:string;prefill?:string|null;
  status:'pending'|'answered'|'cancelled'|'expired'|'interrupted';answer?:string|boolean;created_at:string;updated_at:string;expires_at?:string;
 }
-export function humanInputSource(r:HumanInputRequest){return r.role==='worker'?`Worker #${r.intent_id}`:r.role==='planner'?'Planner':`主 Agent · 会话 ${r.main_seg+1}`;}
+export function humanInputSource(r:HumanInputRequest){return r.role==='worker'?`${agentNames.worker} #${r.intent_id}`:r.role==='planner'?agentNames.planner:`${agentNames.mainagent} · 会话 ${r.main_seg+1}`;}
 export function humanInputSession(r:HumanInputRequest){return r.role==='worker'?`intent:${r.intent_id}`:r.role==='planner'?'plan':`main:${r.main_seg}`;}
 
 export type HumanInputUpdate = 'snapshot' | 'detail';

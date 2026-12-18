@@ -20,18 +20,9 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useVisiblePoll } from "@/hooks/use-visible-poll";
 import { api } from "@/lib/api";
+import { agentNameForRole } from "@/lib/agent-names";
 import { type SessionControlTarget, type SessionTools, sessionControlURL } from "@/lib/session-controls";
 import { sessionRequestError } from "@/lib/session-usage";
-
-const roles: Record<string, string> = {
-  mainagent: "主 Agent",
-  planner: "Planner",
-  worker: "Worker",
-  auto: "Auto",
-  pentest: "渗透测试",
-  reporter: "报告撰写",
-  goals: "目标拆解",
-};
 
 function ToolSnapshot({ target, titleId }: { target: SessionControlTarget; titleId: string }) {
   const url = sessionControlURL(target, "/tools");
@@ -65,7 +56,7 @@ function ToolSnapshot({ target, titleId }: { target: SessionControlTarget; title
     <>
       <PopoverHeader>
         <div className="flex items-center justify-between gap-2">
-          <PopoverTitle id={titleId}>{data ? (roles[data.role] ?? data.role) : "当前会话"} · 工具加载</PopoverTitle>
+          <PopoverTitle id={titleId}>{data ? (agentNameForRole(data.role) ?? data.role) : "当前会话"} · 工具加载</PopoverTitle>
           <Button variant="ghost" size="icon-sm" aria-label="刷新工具列表" onClick={refresh}>
             <RefreshCw />
           </Button>

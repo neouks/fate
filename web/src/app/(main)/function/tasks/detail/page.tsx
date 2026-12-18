@@ -147,7 +147,7 @@ function TaskHeaderModel({task,profiles,onUpdated}:{task:Task;profiles:LLMProfil
     } catch(e) {toast.error(`切换模型失败：${(e as Error).message}`);}
     finally {setBusy(false);}
   }
-  return <div className="task-header-model min-w-0" title={error||"本任务的模型配置；对 Planner、Worker 和主 Agent 生效"}>
+  return <div className="task-header-model min-w-0" title={error||"本任务的模型配置；对 Planner、Worker 和 Main Agent 生效"}>
     <ModelPicker profiles={profiles} value={selected||"default"} resolved={resolved} ariaLabel="任务模型"
       placeholder={error?"模型暂不可用":"选择模型"} showProfileName taskHeader side="bottom"
       disabled={busy} onChange={value=>void change(value)} />

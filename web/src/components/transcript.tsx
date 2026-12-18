@@ -1,4 +1,5 @@
 "use client";
+import { agentNameForRole, agentNames } from "@/lib/agent-names";
 
 import { TOKEN_USAGE_NOTE } from "@/lib/token-usage";
 
@@ -879,17 +880,6 @@ function ActivitySteps({
   );
 }
 
-const roleNames: Record<string, string> = {
-  mainagent: "Main",
-  main: "Main",
-  goals: "Goals",
-  planner: "Planner",
-  worker: "Worker",
-  auto: "Auto",
-  pentest: "Pentest",
-  reporter: "Reporter",
-  retester: "Retester",
-};
 function TurnDetails({
   summary,
   label,
@@ -913,11 +903,11 @@ function TurnDetails({
       ({ managed: "托管", manual: "手动", conversation: "独立会话" } as Record<string, string>)[summary?.mode ?? ""] ??
         unknown,
     ],
-    ["角色", roleNames[summary?.role ?? ""] ?? summary?.role ?? unknown],
+    ["角色", agentNameForRole(summary?.role ?? "") ?? summary?.role ?? unknown],
     ...(conversationId
       ? ([["会话", `#${conversationId}`]] as [string, React.ReactNode][])
       : summary?.role === "mainagent" && summary.main_seg != null
-        ? ([["会话", `主 Agent · #${summary.main_seg + 1}`]] as [string, React.ReactNode][])
+        ? ([["会话", `${agentNames.mainagent} · #${summary.main_seg + 1}`]] as [string, React.ReactNode][])
         : []),
     [
       "模型",

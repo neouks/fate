@@ -1,4 +1,5 @@
 "use client";
+import { agentNameForRole } from "@/lib/agent-names";
 
 import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
@@ -237,7 +238,7 @@ function Recordings({ initialTask }: { initialTask: string }) {
             <TableRow key={record.id}>
               <TableCell>{new Date(record.ts).toLocaleString("zh-CN")}</TableCell>
               <TableCell>{record.model}{record.profile_name && <div className="text-xs text-muted-foreground">{record.profile_name}</div>}</TableCell>
-              <TableCell>{record.task_id ? `#${record.task_id} · ` : ""}{record.worker}{record.intent_id != null ? ` #${record.intent_id}` : ""}</TableCell>
+              <TableCell>{record.task_id ? `#${record.task_id} · ` : ""}{agentNameForRole(record.worker ?? "") ?? record.worker}{record.intent_id != null ? ` #${record.intent_id}` : ""}</TableCell>
               <TableCell>{purposeLabels[record.purpose ?? ""] ?? record.purpose ?? "—"}</TableCell>
               <TableCell>{record.input_tokens.toLocaleString()} / {record.output_tokens.toLocaleString()}</TableCell>
               <TableCell>{record.cache_read_known !== false && record.input_tokens ? (100 * record.cache_read / record.input_tokens).toFixed(1) + "%" : "—"}</TableCell>

@@ -1,4 +1,5 @@
 "use client";
+import { agentNameForRole } from "@/lib/agent-names";
 
 import { useEffect, useState } from "react";
 
@@ -127,7 +128,7 @@ function TechnologyStack({
                         )}
                       >
                         {c.asset_id && `资产 #${c.asset_id} · `}
-                        {source.role} · {source.kind === "fact" ? "事实" : source.kind === "finding" ? "发现" : "消息"} #{source.id} ·{" "}
+                        {agentNameForRole(source.role ?? "") ?? source.role} · {source.kind === "fact" ? "事实" : source.kind === "finding" ? "发现" : "消息"} #{source.id} ·{" "}
                         {formatTime(source.seen)}
                       </Link>
                     </li>

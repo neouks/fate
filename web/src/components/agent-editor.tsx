@@ -38,6 +38,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   const [variables, setVariables] = React.useState<PromptVar[]>([]);
   const [loaded, setLoaded] = React.useState(false);
   const [loadError, setLoadError] = React.useState("");
+  const [savingTerminal, setSavingTerminal] = React.useState(false);
   const [viewVer, setViewVer] = React.useState<PromptVersion | null>(null);
   const [diffVer, setDiffVer] = React.useState<PromptVersion | null>(null);
 
@@ -161,6 +162,19 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
       reload();
     } catch (e) {
       toast.error("保存失败：" + (e as Error).message);
+    }
+  }
+
+  async function setInteractiveShell(enabled: boolean) {
+    setSavingTerminal(true);
+    try {
+      await api.updateAgentToolAccess(agentKey, [{ kind: "capability", key: "interactive_shell", enabled }]);
+      setDetail((current) => current ? { ...current, agent: { ...current.agent, interactive_shell: enabled } } : current);
+      toast.success("交互式终端能力已保存");
+    } catch (failure) {
+      toast.error("保存失败：" + (failure as Error).message);
+    } finally {
+      setSavingTerminal(false);
     }
   }
 
@@ -455,12 +469,15 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
 
       <TabsContent value="resources" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
         <div className="flex flex-col gap-4">
-          <p className="text-muted-foreground text-sm">此 Agent 的工具、MCP 服务和 Skill 在资源授权中统一管理，适用于全部任务与会话。</p>
-          <div className="flex flex-wrap gap-2">
-            <Button variant="outline" onClick={()=>openSystemSettings("tool-access",agentKey,"tools")}>工具授权</Button>
-            <Button variant="outline" onClick={()=>openSystemSettings("tool-access",agentKey,"mcp")}>MCP 服务授权</Button>
-            <Button variant="outline" onClick={()=>openSystemSettings("tool-access",agentKey,"skills")}>Skill 授权</Button>
-          </div>
+          <Field>
+            <div className="flex items-center gap-2">
+              <Switch id="agent-interactive-shell" checked={detail.agent.interactive_shell === true}
+                disabled={savingTerminal} onCheckedChange={setInteractiveShell} />
+              <FieldLabel htmlFor="agent-interactive-shell">交互式终端能力</FieldLabel>
+            </div>
+            <FieldDescription>开启后，还需在资源授权表中为此 Agent 绑定所需的终端工具。</FieldDescription>
+          </Field>
+          <Button className="self-start" variant="outline" onClick={() => openSystemSettings("tool-access")}>打开资源授权表</Button>
         </div>
       </TabsContent>
 

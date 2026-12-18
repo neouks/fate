@@ -23,7 +23,7 @@ export async function taskToolCallScope(db:Database,taskID:number,session:unknow
   expID=Number(owner.exploration_id);sourceTaskID=Number(owner.id);params[0]=expID;
   params.push(part);where+=' AND node_id=$2';
  }else if(session.startsWith('main:')){
-  if(part!==0&&!(await db.query('SELECT 1 FROM main_sessions WHERE exploration_id=$1 AND seq=$2',[expID,part])).rowCount)throw fail('主 Agent 会话不存在',404);
+  if(part!==0&&!(await db.query('SELECT 1 FROM main_sessions WHERE exploration_id=$1 AND seq=$2',[expID,part])).rowCount)throw fail('Main Agent 会话不存在',404);
   params.push(part);where+=" AND worker IN ('mainagent','main') AND COALESCE(main_seg,0)=$2";
  }else where+=" AND worker IN ('planner','goals')";
  return {table:'activity',where,params,sourceTaskID,inherited:sourceTaskID!==taskID,

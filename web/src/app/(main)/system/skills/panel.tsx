@@ -1,4 +1,6 @@
 "use client";
+import { agentNameForRole } from "@/lib/agent-names";
+import { ResourceAgentBindingDialog } from "@/components/resource-agent-binding";
 import {CallContextHint} from "@/components/call-context-hint";
 import {SettingsPanelAlertDialog as AlertDialog} from "@/components/system-settings/panel-scope";
 import {SettingsPanelSheet as Sheet} from "@/components/system-settings/panel-scope";
@@ -298,6 +300,7 @@ export default function SkillsPage() {
   const [skills, setSkills] = React.useState<SkillItem[]>([]);
   const [selected, setSelected] = React.useState<Selected | null>(null);
   const [expanded, setExpanded] = React.useState<Set<string>>(new Set());
+  const [bindingSkill, setBindingSkill] = React.useState<string | null>(null);
 
   // file editor
   const [fileContent, setFileContent] = React.useState("");
@@ -347,7 +350,9 @@ export default function SkillsPage() {
     setUploading(true);
     try {
       const r = await api.uploadSkill(file, overwrite);
-      toast.success(`已安装 Skill：${r.name}（${r.files} 个文件）`);
+      toast.success(`已安装 Skill：${r.name}（${r.files} 个文件）`, {
+        action: { label: "绑定 Agent", onClick: () => setBindingSkill(r.name) },
+      });
       load();
     } catch (e) {
       const msg = (e as Error).message;
@@ -527,8 +532,9 @@ export default function SkillsPage() {
         compatibility: newCompat.trim() || undefined,
         instructions: newInst.trim() || undefined,
       });
-      toast.success("已创建 Skill", {action:{label:"管理授权",onClick:()=>openSystemSettings("tool-access",undefined,"skills")}});
+      toast.success("已创建 Skill");
       setNewOpen(false);
+      setBindingSkill(name);
       setNewName(""); setNewDesc(""); setNewLicense(""); setNewCompat(""); setNewInst("");
       load();
     } catch (e) {
@@ -649,9 +655,15 @@ export default function SkillsPage() {
 
   return (
     <div className="flex min-w-0 flex-col gap-4 md:h-[calc(100svh-6rem)] md:min-h-[30rem]">
+      {bindingSkill && (
+        <ResourceAgentBindingDialog
+          resource={{ kind: "skill", id: bindingSkill, name: bindingSkill }}
+          onClose={() => setBindingSkill(null)}
+        />
+      )}
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-3">
         <h1>Skill</h1>
-        <Button variant="outline" size="sm" className="ml-auto" onClick={() => openSystemSettings("tool-access",undefined,"skills")}>管理资源授权</Button>
+        <Button variant="outline" size="sm" className="ml-auto" onClick={() => openSystemSettings("tool-access",undefined,"skills")}>批量绑定</Button>
         {/* 缺口清单：agent 点名调用、但库里没有的 skill —— 直接是该补什么的依据。 */}
         {missing.length > 0 && (
           <Popover>
@@ -837,7 +849,7 @@ export default function SkillsPage() {
                     <div className="flex flex-wrap items-center gap-1">
                       <span className="text-xs text-muted-foreground">调用方：</span>
                       {(selectedSkill.usage_agents ?? []).map((k) => (
-                        <Badge key={k} variant="secondary" className="text-xs font-normal">{k}</Badge>
+                        <Badge key={k} variant="secondary" className="text-xs font-normal">{agentNameForRole(k) ?? k}</Badge>
                       ))}
                     </div>
                   )}
@@ -851,7 +863,7 @@ export default function SkillsPage() {
                         {usageCalls.map((c, i) => (
                           <div key={c.call_id ?? `${c.ts}-${i}`} className="flex flex-wrap items-center gap-2 border-b px-2 py-1 text-xs last:border-b-0">
                             <span className="tabular-nums text-muted-foreground">{fmtTime(c.ts)}</span>
-                            <Badge variant="outline" className="font-normal">{c.agent_key || "—"}</Badge>
+                            <Badge variant="outline" className="font-normal">{(agentNameForRole(c.agent_key ?? "") ?? c.agent_key) || "—"}</Badge>
                             <span>{({succeeded:"成功",failed:"失败",pending:"进行中",unknown:"结果未知"})[c.outcome ?? "unknown"]}</span>
                             <CallContextHint call={c}>
                               <span className="ml-auto text-muted-foreground">
@@ -867,11 +879,9 @@ export default function SkillsPage() {
                   )}
                 </div>
 
-                {/* ── 左侧：统一授权入口 ── */}
                 <div className="flex flex-col gap-3 lg:min-w-0 lg:flex-1">
                   <Label>Agent 授权</Label>
-                  <p className="text-sm text-muted-foreground">Skill 文件与授权分开管理，修改文件不会改变 Agent 授权。</p>
-                  <Button className="self-start" variant="outline" onClick={()=>openSystemSettings("tool-access",undefined,"skills")}>管理 Skill 授权</Button>
+                  <Button className="self-start" variant="outline" onClick={() => setBindingSkill(selectedSkill.name)}>绑定 Agent</Button>
                 </div>
               </div>
             </div>

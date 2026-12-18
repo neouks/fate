@@ -1,4 +1,6 @@
 "use client";
+import { agentNameForRole } from "@/lib/agent-names";
+import { ResourceAgentBindingDialog, type BindingResource } from "@/components/resource-agent-binding";
 import {CallContextHint} from "@/components/call-context-hint";
 import {ToolCallHistory,ToolCallHistoryButton} from "@/components/tool-call-history";
 import {SettingsPanelDialog as Dialog, SettingsPanelSheet as Sheet} from "@/components/system-settings/panel-scope";
@@ -63,6 +65,7 @@ export default function MCPPage() {
   const [servers, setServers] = React.useState<MCPServer[]>([]);
   const [agents, setAgents] = React.useState<Agent[]>([]);
   const [visibility, setVisibility] = React.useState<Record<number, string[]>>({});
+  const [binding, setBinding] = React.useState<BindingResource | null>(null);
   const [open, setOpen] = React.useState(false);
   const [editing, setEditing] = React.useState<MCPServer | null>(null);
   const [tab, setTab] = React.useState<"config" | "tools" | "history">("config");
@@ -242,15 +245,21 @@ export default function MCPPage() {
     }
     setSaving(true);
     try {
-      await api.saveMcpServer({ ...(editing ? { id: editing.id } : {}), ...formPayload() });
+      const saved = await api.saveMcpServer({ ...(editing ? { id: editing.id } : {}), ...formPayload() });
       toast.success(editing ? "已保存" : "已添加 MCP 服务器");
-      if (!editing) setOpen(false);
+      if (!editing) {
+        setOpen(false);
+        openBindings(saved.id, form.name.trim());
+      }
       load();
     } catch (error) {
       toast.error(`保存失败：${(error as Error).message}`);
     } finally {
       setSaving(false);
     }
+  }
+  function openBindings(id: number, name: string) {
+    setBinding({ kind: "mcp", id: String(id), name });
   }
   async function refreshTools() {
     if (!editing) return;
@@ -434,8 +443,8 @@ export default function MCPPage() {
             </Field>
             <Field>
               <FieldLabel>Agent 资源授权</FieldLabel>
-              <FieldDescription>MCP 按服务授权，在「资源授权」中选择允许使用此服务的 Agent。</FieldDescription>
-              <Button variant="outline" onClick={() => { setOpen(false); openSystemSettings("tool-access",undefined,"mcp"); }}>管理资源授权</Button>
+              <FieldDescription>可在这里绑定多个 Agent，并查看已有的部分授权。</FieldDescription>
+              <Button type="button" variant="outline" onClick={() => openBindings(editing.id, editing.name)}>绑定 Agent</Button>
             </Field>
           </>
         )}
@@ -498,7 +507,7 @@ export default function MCPPage() {
                   {stat.calls} 次 · {stat.tasks} 个任务 · {stat.conversations ?? 0} 个独立会话
                   {stat.succeeded !== undefined && ` · 成功 ${stat.succeeded} / 失败 ${stat.failed} / 进行中 ${stat.pending} / 未知 ${stat.unknown}`}
                 </span>
-                {stat.agents.length > 0 && <Badge variant="outline">{stat.agents.join("、")}</Badge>}
+                {stat.agents.length > 0 && <Badge variant="outline">{stat.agents.map((key) => agentNameForRole(key) ?? key).join("、")}</Badge>}
                 {stat.last_used && (
                   <time className="text-muted-foreground text-xs">{new Date(stat.last_used).toLocaleString()}</time>
                 )}
@@ -518,7 +527,7 @@ export default function MCPPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <time className="text-muted-foreground">{new Date(call.ts).toLocaleString()}</time>
                   <code className="font-mono">{call.tool_name}</code>
-                  <Badge variant="outline">{call.agent_key || "未知 Agent"}</Badge>
+                  <Badge variant="outline">{(agentNameForRole(call.agent_key ?? "") ?? call.agent_key) || "未知 Agent"}</Badge>
                   <span>{({succeeded:"成功",failed:"失败",pending:"进行中",unknown:"结果未知"})[call.outcome ?? "unknown"]}</span>
                 </div>
                 <CallContextHint call={call}>
@@ -539,7 +548,7 @@ export default function MCPPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1>MCP</h1>
         <div className="flex flex-wrap gap-2">
-        <Button variant="outline" onClick={() => openSystemSettings("tool-access",undefined,"mcp")}>管理资源授权</Button>
+        <Button variant="outline" onClick={() => openSystemSettings("tool-access",undefined,"mcp")}>批量绑定</Button>
         <Button
           variant="outline"
           onClick={() => {
@@ -619,7 +628,11 @@ export default function MCPPage() {
                       .join(" · ") || "尚未绑定 Agent"}
                   </p>
                 </button>
-                <div className="border-t px-2 py-1"><ToolCallHistoryButton target={{kind:"mcp",key:server.id,name:server.name}} count={server.calls}/></div>
+                <div className="flex flex-wrap items-center justify-between gap-1 border-t px-2 py-1">
+                  <Button type="button" variant="ghost" size="sm" aria-label={`绑定 Agent · ${server.name}`}
+                    onClick={() => openBindings(server.id, server.name)}>绑定 Agent</Button>
+                  <ToolCallHistoryButton target={{kind:"mcp",key:server.id,name:server.name}} count={server.calls}/>
+                </div>
                 </div>
               ))}
           </div>
@@ -788,6 +801,7 @@ export default function MCPPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {binding && <ResourceAgentBindingDialog resource={binding} onClose={() => setBinding(null)} onSaved={load} />}
     </div>
   );
 }

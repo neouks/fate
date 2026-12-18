@@ -1059,9 +1059,16 @@ export const api = {
     ),
   setAgentSkills: (key: string, skill: string[]) =>
     put<{ ok: boolean }>(`/agents/${key}/visibility`, { skill }),
-  agentToolAccess: (key: string) => get<import("./types").AgentToolAccess>(`/agents/${encodeURIComponent(key)}/tool-access`),
   updateAgentToolAccess: (key: string, changes: import("./types").AgentToolAccessPatch[]) =>
     patch<{ ok: boolean }>(`/agents/${encodeURIComponent(key)}/tool-access`, { changes }),
+  resourceAccess: (kind: "tool" | "mcp" | "skill", id: string) =>
+    get<import("./types").ResourceAccess>(`/resource-access/${kind}/${encodeURIComponent(id)}`),
+  updateResourceAccess: (kind: "tool" | "mcp" | "skill", id: string, changes: import("./types").ResourceAccessChange[], registration_id?: string) =>
+    patch<{ ok: boolean }>(`/resource-access/${kind}/${encodeURIComponent(id)}`, { changes, registration_id }),
+  resourceBindingMatrix: (kind: import("./types").ResourceBindingKind) =>
+    get<import("./types").ResourceBindingMatrix>(`/resource-access/matrix/${kind}`),
+  saveResourceBindings: (updates: import("./types").ResourceBindingUpdate[]) =>
+    patch<{ ok: boolean }>("/resource-access/matrix", { updates }),
 
   // ---- tools (内置工具目录) ----
 

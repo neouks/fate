@@ -418,14 +418,14 @@ export default function SystemSettingsPage() {
               开启后，把每个任务的<b>操作约束</b>（在任务总览「操作约束」里维护的 allow/deny 条目）拼进对应 Agent
               的系统提示，用来框定探索边界（如「仅测当前端口」「禁止爆破」）。
               <br />
-              可分别控制注入到 <b>规划者（planner）</b>与 <b>执行者（worker）</b>
+              可分别控制注入到 <b>Planner</b>与 <b>Worker</b>
               ；默认都开。切换即时生效（下一轮读取），无需重建 Agent。关闭后不再注入这段约束提示；执行权限、暂停和约束变更检查仍保留。历史消息中已有的内容不会被删除。
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
             <div className="flex items-center justify-between gap-4">
               <Label htmlFor="inject-planner" className="text-sm font-normal text-muted-foreground">
-                注入规划者（planner）{injectPlanner ? " · 已开启" : " · 已关闭"}
+                注入 Planner{injectPlanner ? " · 已开启" : " · 已关闭"}
               </Label>
               <Switch
                 id="inject-planner"
@@ -436,7 +436,7 @@ export default function SystemSettingsPage() {
             </div>
             <div className="flex items-center justify-between gap-4">
               <Label htmlFor="inject-worker" className="text-sm font-normal text-muted-foreground">
-                注入执行者（worker）{injectWorker ? " · 已开启" : " · 已关闭"}
+                注入 Worker{injectWorker ? " · 已开启" : " · 已关闭"}
               </Label>
               <Switch
                 id="inject-worker"
@@ -544,7 +544,7 @@ export default function SystemSettingsPage() {
               会话输入框发送键位
             </CardTitle>
             <CardDescription>
-              对话页与任务详情的主 Agent 会话输入框共用此设置，选择后立即生效、无需保存。
+              对话页与任务详情的 Main Agent 会话输入框共用此设置，选择后立即生效、无需保存。
               <br />
               该偏好<b>只存在本浏览器</b>，不随账号同步，换浏览器或清理站点数据后需重新设置。
             </CardDescription>

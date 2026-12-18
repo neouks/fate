@@ -1441,21 +1441,51 @@ export interface MissingSkill {
 }
 
 // ---- Tools (内置工具目录) ----
-export interface AgentToolAccess {
-  agent: { key: string; name: string; enabled: boolean };
-  capabilities: { interactive_shell: boolean };
-  tools: Array<{ key: string; kind: string; source: string; registration_id: string; description: string;
-    bound: boolean; enabled: boolean; available: boolean; reason?: string }>;
-  skills: Array<{name:string;description:string;bound:boolean;loadable:boolean;model_visible:boolean;available:boolean;reason?:string}>;
-  mcp: Array<{ scope:"none"|"all"|"partial"; id: number; name: string; enabled: boolean; supported: boolean; mode: "none" | "all" | "selected";
-    tools: Array<{ name: string; description: string; bound: boolean; available: boolean; cached: boolean }> }>;
-}
 export type AgentToolAccessPatch =
   | { kind: "skill"; name: string; enabled: boolean }
   | { kind: "capability"; key: "interactive_shell"; enabled: boolean }
   | { kind: "tool"; key: string; registration_id: string; enabled: boolean }
   | { kind: "mcp"; server_id: number; mode: "none" | "all" | "selected" }
   | { kind: "mcp_tool"; server_id: number; tool: string; enabled: boolean };
+
+export interface ResourceAccess {
+  registration_id?: string;
+  warning?: string;
+  mcp_tools?: Array<{ name: string; description: string }>;
+  agents: Array<{
+    id: string;
+    key: string;
+    name: string;
+    enabled: boolean;
+    scope: "none" | "all" | "partial";
+    unavailable?: string;
+    mcp_tools?: string[];
+  }>;
+}
+export type ResourceAccessChange = {
+  agent_id: string;
+  previous: ResourceAccess["agents"][number]["scope"];
+  enabled: boolean;
+};
+export type ResourceBindingKind = "tool" | "mcp" | "skill";
+export interface ResourceBindingMatrix {
+  agents: Array<Omit<ResourceAccess["agents"][number], "scope" | "unavailable">>;
+  resources: Array<{
+    id: string;
+    name: string;
+    enabled?: boolean;
+    registration_id?: string;
+    tool_kind?: string;
+    description?: string;
+    grants: Record<string, Pick<ResourceAccess["agents"][number], "scope" | "unavailable">>;
+  }>;
+}
+export type ResourceBindingUpdate = {
+  kind: ResourceBindingKind;
+  id: string;
+  registration_id?: string;
+  changes: ResourceAccessChange[];
+};
 // Builtin parameter schemas are read-only and come from each role's loadout.
 export interface RoleToolPreview {
   role: string; scope: string; policy_version: string; resident: string[];

@@ -195,8 +195,8 @@ function fmtDuration(ms: number): string {
 }
 
 const roleMeta = {
-  mainagent: { label: "主 Agent", icon: UserIcon },
-  planner: { label: "目标与规划", icon: BrainIcon },
+  mainagent: { label: "Main Agent", icon: UserIcon },
+  planner: { label: "Goals / Planner", icon: BrainIcon },
   worker: { label: "Workers", icon: RadioIcon },
   system: { label: "系统审计", icon: HistoryIcon },
 } as const;
@@ -210,7 +210,7 @@ const roleMeta = {
 // segment is a switchable UI session; only the current (highest) one is writable.
 const mainSessionId = (seg: number) => `s-main-${seg}`;
 const mainSessionKey = (seg: number) => `main:${seg}`;
-const mainSessionTitle = (seg: number) => `主 Agent · 会话 #${seg + 1}`;
+const mainSessionTitle = (seg: number) => `Main Agent · 会话 #${seg + 1}`;
 const MAIN_ID = mainSessionId(0);
 const MAIN_SESSION: Session = {
   id: MAIN_ID,
@@ -230,7 +230,7 @@ const PLANNER_ID = "s-planner";
 const PLANNER_SESSION: Session = {
   id: PLANNER_ID,
   role: "planner",
-  title: "目标与规划 · Goals / Planner",
+  title: "Goals / Planner",
   status: "running",
   live: true,
   last_activity: "",
@@ -1567,9 +1567,9 @@ export function SessionsTab({
                     taskId={taskId}
                     inputGroup
                     rows={1}
-                    aria-label="给主 Agent 当前会话发消息"
+                    aria-label="给 Main Agent 当前会话发消息"
                     placeholder={
-                      mainBusy ? "补充纠偏，直接调整当前回复…" : "给主 Agent 当前会话发消息，@ 引用漏洞、资产等…"
+                      mainBusy ? "补充纠偏，直接调整当前回复…" : "给 Main Agent 当前会话发消息，@ 引用漏洞、资产等…"
                     }
                     value={input}
                     disabled={steering}
@@ -1690,8 +1690,8 @@ export function SessionsTab({
                           type="button"
                           onClick={() => setConfirmNewMain(true)}
                           disabled={creatingMain}
-                          title="新建主 Agent 会话（清空上下文，任务状态保留）"
-                          aria-label="新建主 Agent 会话"
+                          title="新建 Main Agent 会话（清空上下文，任务状态保留）"
+                          aria-label="新建 Main Agent 会话"
                           size="xs"
                           className="ml-auto"
                         >
@@ -2018,7 +2018,7 @@ export function SessionsTab({
                 footer={()=><TaskSessionFooter key={`${taskId}:${activeKey}`} taskId={taskId} session={activeKey} running={active.live} />} />
             )}
             {isPlanner && !focused && !invalidFocus && <ConversationComposer
-              editor={<InputGroupTextarea disabled aria-label="Planner 对话" placeholder="Planner 按任务目标自动规划，调整要求请与主 Agent 对话。" rows={2} />}
+              editor={<InputGroupTextarea disabled aria-label="Planner 对话" placeholder="Planner 按任务目标自动规划，调整要求请与 Main Agent 对话。" rows={2} />}
               footer={<TaskSessionFooter key={`${taskId}:${activeKey}`} taskId={taskId} session="plan" running={active.live} readOnly={active.inherited} />}
             />}
 
@@ -2039,7 +2039,7 @@ export function SessionsTab({
       sessionKey={relatedSession ? `related:${relatedSession.id}` : activeKey}
       primaryDetailLabel={relatedSession ? "执行会话" : isPlanner ? "Planner 会话" : isSystem ? "系统事件时间线" : "Worker 会话"}
       main={
-        <ConversationPane label="主 Agent 对话" header={<><span className="min-w-0 flex-1">{mainSeg === currentSeg ? "主 Agent · 当前会话" : `主 Agent · 历史会话 ${mainSeg + 1}`}</span><MessageSearch current={{task: taskId, session: mainKey}} /></>}>
+        <ConversationPane label="Main Agent 对话" header={<><span className="min-w-0 flex-1">{mainSeg === currentSeg ? "Main Agent · 当前会话" : `Main Agent · 历史会话 ${mainSeg + 1}`}</span><MessageSearch current={{task: taskId, session: mainKey}} /></>}>
           <SessionToolCalls key={`${taskId}:${mainKey}:${isMain&&focused?focusSeq:''}`} target={{taskId,session:mainKey}}
             revision={toolCallRevision(mainState?.items??[],mainSeg===currentSeg&&!!mainBusy)}>
           {isMain && (focused || invalidFocus) ? processDetail : (
@@ -2148,7 +2148,7 @@ export function SessionsTab({
             <AlertDialogHeader>
               <AlertDialogTitle>开启新会话？</AlertDialogTitle>
               <AlertDialogDescription className="break-words whitespace-normal">
-                当前会话会被归档（可随时切回），主 Agent 将以干净的上下文继续。任务的图谱、资产、目标不受影响。
+                当前会话会被归档（可随时切回），Main Agent 将以干净的上下文继续。任务的图谱、资产、目标不受影响。
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

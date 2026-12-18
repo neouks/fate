@@ -353,27 +353,26 @@ html {
 .task-header-model .model-picker-trigger .model-picker-chevron { width: 13px; height: 13px; color: var(--muted-foreground); }
 .task-header-model [aria-expanded="true"] .model-picker-chevron { transform: rotate(180deg); }
 .task-execution-mode[data-slot="toggle-group"] {
-  position: relative; isolation: isolate; flex-shrink: 0; display: grid; grid-template-columns: repeat(2, 1fr);
-  gap: 2px; padding: 2px; border-radius: 9px; border: 1px solid var(--border);
-  background: color-mix(in oklch, var(--foreground) 4%, var(--muted));
+  position: relative; flex-shrink: 0; display: grid; grid-template-columns: repeat(2, 1fr);
+  gap: 2px; padding: 2px;
 }
-/* Subtract the outer padding and half the gap from each half of the track. */
+/* Move a centered indicator by one button and the gap. */
 .task-execution-mode::before {
-  content: ""; position: absolute; inset: 2px auto 2px 2px; width: calc(50% - 3px); z-index: -1;
-  border-radius: 6px; background: var(--card); pointer-events: none;
-  box-shadow: 0 1px 3px color-mix(in oklch, var(--foreground) 14%, transparent);
+  content: ""; position: absolute; inset: auto auto 2px 2px; width: calc(50% - 3px); height: 2px;
+  background: linear-gradient(var(--muted-foreground), var(--muted-foreground)) center / 24px 100% no-repeat;
+  pointer-events: none;
   transition: transform 220ms cubic-bezier(.22,.8,.25,1);
 }
 .task-execution-mode[data-mode="managed"]::before { transform: translateX(calc(100% + 2px)); }
+.task-execution-mode:has(button:disabled)::before { opacity: .5; }
 .task-execution-mode [data-slot="toggle-group-item"] {
-  height: 26px; min-width: 0; padding: 0 8px; gap: 4px; border-radius: 6px;
-  font-size: 12px; color: var(--muted-foreground); background: transparent; transition: color 180ms ease;
+  height: 30px; min-width: 0; padding: 0 8px; gap: 6px; border-radius: calc(var(--radius) - 2px);
+  font-size: var(--text-sm); color: var(--muted-foreground); background: transparent;
+  transition: background-color 150ms ease, color 180ms ease;
 }
-.task-execution-mode [data-slot="toggle-group-item"] svg { width: 14px; height: 14px; stroke-width: 1.9; }
-.task-execution-mode [data-state="off"]:hover:not(:disabled) { color: var(--foreground); }
-.task-execution-mode [data-state="on"] { color: var(--foreground); font-weight: 600; }
-.task-execution-mode [data-state="on"] svg { color: var(--primary); }
-.task-execution-mode [data-slot="toggle-group-item"]:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.task-execution-mode [data-slot="toggle-group-item"] .lucide { width: 16px; height: 16px; stroke-width: 1.65; }
+.task-execution-mode [data-state="off"]:hover:not([aria-disabled="true"]) { background: var(--accent); color: var(--foreground); }
+.task-execution-mode [data-state="on"] { color: var(--foreground); }
 .task-execution-mode[aria-busy="true"] button { cursor: progress; }
 @media (prefers-reduced-motion: reduce) {
   .task-execution-mode::before, .task-execution-mode [data-slot="toggle-group-item"] { transition: none; }

@@ -1,4 +1,5 @@
 "use client";
+import { agentNameForRole } from "@/lib/agent-names";
 import { taskGateLabels, type TaskGateMode } from "@/lib/task-gate-policy";
 
 import { useEffect, useState } from "react";
@@ -308,7 +309,7 @@ export function ReviewAudit({ rules }: { rules: { id: string; name: string }[] }
                   {statuses[item.status] ?? item.status}
                 </Badge>
                 <span>
-                  {item.tool_name} · {item.role}
+                  {item.tool_name} · {agentNameForRole(item.role) ?? item.role}
                   {item.task_mode ? ` · ${taskGateLabels[item.task_mode]}` : ""}
                 </span>
               </div>
@@ -352,7 +353,7 @@ export function ReviewAudit({ rules }: { rules: { id: string; name: string }[] }
             {detail && (
               <div className="flex min-w-0 flex-col gap-4">
                 <p>
-                  {detail.tool_name} · {detail.role} · {statuses[detail.status]} · {execution[detail.execution_status]}
+                  {detail.tool_name} · {agentNameForRole(detail.role) ?? detail.role} · {statuses[detail.status]} · {execution[detail.execution_status]}
                 </p>
                 <p className="break-words">{detail.reason}</p>
                 <p className="break-all text-xs text-muted-foreground">

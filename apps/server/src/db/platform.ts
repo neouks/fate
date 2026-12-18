@@ -18,6 +18,7 @@ import {migrateConstraintToolDescriptions} from '../agent/constraint-migration.j
 import {migrateAssetTools,migrateAssetCoverageBinding} from './asset-migration.js';
 import {migrateArtex} from './artex-migration.js';
 import {seedBuiltinPrompts} from '../agent/prompts.js';
+import {BUILTIN_AGENT_NAMES} from '../agent/agent-names.js';
 import {migrateDirectWorkerToolDescriptions,migrateRetiredApprovalToolDescriptions} from '../agent/tool-descriptions.js';
 import {rebaseToolOutputAccess} from '../evidence/tool-outputs.js';
 // 平台配置 store：settings KV / agent 提示词 / 工具目录 / MCP / LLM profile / 内置种子。
@@ -805,8 +806,7 @@ export class PlatformStore {
 
 /** 内置 agent + 提示词变量目录（docs §5(a)）。 */
 interface BuiltinAgent {
-  key: string;
-  name: string;
+  key: Exclude<keyof typeof BUILTIN_AGENT_NAMES, "reporter">;
   role: string;
   desc: string;
   vars: PromptVar[];
@@ -818,12 +818,12 @@ interface BuiltinAgent {
 
 const BUILTIN_AGENTS: BuiltinAgent[] = [
   {
-    key: "pi", name: "Pi Agent", role: "assistant",
+    key: "pi", role: "assistant",
     desc: "极简 PI 原生助手：默认无系统提示词，仅授权 read、bash、write、edit、grep、find、ls 基础工具。",
     vars: [], interactiveShell: false, runSeconds: null,
   },
   {
-    key: "goals", name: "目标拆解", role: "goals",
+    key: "goals", role: "goals",
     desc: "先提取原文约束与资产，再用独立会话仅拆解目标栏。",
     vars: [
       // Now 是全局 runtime 变量(server.globalPromptVars)，不再在各 agent 目录里重复定义。
@@ -833,7 +833,7 @@ const BUILTIN_AGENTS: BuiltinAgent[] = [
     interactiveShell: false, runSeconds: null,
   },
   {
-    key: "planner", name: "规划", role: "planner",
+    key: "planner", role: "planner",
     desc: "读取态势、判定目标，只在确有未覆盖的新方向时补充探索意图（每任务一个规划循环）。",
     vars: [
       { name: "Goal", description: "任务总目标", example: "拿下 example.com 的管理员权限", source: "exploration" },
@@ -842,7 +842,7 @@ const BUILTIN_AGENTS: BuiltinAgent[] = [
     interactiveShell: false, runSeconds: null,
   },
   {
-    key: "mainagent", name: "主", role: "main",
+    key: "mainagent", role: "main",
     desc: "人机接口：观察进展，把人的意图落成 hint 或高优先级意图。",
     vars: [
       { name: "Goal", description: "当前任务目标", example: "拿下 example.com 的管理员权限", source: "exploration" },
@@ -852,7 +852,7 @@ const BUILTIN_AGENTS: BuiltinAgent[] = [
     interactiveShell: false, runSeconds: null,
   },
   {
-    key: "worker", name: "执行", role: "worker",
+    key: "worker", role: "worker",
     desc: "领取一条意图执行，把发现的事实/漏洞写回知识图谱后停止。",
     vars: [
       { name: "ProxyAddr", description: "记录代理地址(驱动 if 双文案)", example: "127.0.0.1:8080", source: "runtime" },
@@ -862,13 +862,13 @@ const BUILTIN_AGENTS: BuiltinAgent[] = [
   },
   // Auto:内置「平台操作」agent。不参与渗透编排循环,经对话页驱动,用工具操作平台。
   {
-    key: "auto", name: "Auto", role: "assistant",
+    key: "auto", role: "assistant",
     desc: "平台操作助手：用工具管理任务(建/看/暂停/给提示)与资产，并可创建/修改 skill、自定义工具、MCP。",
     vars: [], interactiveShell: false, runSeconds: null,
   },
   // 渗透测试:内置「独立渗透」agent。经对话页驱动,一人从侦察到收尾走完整条渗透链,自己规划自己执行自己验证。默认开启交互式 shell。
   {
-    key: "pentest", name: "渗透测试", role: "assistant",
+    key: "pentest", role: "assistant",
     desc: "独立渗透 agent：一人从侦察→找攻击面→深入利用→验证→收尾走完整条链，自己规划、自己执行、自己对抗式验证。",
     vars: [], interactiveShell: true, runSeconds: 0,
   },
@@ -912,9 +912,11 @@ export async function seedBuiltinTools(db: Database): Promise<void> {
 
 export async function seedBuiltins(db: Database): Promise<void> {
   await prepareInitialDefaults(db);
-  // New roles are insert-only: operator prompts, budgets and bindings survive upgrades.
+  // Update the canonical display name while preserving Reporter settings on upgrades.
   await db.query(`INSERT INTO agents(key,name,role,builtin,enabled,trigger_run_mode,trigger_merge_mode,trigger_max_parallel)
-    VALUES ('reporter','Reporter','assistant',false,true,'parallel','none',5) ON CONFLICT(key) DO NOTHING`);
+    VALUES ('reporter',$1,'assistant',false,true,'parallel','none',5)
+    ON CONFLICT(key) DO UPDATE SET name=EXCLUDED.name WHERE agents.name IS DISTINCT FROM EXCLUDED.name`,
+    [BUILTIN_AGENT_NAMES.reporter]);
   await seedBuiltinTools(db);
   await db.query(`INSERT INTO settings(key,value) SELECT 'tool_catalog_before_'||$1,jsonb_agg(to_jsonb(t) ORDER BY key)::text FROM tools t WHERE kind='builtin' ON CONFLICT(key) DO NOTHING`,[TOOL_POLICY_VERSION]);
   await db.transaction(async tx=>{
@@ -1007,7 +1009,7 @@ export async function seedBuiltins(db: Database): Promise<void> {
        VALUES ($1, $2, NULLIF($3,''), $4, true, true, $5, COALESCE($6, 1200))
        ON CONFLICT (key) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description
        RETURNING id`,
-      [a.key, a.name, a.desc, a.role, a.interactiveShell, a.runSeconds],
+      [a.key, BUILTIN_AGENT_NAMES[a.key], a.desc, a.role, a.interactiveShell, a.runSeconds],
     );
     const agentID = Number(res.rows[0]!.id);
     for (const v of a.vars) {

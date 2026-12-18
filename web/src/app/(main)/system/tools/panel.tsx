@@ -1,5 +1,7 @@
 "use client";
+import { agentNameForRole } from "@/lib/agent-names";
 import {ToolCallHistoryButton} from "@/components/tool-call-history";
+import { ResourceAgentBindingDialog, type BindingResource } from "@/components/resource-agent-binding";
 import {SettingsPanelSheet as Sheet} from "@/components/system-settings/panel-scope";
 
 import * as React from "react";
@@ -125,7 +127,7 @@ function ToolEditor({
             <Select value={preview?.role ?? ""} onValueChange={setPreviewRole}>
               <SelectTrigger id="tool-preview-role"><SelectValue /></SelectTrigger>
               <SelectContent><SelectGroup>
-                {previews.map((r) => <SelectItem key={r.role} value={r.role}>{r.role}</SelectItem>)}
+                {previews.map((r) => <SelectItem key={r.role} value={r.role}>{agentNameForRole(r.role) ?? r.role}</SelectItem>)}
               </SelectGroup></SelectContent>
             </Select>
             <FieldDescription>当前配置的新会话预览，已有会话可能不同。</FieldDescription>
@@ -179,10 +181,7 @@ function ToolEditor({
 }
 
 // ToolGridCard is one clickable tile in the catalog grid.
-function ToolGridCard({ tool, onClick }: { tool: Tool; onClick: () => void }) {
-  const visibleAgents = tool.agents.filter(
-    (agent) => (tool.effective?.[agent]?.status ?? tool.loading?.[agent]) !== "resident",
-  );
+function ToolGridCard({ tool, onClick, onBind }: { tool: Tool; onClick: () => void; onBind: () => void }) {
   return (
     <div className="flex min-w-0 flex-col rounded-lg border">
     <button
@@ -210,21 +209,22 @@ function ToolGridCard({ tool, onClick }: { tool: Tool; onClick: () => void }) {
 
       </div>
       <p className="text-muted-foreground line-clamp-1 h-4 text-xs">{tool.description || "（无描述）"}</p>
-      {(tool.agents.length === 0 || visibleAgents.length > 0) && (
-        <div className="mt-auto flex flex-wrap gap-1 pt-1">
-          {tool.agents.length === 0 && <span className="text-muted-foreground text-[10px]">（未绑定 Agent）</span>}
-          {visibleAgents.map((agent) => {
-            const state = tool.effective?.[agent];
-            return (
-              <Badge key={agent} variant="outline" title={state?.reason} className="px-1.5 py-0 text-[10px]">
-                {agent}{state?.status === "unavailable" && ` · 未生效：${state.reason}`}
-              </Badge>
-            );
-          })}
-        </div>
-      )}
+      <div className="mt-auto flex flex-wrap gap-1 pt-1">
+        {tool.agents.length === 0 && <span className="text-muted-foreground text-[10px]">未绑定 Agent</span>}
+        {tool.agents.map((agent) => {
+          const state = tool.effective?.[agent];
+          return (
+            <Badge key={agent} variant="outline" title={state?.reason} className="px-1.5 py-0 text-[10px]">
+              {agentNameForRole(agent) ?? agent}{state?.status === "unavailable" && ` · 未生效：${state.reason}`}
+            </Badge>
+          );
+        })}
+      </div>
     </button>
-    <div className="border-t px-2 py-1"><ToolCallHistoryButton target={{kind:"tools",key:tool.key,name:tool.key}} count={tool.calls}/></div>
+    <div className="flex flex-wrap items-center justify-between gap-1 border-t px-2 py-1">
+      <Button type="button" variant="ghost" size="sm" aria-label={`绑定 Agent · ${tool.key}`} onClick={onBind}>绑定 Agent</Button>
+      <ToolCallHistoryButton target={{kind:"tools",key:tool.key,name:tool.key}} count={tool.calls}/>
+    </div>
     </div>
   );
 }
@@ -234,6 +234,8 @@ export default function ToolsPage() {
   const [roles, setRoles] = React.useState<RoleToolPreview[]>([]);
   const [selectedKey, setSelectedKey] = React.useState<string | null>(null);
   const [customEdit, setCustomEdit] = React.useState<Tool | "new" | null>(null);
+  const [binding, setBinding] = React.useState<BindingResource | null>(null);
+  const bindTool = (key: string) => setBinding({ kind: "tool", id: key, name: key });
 
   const reload = React.useCallback(() => {
     api
@@ -294,9 +296,9 @@ export default function ToolsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-col gap-1">
           <h1>工具</h1>
-          <p className="text-sm text-muted-foreground">管理工具定义与全局启停。Agent 的可用工具在「资源授权」中设置。</p>
+          <p className="text-sm text-muted-foreground">编辑工具，或在卡片上为同一个工具选择多个 Agent。</p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => openSystemSettings("tool-access")}>管理资源授权</Button>
+        <Button variant="outline" size="sm" onClick={() => openSystemSettings("tool-access",undefined,"tools")}>批量绑定</Button>
       </div>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="relative w-64">
@@ -334,7 +336,7 @@ export default function ToolsPage() {
               ) : (
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   {systemTools.map((t) => (
-                    <ToolGridCard key={t.key} tool={t} onClick={() => openTool(t)} />
+                    <ToolGridCard key={t.key} tool={t} onClick={() => openTool(t)} onBind={() => bindTool(t.key)} />
                   ))}
                 </div>
               )}
@@ -367,7 +369,7 @@ export default function ToolsPage() {
               ) : (
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   {customTools.map((t) => (
-                    <ToolGridCard key={t.key} tool={t} onClick={() => openTool(t)} />
+                    <ToolGridCard key={t.key} tool={t} onClick={() => openTool(t)} onBind={() => bindTool(t.key)} />
                   ))}
                 </div>
               )}
@@ -400,11 +402,13 @@ export default function ToolsPage() {
       <CustomToolDialog
         edit={customEdit}
         onClose={() => { setCustomEdit(null); reload(); }}
-        onSaved={() => {
+        onSaved={(createdKey) => {
           setCustomEdit(null);
           reload();
+          if (createdKey) bindTool(createdKey);
         }}
       />
+      {binding && <ResourceAgentBindingDialog resource={binding} onClose={() => setBinding(null)} onSaved={reload} />}
     </div>
   );
 }
@@ -431,7 +435,7 @@ function CustomToolDialog({
 }: {
   edit: Tool | "new" | null;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (createdKey?: string) => void;
 }) {
   const isNew = edit === "new";
   const tool = edit && edit !== "new" ? edit : null;
@@ -593,10 +597,11 @@ function CustomToolDialog({
       exec: buildExec(),
     };
     try {
-      if (isNew) await api.createCustomTool({ key: key.trim(), ...payload });
-      else await api.updateCustomTool(tool!.key, { ...payload, key: key.trim() });
+      const result = isNew
+        ? await api.createCustomTool({ key: key.trim(), ...payload })
+        : await api.updateCustomTool(tool!.key, { ...payload, key: key.trim() });
       toast.success(isNew ? "已创建自定义工具" : "已保存");
-      onSaved();
+      onSaved(isNew ? result.key : undefined);
     } catch (e) {
       toast.error("保存失败：" + (e as Error).message);
     } finally {
@@ -669,7 +674,7 @@ function CustomToolDialog({
         <SheetHeader className="px-4">
           <SheetTitle>{isNew ? "新建自定义工具" : `编辑 ${tool?.key}`}</SheetTitle>
           <SheetDescription>
-            填写工具信息，保存后在资源授权中选择可使用的 Agent。
+            {isNew ? "创建后可直接选择允许使用此工具的 Agent。" : "在工具卡片上可以管理 Agent 绑定。"}
           </SheetDescription>
         </SheetHeader>
 

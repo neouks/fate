@@ -34,7 +34,7 @@ export function systemSettingsURL(current: string, section: SystemSettingKey | n
     url.searchParams.set("settings", "true");
     url.searchParams.set("settingsTab", section);
     if(section==="tool-access"&&accessTab&&["tools","mcp","skills"].includes(accessTab))url.searchParams.set("settingsAccessTab",accessTab);
-    if ((section === "agents" || section === "tool-access") && agentKey) url.searchParams.set("settingsAgent", agentKey);
+    if (section === "agents" && agentKey) url.searchParams.set("settingsAgent", agentKey);
   }
   return url.pathname + url.search + url.hash;
 }

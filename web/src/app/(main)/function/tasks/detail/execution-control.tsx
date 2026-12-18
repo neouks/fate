@@ -70,7 +70,7 @@ export function ExecutionModeControl({ mode, pending, disabled, change }: Return
         }}
       >
         <ToggleGroupItem value="manual" aria-label="手工模式" aria-disabled={disabled || busy}
-          title="由你或主 Agent 下发意图，Planner 不自动规划">
+          title="由你或 Main Agent 下发意图，Planner 不自动规划">
           <HandIcon aria-hidden="true" />
           手工
         </ToggleGroupItem>

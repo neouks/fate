@@ -37,7 +37,7 @@ function MarkedText({ text, query }: { text: string; query: string }) {
 }
 function roleLabel(hit: MessageSearchHit) {
   if (hit.source === "conversation") return hit.task_id ? "关联会话" : "独立会话";
-  if (hit.session?.startsWith("main:")) return `主 Agent · 会话 ${Number(hit.session.slice(5)) + 1}`;
+  if (hit.session?.startsWith("main:")) return `Main Agent · 会话 ${Number(hit.session.slice(5)) + 1}`;
   if (hit.session === "plan") return "Planner";
   return `Worker #${hit.session?.slice(7)}`;
 }
@@ -250,7 +250,7 @@ export function MessageSearch({
         <p className="text-muted-foreground text-xs" aria-live="polite">
           {items.length
             ? `已找到 ${items.length} 条${cursor ? "，仍有历史待检索" : ""}`
-            : "全部会话包括可访问的任务主 Agent、Planner、Worker 及独立对话。"}
+            : "全部会话包括可访问任务中的 Main Agent、Planner、Worker，以及独立会话。"}
         </p>
       </DialogContent>
     </Dialog>

@@ -206,7 +206,7 @@ export function TaskSettings({
       <SettingsPanel value="execution" className="flex flex-col gap-5">
         <h3 className="font-medium">任务执行</h3>
         <p className="text-muted-foreground">
-          托管模式由 Planner 自动规划；手工模式由用户或主 Agent 下发意图。切换不会改变当前意图的授权。
+          托管模式由 Planner 自动规划；手工模式由用户或 Main Agent 下发意图。切换不会改变当前意图的授权。
         </p>
         <div className="flex flex-col gap-4">
           <ExecutionControl task={task} onUpdated={onUpdated} modeControl={modeControl} />

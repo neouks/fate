@@ -1,4 +1,5 @@
 import type {Activity} from './types';
+import {agentNameForRole} from './agent-names';
 export type AuditType='correction'|'control'|'important_fact'|'system';
 export type AuditFilter=AuditType|'all';
 export interface AuditEvent {type:AuditType;source:string;status:string;title:string;intent_id?:string;fact_id?:string;source_session?:string;reason?:string;}
@@ -11,7 +12,7 @@ export function auditSessionKeys(activity:Activity,originalKey:string):string[]{
  if(!event)return originalKey==='system'?[]:[originalKey];
  return [...new Set([originalKey,'system',auditKey(event.type)])];
 }
-export function auditSource(source:string){return ({user:'人工',planner:'Planner',main:'主 Agent',mainagent:'主 Agent',worker:'Worker',system:'系统',pentest:'Pentest'} as Record<string,string>)[source]||'来源未记录';}
+export function auditSource(source:string){return agentNameForRole(source)??(source==='user'?'人工':source==='system'?'系统':'来源未记录');}
 export function auditStatus(status:string){return ({submitted:'已提交',queued:'已提交',handled:'由 PI 扩展处理',delivered:'已有送达记录',stop_requested:'停止请求已提交',stopped:'已停止',paused:'已暂停',open:'已暂停',resume_requested:'恢复请求已提交',resume_started:'已恢复执行',saved:'已保存',recorded:'已记录',unknown:'状态未记录'} as Record<string,string>)[status]||'状态未记录';}
 export function auditSourceHref(taskId:string,step:Activity){
  const a=step.audit_event;if(!a)return;

@@ -10,7 +10,8 @@ export function mcpAccess(rows: Grant[]) {
   let mode: 'none' | 'all' | 'selected' = 'none';
   if (service?.enabled === true) mode = 'all';
   else if (service?.enabled !== false && rows.some(row => row.mcp_tool_name && row.enabled)) mode = 'selected';
-  const scope = mode === 'none' ? 'none' : mode === 'all' && ![...explicit.values()].includes(false) ? 'all' : 'partial';
+  const scope: 'none' | 'all' | 'partial' = mode === 'none' ? 'none' :
+    mode === 'all' && ![...explicit.values()].includes(false) ? 'all' : 'partial';
   return {mode, scope, bound: (name:string) => mode !== 'none' && (explicit.get(name) ?? mode === 'all')};
 }
 

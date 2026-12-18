@@ -609,7 +609,7 @@ export function OverviewTab({ taskId, visible = true }: { taskId: string; visibl
               )}
             </div>
           ) : (
-            <p className="text-muted-foreground text-sm">暂无目标，添加后规划者会据此派发探索意图并判定达成。</p>
+            <p className="text-muted-foreground text-sm">暂无目标，添加后 Planner 会据此派发探索意图并判定达成。</p>
           )}
         </CardContent>
       </Card>

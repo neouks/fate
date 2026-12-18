@@ -55,7 +55,7 @@ export function TaskStatusControl({ task, disabled, onUpdated }: { task: Task; d
           <AlertDialogTitle>将任务改为{states.find(([value]) => value === pending)?.[1]}？</AlertDialogTitle>
           <AlertDialogDescription>
             {pending === "running"
-              ? reopening ? "任务将以手工模式重新运行，由你或主 Agent 下发新意图。旧目标和证据保留，原超时计时重新开始。" : "恢复任务调度，按当前执行模式继续工作；达到并发上限时进入队列。"
+              ? reopening ? "任务将以手工模式重新运行，由你或 Main Agent 下发新意图。旧目标和证据保留，原超时计时重新开始。" : "恢复任务调度，按当前执行模式继续工作；达到并发上限时进入队列。"
               : pending === "done" ? "直接将任务标记为已完成并停止当前执行，无需目标验收或报告。保留已有记录，未验证的目标不会被改为达成；之后仍可对话、生成报告或下发新意图。"
                 : "停止当前执行并更新状态。会话、意图、事实和发现均保留，之后可恢复运行。"}
           </AlertDialogDescription>

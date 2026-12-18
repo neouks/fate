@@ -57,7 +57,7 @@ function SettingsHost() {
       onSectionChange={(value) => openSystemSettings(settingsSection(value))}
       footer={
         <>
-          <p className="mr-auto text-xs text-muted-foreground">{section === "about" ? "版本信息由当前运行的服务提供。" : section === "tool-access" ? "工具、MCP 和 Skill 授权统一管理，修改自动保存。" : "请使用各项保存按钮提交修改，开关按说明即时生效。"}</p>
+          <p className="mr-auto text-xs text-muted-foreground">{section === "about" ? "版本信息由当前运行的服务提供。" : section === "tool-access" ? "工具、MCP 和 Skill 的授权变更统一保存。" : "请使用各项保存按钮提交修改，开关按说明即时生效。"}</p>
           <Button variant="outline" onClick={closeSystemSettings}>
             关闭
           </Button>
@@ -70,7 +70,7 @@ function SettingsHost() {
         return (
           <SettingsPanel key={key} value={key} className="system-settings-panel">
             <SettingsPanelActive value={open && section === key}>
-              {key === "agents" ? <panels.agents initialAgentKey={agentKey} /> : key === "tool-access" ? <AccessPanel initialAgentKey={agentKey} initialCategory={params.get("settingsAccessTab") ?? undefined} /> : <Panel />}
+              {key === "agents" ? <panels.agents initialAgentKey={agentKey} /> : key === "tool-access" ? <AccessPanel initialCategory={params.get("settingsAccessTab") ?? undefined} /> : <Panel />}
             </SettingsPanelActive>
           </SettingsPanel>
         );
