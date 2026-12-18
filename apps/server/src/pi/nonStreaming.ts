@@ -22,18 +22,19 @@ export function nonStreamingFetch(fetcher: typeof fetch, api: string, observePay
     if (data.error) throw new Error(`Model response error: ${JSON.stringify(data.error)}`);
     if (api === 'openai-completions') {
       if (!Array.isArray(data.choices) || !data.choices.length) throw new Error('Non-stream response has no choices');
-      for (const choice of data.choices) {
-        if (!choice.message || !choice.finish_reason) throw new Error('Incomplete non-stream completion');
-        const delta = { ...choice.message };
-        if (delta.tool_calls) delta.tool_calls = delta.tool_calls.map((tool: object, index: number) => ({ ...tool, index }));
-        events.push({ ...data, object: 'chat.completion.chunk', choices: [{ ...choice, message: undefined, delta }] });
-      }
+      // PI consumes a single completion. Separate candidates can reuse the same
+      // tool index, so emitting them as consecutive deltas corrupts the input.
+      const choice = data.choices.find(candidate => candidate?.index === 0) ?? data.choices[0];
+      if (!choice?.message || !choice.finish_reason) throw new Error('Incomplete non-stream completion');
+      const delta = { ...choice.message };
+      if (delta.tool_calls) delta.tool_calls = delta.tool_calls.map((tool: object, index: number) => ({ ...tool, index }));
+      events.push({ ...data, object: 'chat.completion.chunk', choices: [{ ...choice, index: 0, message: undefined, delta }] });
     } else if (api === 'anthropic-messages') {
       if (!Array.isArray(data.content) || !data.stop_reason) throw new Error('Incomplete non-stream message');
       events.push({ type: 'message_start', message: { ...data, content: [], stop_reason: null, stop_sequence: null } });
       data.content.forEach((block: Record<string, unknown>, index: number) => {
         events.push({ type: 'content_block_start', index, content_block: block.type === 'tool_use' ? { ...block, input: {} } : block });
-        if (block.type === 'tool_use') events.push({ type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input ?? {}) } });
+        if (block.type === 'tool_use') events.push({ type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } });
         events.push({ type: 'content_block_stop', index });
       });
       events.push({ type: 'message_delta', delta: { stop_reason: data.stop_reason, stop_sequence: data.stop_sequence, stop_details: data.stop_details }, usage: data.usage });

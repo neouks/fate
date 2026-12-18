@@ -1,6 +1,7 @@
 import {readWindowCursor,windowCursor} from './window-cursor.js';
 import {evidenceScopePreview,EVIDENCE_INTERPRETATION} from '../evidence/fact-integrity.js';
-import {contextQueryProperties,contextQueryGroups,CONTEXT_SEARCH_MATCHES,READABLE_DOCUMENT,type SearchMatch,type SearchTopic} from './context-search-query.js';
+import {contextQueryGroups,CONTEXT_SEARCH_MATCHES,READABLE_DOCUMENT} from './context-search-query.js';
+import {assertContextSearchFilters,contextSearchParameters,type ContextSearch} from './context-search-contract.js';
 import {assetScopeSummary} from '../db/asset-scope.js';
 import {ASSET_CONTEXT_GUIDANCE,currentAssetFocus,contextAssetBindings,contextAssetSummary,resolveAssetFilter,assetFilterProperties,assertNodeAsset} from '../db/asset-context.js';
 import {contextEvidence} from './context-evidence.js';
@@ -17,38 +18,20 @@ import {ToolResultError} from './errors.js';
 import {readableTaskSQL,graphSources,resolveGraphNode,authorizedNodes} from '../db/graph_view.js';
 import {nodeDetailTool} from './graph.js';
 import {progressSummary,resultSummary,stopSummary,retryAttemptSummary} from '../agent/context-projection.js';
-import {searchPlannerHistory,getPlannerHistory,getPlannerHistoryContent,getPlannerDispatchOutput,PLANNER_HISTORY_ROLES} from './planner-history.js';
+import {searchPlannerHistory,getPlannerHistory,getPlannerHistoryContent,getPlannerDispatchOutput} from './planner-history.js';
 
-interface Search {match?:SearchMatch;topic?:SearchTopic;observation_type?:string;scope?:'current_assets'|'task';source?:'graph'|'planner_session'|'operations'|'needs';q?:string;types?:string[];roles?:string[];include_content?:boolean;state?:string;asset_id?:number;intent_id?:number;task_id?:number;limit?:number;cursor?:string;}
-const graphOnlySearchFields = ['q', 'types', 'state', 'match', 'topic', 'observation_type'] as const;
-const historyExcludedFields = ['types', 'state', 'asset_id', 'intent_id', 'scope', 'match', 'topic', 'observation_type'] as const;
-
-function validateSearchFilters(args: Search) {
-  const excluded = args.source === 'planner_session' ? historyExcludedFields :
-    args.source === 'needs' || args.source === 'operations' ? graphOnlySearchFields : [];
-  const fields = excluded.filter(key => Object.hasOwn(args, key));
-  if (fields.length) throw new ToolResultError(`source=${args.source} 不支持字段：${fields.join('、')}`, {
-    error_code: 'CONTEXT_SEARCH_UNSUPPORTED_FIELDS', fields,
-  });
-}
-
-export async function searchContext(c:ToolRunContext,args:Search) {
-  validateSearchFilters(args);
+export async function searchContext(c:ToolRunContext,args:ContextSearch) {
+  assertContextSearchFilters(args,c);
   await recallPermission(c,'context_search');
-  if(args.roles!==undefined&&args.source!=='planner_session')throw new Error('roles 仅适用于 source=planner_session；图节点类型使用 types');
-  if(args.include_content!==undefined&&args.source!=='planner_session')throw new Error('include_content 仅适用于 source=planner_session');
   if(args.source==='needs'){
-    if(args.task_id&&args.task_id!==c.taskID)throw new Error('上下文清单仅限当前任务');
     const page=await contextNeeds(c,{asset_id:args.asset_id,scope:args.scope,intent_id:args.intent_id,limit:args.limit,cursor:args.cursor});
     return {...page,has_more:page.next_cursor!==null};
   }
   if(args.source==='operations'){
-    if(args.task_id&&args.task_id!==c.taskID)throw new Error('操作记录仅限当前任务');
     const page=await readOperations(c,{asset_id:args.asset_id,scope:args.scope,intent_id:args.intent_id,after:args.cursor?Number(args.cursor):undefined,limit:args.limit});
     return {...page,has_more:page.next_cursor!==null,next_cursor:page.next_cursor===null?null:String(page.next_cursor),detail_tool:'context_get'};
   }
   if(args.source==='planner_session')return searchPlannerHistory(c,args);
-  if(args.source!==undefined&&args.source!=='graph')throw new Error('未知上下文来源');
   args={...args,q:args.q?.trim()};
   if(Array.from(args.q??'').length>200)throw new Error('q 最多 200 字符');
   const source=args.task_id&&args.task_id!==c.taskID?(await graphSources(c.db,c.taskID)).find(s=>s.taskID===args.task_id):{taskID:c.taskID,expID:c.expID};
@@ -60,10 +43,7 @@ export async function searchContext(c:ToolRunContext,args:Search) {
     (args.scope==='current_assets'||args.scope!=='task'&&args.intent_id===undefined&&args.task_id===undefined&&['planner','worker'].includes(c.role));
   const focus=focused?await currentAssetFocus(c):undefined;
   const assetIDs=args.asset_id!==undefined?await resolveAssetFilter(c,{asset_id:args.asset_id}):focus?.asset_ids;
-  if(args.types?.includes('activity')){
-    if(args.match!==undefined||args.topic!==undefined||args.observation_type!==undefined)throw new Error('activity 不支持 match/topic/observation_type；请用 graph 查询事实与发现');
-    return searchActivitiesAndNodes(c,args);
-  }
+  if(args.types?.includes('activity'))return searchActivitiesAndNodes(c,args);
   const groups=contextQueryGroups(args);
   let types=[...new Set(args.types??['fact','finding','intent'])].sort();
   if(types.some(t=>!['fact','finding','intent','goal','hint','digest'].includes(t)))throw new Error('未知上下文类型');
@@ -125,18 +105,20 @@ export async function searchContext(c:ToolRunContext,args:Search) {
     detail_tool:'context_get',evidence_interpretation:EVIDENCE_INTERPRETATION};
 }
 
-export function contextSearchTool(c:ToolRunContext){return domainTool<Search>({name:'context_search',description:ASSET_CONTEXT_GUIDANCE+' 按索引文本、方向 topic、观察类型 observation_type、资产、意图和状态检索授权探索图；措辞不一致时用 topic 或 match=related 扩展已知别名，包含冷图原始节点。节点按新到旧返回；默认 fact/finding/intent。返回命中片段、Unicode match_offset 和可直接交给 context_get 的 read。has_more=true 时保留查询参数用 next_cursor 续页；第一页无结果不能证明方向未测试，优先按 asset_id 核对。来源任务只读。',readOnly:true,
-  parameters:{type:'object',properties:{scope:{type:'string',enum:['current_assets','task'],description:'graph 默认按当前测试资产检索；task 显式扩展到所选任务全图（包括未绑定资产的记录）。指定 asset_id/intent_id/task_id 时按显式范围检索。'},...contextQueryProperties,source:{type:'string',enum:c.role==='planner'?['graph','planner_session','operations','needs']:['worker','mainagent'].includes(c.role)?['graph','operations','needs']:['graph','needs'],description:'默认 graph。needs/operations 支持 asset_id、scope、intent_id、task_id、limit、cursor；operations 查询本任务工具执行记录，Worker 仅能读取自己的记录；planner_session 召回规划历史'},...(c.role==='planner'?{include_content:{type:'boolean',description:'仅 planner_session：同时读取可完整容纳的短原文，最多3条、每条3000字符且总输出有界。original=true 且有 content/read_receipt 才是已返回原文；其他项按 read 用 context_get 续读。'},roles:{type:'array',minItems:1,maxItems:6,items:{type:'string',enum:PLANNER_HISTORY_ROLES},description:'仅 planner_session：按原始条目角色筛选。查规划结论可选 assistant；未指定保留所有角色。'}}:{}),q:{type:'string',maxLength:200,description:'不区分大小写的字面关键词；literal 按完整短语匹配；不同措辞可用 topic 或 match=related 补查。空值按筛选条件列出。'},types:{type:'array',items:{type:'string',enum:['fact','finding','intent','goal','hint','digest','activity']}},state:{type:'string'},asset_id:assetFilterProperties.asset_id,intent_id:{type:'integer',minimum:1},task_id:{type:'integer',minimum:1},limit:{type:'integer',minimum:1,maximum:50},cursor:{type:'string'}},
-    allOf:[
-      {not:{required:['source'],properties:{source:{enum:['operations','needs']}},anyOf:graphOnlySearchFields.map(key=>({required:[key]}))}},
-      {not:{anyOf:[{required:['roles']},{required:['include_content']}],not:{required:['source'],properties:{source:{const:'planner_session'}}}}},
-      {not:{required:['source'],properties:{source:{const:'planner_session'}},anyOf:historyExcludedFields.map(key=>({required:[key]}))}},
-    ],
-  },prepareArguments(input) {
-    const args = input as Search;
-    if (args && typeof args === 'object') validateSearchFilters(args);
-    return args;
-  },run:(args,ctx)=>searchContext(ctx,args)},c);}
+export function contextSearchTool(c:ToolRunContext){
+  return domainTool<ContextSearch>({
+    name:'context_search',
+    description:ASSET_CONTEXT_GUIDANCE+' 检索授权上下文。先选 source，再按该来源的字段表填写。返回命中、稳定引用和分页游标。',
+    readOnly:true,
+    parameters:contextSearchParameters(c.role),
+    prepareArguments(input){
+      const args=input as ContextSearch;
+      if(args&&typeof args==='object')assertContextSearchFilters(args,c);
+      return args;
+    },
+    run:(args,ctx)=>searchContext(ctx,args),
+  },c);
+}
 
 function legacyContextGetTool(c:ToolRunContext){return domainTool<{ref:string;version?:number;offset?:number;after_edge?:number;anchor_offset?:number}>({name:'context_get',description:'读取 node:ID 的详情、证据和图关系。超过单页时继续 offset/after_edge/anchor_offset；version 可拒绝读取过程中被修改的节点。',readOnly:true,
   parameters:{type:'object',properties:{ref:{type:'string',pattern:'^node:[1-9][0-9]*$'},version:{type:'integer',minimum:0},offset:{type:'integer',minimum:0},after_edge:{type:'integer',minimum:0},anchor_offset:{type:'integer',minimum:0}},required:['ref']},
@@ -168,7 +150,7 @@ async function recallPermission(c:ToolRunContext,key:string){
   const row=(await c.db.query('SELECT enabled,agents FROM tools WHERE key=$1',[key])).rows[0];
   if(row&&(row.enabled===false||!Array.isArray(row.agents)||!row.agents.includes(c.role)))throw new Error(`当前角色无 ${key} 读取权限`);
 }
-async function searchActivitiesAndNodes(c:ToolRunContext,args:Search){
+async function searchActivitiesAndNodes(c:ToolRunContext,args:ContextSearch){
   await recallPermission(c,'search_worker_traces');
   // The old trace search is local-only. Merging tools must not add cross-task search.
   if(args.task_id&&args.task_id!==c.taskID)throw new Error('活动检索仅限本任务');

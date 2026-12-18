@@ -43,6 +43,25 @@ function unionCount(schema:Record<string,unknown>):number{
     children.reduce((count:number,child)=>count+(child&&typeof child==='object'?unionCount(child):0),0);
 }
 
+type Rule=Record<string,unknown>;
+function allowsNull(rule:Rule):boolean{
+  return rule.type==='null'||Array.isArray(rule.type)&&rule.type.includes('null')||
+    rule.const===null||Array.isArray(rule.enum)&&rule.enum.includes(null)||
+    Array.isArray(rule.anyOf)&&rule.anyOf.some(allowsNull);
+}
+
+// PI closes every object and makes optional fields required in strict mode.
+// An open map would become {}, and a nullable field could no longer distinguish
+// "leave unchanged" from "clear". Neither conversion can be reversed at dispatch.
+function losesInputChoices(rule:Rule):boolean{
+  if(rule.type==='array'&&rule.items&&losesInputChoices(rule.items as Rule))return true;
+  if(rule.type!=='object')return false;
+  const fields=Object.entries((rule.properties??{}) as Record<string,Rule>);
+  if(!fields.length&&rule.additionalProperties!==false)return true;
+  const required=new Set(Array.isArray(rule.required)?rule.required:[]);
+  return fields.some(([key,child])=>(!required.has(key)&&allowsNull(child))||losesInputChoices(child));
+}
+
 /** Only a successful end-to-end probe enables strict requests. Schemas that
  * cannot be represented are left intact; never drop required/oneOf/not to make
  * a provider accept them. The executor always retains the original schema. */
@@ -65,7 +84,7 @@ export function applyToolSampling(body:Record<string,unknown>,profile:ProfileLik
           (anthropic&&(anthropicUnsupported.has(key)||key==='minItems'&&value!==0&&value!==1||
             key==='format'&&!anthropicFormats.has(String(value)))));
         const cost=anthropic?unionCount(candidate):0;
-        if(unions+cost<=16){compiled=candidate;unions+=cost;}
+        if(unions+cost<=16&&!losesInputChoices(schema)){compiled=candidate;unions+=cost;}
       }
       catch{/* Unsupported schemas remain authoritative and locally validated. */}
     }

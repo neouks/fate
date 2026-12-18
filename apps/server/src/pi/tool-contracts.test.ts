@@ -9,7 +9,7 @@ import {validateToolArguments} from '@earendil-works/pi-ai/utils/validation';
 import {runContext} from '../tools/context.js';
 import type {Database} from '../db/index.js';
 import {recordFactTool} from '../tools/graph.js';
-import {contextGetTool} from '../tools/context-read.js';
+import {contextGetTool,contextSearchTool} from '../tools/context-read.js';
 import {effectiveToolDescription} from '../agent/tool-descriptions.js';
 import {compactToolSchema} from '../agent/tool-declarations.js';
 import {PREVIOUS_CONTEXT_ITEM_LIMIT_GUIDANCE} from '../tools/input-contracts.js';
@@ -94,7 +94,7 @@ test('search declaration uses enabled and configured providers and leaves runtim
 });
 
 test('actual OpenAI and Anthropic requests preserve current domain contracts',async()=>{
-  const tools=[contextGetTool(ctx),recordFactTool(ctx)].map(compactToolSchema);
+  const tools=[contextGetTool(ctx),contextSearchTool({...ctx,intentID:2}),recordFactTool(ctx)].map(compactToolSchema);
   for(const format of ['openai','anthropic'] as const){
     const requests:any[]=[];
     const fetcher:typeof fetch=async(input,init)=>{
@@ -116,6 +116,13 @@ test('actual OpenAI and Anthropic requests preserve current domain contracts',as
         assert.match(actual.properties.items.items.properties.version.description,/0 是实际版本/);
         const args={items:[{ref:'traffic:fixture:response:packet',max_chars:4000}]};
         assert.doesNotThrow(()=>prepare({...tool,parameters:actual},args));
+      }else if(tool.name==='context_search'){
+        const wireTool={...tool,parameters:actual};
+        assert.match(actual.properties.source.description,/operations 允许/);
+        assert.match(actual.properties.intent_id.description,/宿主绑定到当前意图/);
+        assert.doesNotThrow(()=>prepare(wireTool,{source:'operations',limit:5}));
+        assert.throws(()=>prepare(wireTool,{source:'operations',types:['activity'],intent_id:3}));
+        assert.throws(()=>tool.prepareArguments?.({source:'operations',intent_id:3}),/只能读取自己的操作记录/);
       }else assert.doesNotThrow(()=>prepare({...tool,parameters:actual},{facts:[fact]}));
     }
   }

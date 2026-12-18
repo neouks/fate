@@ -102,23 +102,14 @@ export function describeToolContract(name: string, description: string): string 
   if (name === 'kill_work') return description + ' 支持等待中或运行中意图；核对返回 state，停止失败不得下发替代意图，不能绕过用户暂停或取消。';
   if (name === 'insert_assets') return description + ' 整批失败返回工具错误，部分成功只重试失败项。';
   if (name === 'register_user_target') return description + ' evidence 引用完整原句或独立目标地址行。精确域名用 subdomain；root_domain 仅用于原文明确的通配根域。';
-  if (name === 'context_search') return description + ' source=operations/needs 支持可选 asset_id 和 scope，不支持图谱筛选 q/types/state/match/topic/observation_type。默认按当前资产查图；跨资产用 asset_id 或 scope=task，未命中不能证明不存在。';
+  if (name === 'context_search') return description + ' 先选 source，只使用该来源列出的字段。';
   return description;
 }
 
 export function roleToolParameters(name:string,parameters:Record<string,unknown>,role:string):Record<string,unknown> {
-  if(role==='planner'||!['context_search','context_get'].includes(name))return parameters;
+  if(role==='planner'||name!=='context_get')return parameters;
   const result=structuredClone(parameters) as any;
-  if(name==='context_search'&&result.properties?.source){
-    delete result.properties.roles;
-    delete result.properties.include_content;
-    const source=result.properties.source;
-    if(Array.isArray(source.enum))source.enum=source.enum.filter((value:string)=>value!=='planner_session');
-    if(typeof source.description==='string')source.description=source.description.replace('；planner_session 召回规划历史','');
-  }
-  if(name==='context_get'){
-    const ref=result.properties?.items?.items?.properties?.ref;
-    if(typeof ref?.pattern==='string')ref.pattern=ref.pattern.replace('session:[a-zA-Z0-9_-]+|','');
-  }
+  const ref=result.properties?.items?.items?.properties?.ref;
+  if(typeof ref?.pattern==='string')ref.pattern=ref.pattern.replace('session:[a-zA-Z0-9_-]+|','');
   return result;
 }

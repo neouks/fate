@@ -1,8 +1,107 @@
 diff --git a/dist/api/anthropic-messages.js b/dist/api/anthropic-messages.js
-index e54a4db070ccad890d530adf8fcda5e8acc31cd9..f22961e168134a65408f10fcc667475864f3ce28 100644
+index e54a4db..2eb45ef 100644
 --- a/dist/api/anthropic-messages.js
 +++ b/dist/api/anthropic-messages.js
-@@ -1405,25 +1405,15 @@ function convertTools(tools, isOAuthToken, supportsEagerToolInputStreaming, supp
+@@ -8,7 +8,6 @@ import { AssistantMessageEventStream } from "../utils/event-stream.js";
+ import { shortHash } from "../utils/hash.js";
+ import { headersToRecord } from "../utils/headers.js";
+ import { getIdentityHeaders } from "../utils/identity.js";
+-import { parseJsonWithRepair } from "../utils/json-parse.js";
+ import { applyOpenRouterReportedCost, isOpenRouterModel, } from "../utils/openrouter-cost.js";
+ import { getProviderEnvValue } from "../utils/provider-env.js";
+ import { retryProviderRequest } from "../utils/provider-retry.js";
+@@ -441,7 +440,7 @@ async function* iterateAnthropicEvents(response, signal) {
+             continue;
+         }
+         try {
+-            const event = parseJsonWithRepair(sse.data);
++            const event = JSON.parse(sse.data);
+             if (event.type === "message_start") {
+                 sawMessageStart = true;
+             }
+@@ -451,8 +450,7 @@ async function* iterateAnthropicEvents(response, signal) {
+             yield event;
+         }
+         catch (error) {
+-            const message = error instanceof Error ? error.message : String(error);
+-            throw new Error(`Could not parse Anthropic SSE event ${sse.event}: ${message}; data=${sse.data}; raw=${sse.raw.join("\\n")}`);
++            throw new Error(`Could not parse Anthropic SSE event ${sse.event}`);
+         }
+     }
+     if (sawMessageStart && !sawMessageEnd) {
+@@ -579,6 +577,7 @@ export const stream = (model, context, options) => {
+             stream.push({ type: "start", partial: output });
+             // Stream state per Anthropic block index, kept off the content blocks so it never reaches partials.
+             const openBlocks = new Map();
++            const toolIds = new Set();
+             const openBlock = (anthropicIndex) => {
+                 const open = openBlocks.get(anthropicIndex);
+                 return open === undefined ? undefined : { ...open, block: output.content[open.contentIndex] };
+@@ -610,6 +609,8 @@ export const stream = (model, context, options) => {
+                     calculateCost(usageModel, output.usage);
+                 }
+                 else if (event.type === "content_block_start") {
++                    if (openBlocks.has(event.index))
++                        throw new Error("Anthropic stream reused an open content block");
+                     if (event.content_block.type === "fallback") {
+                         if (output.content.length > 0) {
+                             throw new Error("Anthropic performed an unsupported mid-output model fallback");
+@@ -641,6 +642,12 @@ export const stream = (model, context, options) => {
+                         stream.push({ type: "thinking_start", contentIndex: output.content.length - 1, partial: output });
+                     }
+                     else if (event.content_block.type === "tool_use") {
++                        const { id, input } = event.content_block;
++                        if (!Number.isSafeInteger(event.index) || event.index < 0 || typeof id !== "string" || !id.trim() || toolIds.has(id))
++                            throw new Error("Invalid or duplicate Anthropic tool identity");
++                        toolIds.add(id);
++                        if (input !== undefined && (!input || typeof input !== "object" || Array.isArray(input)))
++                            throw new Error("Invalid Anthropic tool input");
+                         output.content.push({
+                             type: "toolCall",
+                             id: event.content_block.id,
+@@ -652,6 +659,7 @@ export const stream = (model, context, options) => {
+                         openBlocks.set(event.index, {
+                             contentIndex: output.content.length - 1,
+                             arguments: new ToolCallArgumentsStream(),
++                            hasInitialInput: input !== undefined && Object.keys(input).length > 0,
+                         });
+                         stream.push({ type: "toolcall_start", contentIndex: output.content.length - 1, partial: output });
+                     }
+@@ -681,7 +689,11 @@ export const stream = (model, context, options) => {
+                         }
+                     }
+                     else if (event.delta.type === "input_json_delta") {
+-                        if (open?.block.type === "toolCall" && open.arguments !== undefined) {
++                        if (open?.block.type !== "toolCall" || !open.arguments || typeof event.delta.partial_json !== "string")
++                            throw new Error("Unbound Anthropic tool argument delta");
++                        if (event.delta.partial_json) {
++                            if (open.hasInitialInput)
++                                throw new Error("Conflicting Anthropic initial and streamed tool inputs");
+                             open.block.arguments = open.arguments.append(event.delta.partial_json);
+                             stream.push({
+                                 type: "toolcall_delta",
+@@ -720,7 +732,9 @@ export const stream = (model, context, options) => {
+                             });
+                         }
+                         else if (block.type === "toolCall" && open.arguments !== undefined) {
+-                            Object.assign(block, open.arguments.finish());
++                            // Some compatible endpoints deliver the entire object at block_start.
++                            if (!open.hasInitialInput)
++                                Object.assign(block, open.arguments.finish());
+                             stream.push({
+                                 type: "toolcall_end",
+                                 contentIndex: index,
+@@ -788,6 +802,9 @@ export const stream = (model, context, options) => {
+             if (output.stopReason === "aborted" || output.stopReason === "error") {
+                 throw new Error(output.errorMessage || "An unknown error occurred");
+             }
++            // A preview is never executable. PI already rejects all calls on length.
++            if (output.stopReason !== "length" && [...openBlocks.values()].some(open => open.arguments))
++                throw new Error("Anthropic stream ended with an unfinished tool call");
+             if (thread)
+                 recordThreadReply(model, thread, params, output, isOAuth, compat.allowEmptySignature);
+             if (inputTransformations && inputTransformations.length > 0) {
+@@ -1405,25 +1422,15 @@ function convertTools(tools, isOAuthToken, supportsEagerToolInputStreaming, supp
              ? undefined
              : resolveJsonSchemaStrictSampling(tool, supportsStrictTools, isAnthropicStrictUnsupportedKeyword);
          const parameters = getJsonSchemaToolParameters(tool, strict);
@@ -35,3 +134,193 @@ index e54a4db070ccad890d530adf8fcda5e8acc31cd9..f22961e168134a65408f10fcc6674758
          return {
              name: isOAuthToken ? toClaudeCodeName(tool.name) : tool.name,
              description: tool.description,
+diff --git a/dist/api/openai-completions.js b/dist/api/openai-completions.js
+index add2925..3bd2899 100644
+--- a/dist/api/openai-completions.js
++++ b/dist/api/openai-completions.js
+@@ -10,7 +10,7 @@ import { applyOpenRouterNativeFinishReason, flagOpenRouterEmptyStop, readOpenRou
+ import { getProviderEnvValue } from "../utils/provider-env.js";
+ import { retryProviderRequest } from "../utils/provider-retry.js";
+ import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
+-import { ToolCallArgumentsStream } from "../utils/streaming-json.js";
++import { toolArgumentText, ToolCallArgumentsStream } from "../utils/streaming-json.js";
+ import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.js";
+ import { getDeclaredTools, resolveTranscript, resolveTranscriptTools, } from "../utils/transcript.js";
+ import { appendGrammarToolInputJsonDelta, closeGrammarToolInputJson, createGrammarToolInputProperties, getGrammarToolInput, getJsonSchemaToolParameters, resolveGrammarConstrainedSampling, resolveJsonSchemaStrictSampling, } from "./constrained-sampling.js";
+@@ -182,6 +182,8 @@ export const stream = (model, context, options) => {
+                     });
+                 }
+                 else if (block.type === "toolCall") {
++                    if (output.stopReason !== "length" && (typeof block.id !== "string" || !block.id.trim()))
++                        throw new Error("Missing Chat tool call ID");
+                     const input = toolCallStates.get(block).input;
+                     toolCallStates.delete(block);
+                     if (input.kind === "custom") {
+@@ -263,6 +265,11 @@ export const stream = (model, context, options) => {
+                     });
+                 }
+                 const state = toolCallStates.get(block);
++                if ((streamIndex !== undefined && state.streamIndex !== undefined && streamIndex !== state.streamIndex) ||
++                    (toolCall.id && block.id && toolCall.id !== block.id) ||
++                    (toolCall.id && toolCallBlocksById.has(toolCall.id) && toolCallBlocksById.get(toolCall.id) !== block) ||
++                    (name && block.name && name !== block.name))
++                    throw new Error("Conflicting Chat tool call index, ID or name");
+                 if (streamIndex !== undefined && state.streamIndex === undefined) {
+                     state.streamIndex = streamIndex;
+                     toolCallBlocksByIndex.set(streamIndex, block);
+@@ -293,7 +300,8 @@ export const stream = (model, context, options) => {
+                 if (chunk.usage) {
+                     output.usage = parseChunkUsage(chunk.usage, model);
+                 }
+-                const choice = Array.isArray(chunk.choices) ? chunk.choices[0] : undefined;
++                // Alternatives are independent completions, never argument fragments.
++                const choice = Array.isArray(chunk.choices) ? chunk.choices.find(c => (c?.index ?? 0) === 0) : undefined;
+                 if (!choice)
+                     continue;
+                 // Fallback: some providers (e.g., Moonshot) return usage
+@@ -390,8 +398,8 @@ export const stream = (model, context, options) => {
+                             }
+                             let delta = "";
+                             const input = state.input;
+-                            if (toolCall.function?.arguments && input.kind === "json") {
+-                                delta = toolCall.function.arguments;
++                            if (toolCall.function?.arguments !== undefined && input.kind === "json") {
++                                delta = toolArgumentText(toolCall.function.arguments);
+                                 block.arguments = input.arguments.append(delta);
+                             }
+                             else if (toolCall.custom?.input && input.kind === "custom") {
+diff --git a/dist/api/openai-responses-shared.js b/dist/api/openai-responses-shared.js
+index 7b58756..a82b20e 100644
+--- a/dist/api/openai-responses-shared.js
++++ b/dist/api/openai-responses-shared.js
+@@ -2,7 +2,7 @@ import { calculateCost } from "../models.js";
+ import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.js";
+ import { shortHash } from "../utils/hash.js";
+ import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
+-import { ToolCallArgumentsStream } from "../utils/streaming-json.js";
++import { toolArgumentText, ToolCallArgumentsStream } from "../utils/streaming-json.js";
+ import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.js";
+ import { resolveTranscript, resolveTranscriptTools } from "../utils/transcript.js";
+ import { appendGrammarToolInputJsonDelta, closeGrammarToolInputJson, getGrammarToolInput, getJsonSchemaToolParameters, resolveGrammarConstrainedSampling, resolveJsonSchemaStrictSampling, } from "./constrained-sampling.js";
+@@ -397,6 +397,8 @@ export function convertResponsesTools(tools, options) {
+ export async function processResponsesStream(openaiStream, output, stream, model, options) {
+     let sawTerminalResponseEvent = false;
+     const outputSlots = new Map();
++    const toolCallIds = new Set();
++    const toolIndexes = new Set();
+     // Tool calls whose output_item.done has not arrived yet.
+     const unfinishedToolCalls = new Set();
+     const reasoningBlocksById = new Map();
+@@ -420,6 +422,13 @@ export async function processResponsesStream(openaiStream, output, stream, model
+         });
+     };
+     const createSlot = (outputIndex, item) => {
++        if (item.type === "function_call" || item.type === "custom_tool_call") {
++            if (typeof item.call_id !== "string" || !item.call_id.trim() || toolCallIds.has(item.call_id) ||
++                !Number.isSafeInteger(outputIndex) || outputIndex < 0 || toolIndexes.has(outputIndex) || outputSlots.has(outputIndex))
++                throw new Error("Invalid or duplicate Responses tool identity");
++            toolCallIds.add(item.call_id);
++            toolIndexes.add(outputIndex);
++        }
+         if (item.type === "reasoning") {
+             const block = { type: "thinking", thinking: "" };
+             output.content.push(block);
+@@ -447,7 +456,7 @@ export async function processResponsesStream(openaiStream, output, stream, model
+                 type: "toolCall",
+                 id: `${item.call_id}|${item.id}`,
+                 name: item.name,
+-                arguments: item.arguments ? args.append(item.arguments) : {},
++                arguments: item.arguments !== undefined ? args.append(toolArgumentText(item.arguments)) : {},
+                 ...(item.namespace !== undefined ? { namespace: item.namespace } : {}),
+             };
+             output.content.push(block);
+@@ -456,6 +465,7 @@ export async function processResponsesStream(openaiStream, output, stream, model
+                 type: "toolCall",
+                 block,
+                 contentIndex: output.content.length - 1,
++                itemId: item.id,
+                 input: { kind: "json", arguments: args },
+             };
+             outputSlots.set(outputIndex, slot);
+@@ -487,7 +497,11 @@ export async function processResponsesStream(openaiStream, output, stream, model
+         return undefined;
+     };
+     const getOrCreateSlot = (outputIndex, item) => {
+-        return outputSlots.get(outputIndex) ?? createSlot(outputIndex, item);
++        const slot = outputSlots.get(outputIndex) ?? createSlot(outputIndex, item);
++        if (slot?.type === "toolCall" && (slot.block.id !== `${item.call_id}|${item.id}` || slot.block.name !== item.name ||
++            (slot.input.kind === "json" ? item.type !== "function_call" : item.type !== "custom_tool_call")))
++            throw new Error("Conflicting Responses tool identity at completion");
++        return slot;
+     };
+     // Azure OpenAI can omit reasoning.encrypted_content from response.output_item.done
+     // and provide it only in response.completed.response.output. Backfill the
+@@ -624,16 +638,16 @@ export async function processResponsesStream(openaiStream, output, stream, model
+         }
+         else if (event.type === "response.function_call_arguments.delta") {
+             const slot = getSlot(event.output_index, "toolCall");
+-            if (slot?.input.kind !== "json")
+-                continue;
+-            slot.block.arguments = slot.input.arguments.append(event.delta);
++            if (slot?.input.kind !== "json" || (event.item_id && slot.itemId !== event.item_id))
++                throw new Error("Unbound Responses tool arguments");
++            slot.block.arguments = slot.input.arguments.append(toolArgumentText(event.delta));
+             pushToolCallDelta(slot, event.delta);
+         }
+         else if (event.type === "response.function_call_arguments.done") {
+             const slot = getSlot(event.output_index, "toolCall");
+-            if (slot?.input.kind !== "json")
+-                continue;
+-            const replaced = slot.input.arguments.replace(event.arguments);
++            if (slot?.input.kind !== "json" || (event.item_id && slot.itemId !== event.item_id))
++                throw new Error("Unbound Responses tool arguments");
++            const replaced = slot.input.arguments.replace(toolArgumentText(event.arguments));
+             slot.block.arguments = replaced.arguments;
+             if (replaced.delta)
+                 pushToolCallDelta(slot, replaced.delta);
+@@ -680,8 +694,8 @@ export async function processResponsesStream(openaiStream, output, stream, model
+                 outputSlots.delete(event.output_index);
+             }
+             else if (item.type === "function_call" && slot?.type === "toolCall" && slot.input.kind === "json") {
+-                if (item.arguments)
+-                    slot.input.arguments.replace(item.arguments);
++                if (item.arguments !== undefined && item.arguments !== "")
++                    slot.input.arguments.replace(toolArgumentText(item.arguments));
+                 Object.assign(slot.block, slot.input.arguments.finish());
+                 if (item.namespace !== undefined)
+                     slot.block.namespace = item.namespace;
+diff --git a/dist/utils/json-parse.js b/dist/utils/json-parse.js
+index c282e30..319f62a 100644
+--- a/dist/utils/json-parse.js
++++ b/dist/utils/json-parse.js
+@@ -92,7 +92,9 @@ export function parseToolCallArguments(json) {
+     if (!json?.trim())
+         return { arguments: {} };
+     try {
+-        const parsed = parseJsonWithRepair(json);
++        // Preview parsing may repair partial JSON. Finished arguments are
++        // executable input, so changing their text is not permitted.
++        const parsed = JSON.parse(json);
+         if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+             throw new Error("Tool arguments must be a JSON object");
+         }
+diff --git a/dist/utils/streaming-json.js b/dist/utils/streaming-json.js
+index 53473fb..87b5329 100644
+--- a/dist/utils/streaming-json.js
++++ b/dist/utils/streaming-json.js
+@@ -402,6 +402,15 @@ export class StreamingJsonParser {
+         return childSlot?.kind === "root" ? child : this.#root;
+     }
+ }
++// Compatible providers may supply a complete, already decoded object.
++// Never pass objects through string concatenation or accept scalar arguments.
++export function toolArgumentText(input) {
++    if (typeof input === "string")
++        return input;
++    if (input && typeof input === "object" && !Array.isArray(input))
++        return JSON.stringify(input);
++    throw new Error("Invalid tool arguments: expected JSON text or object");
++}
+ /**
+  * The arguments of one streaming tool call: the raw text, for the one full parse when the call ends, and a
+  * `StreamingJsonParser` for the partial arguments in between. Providers keep one per call in their own stream state,

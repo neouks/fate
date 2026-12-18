@@ -154,6 +154,43 @@ test('malformed JSON never executes and receives a bounded JSON correction recei
   for(const receipt of r.receipts){const value=JSON.parse((receipt.content[0] as any).text);assert.equal(value.error_code,'TOOL_ARGUMENT_INVALID');assert.equal(value.executed,false);}
 });
 
+test('finished tool calls reject invalid string escapes and unescaped control characters',async t=>{
+  const effects:unknown[]=[];
+  const tool=defineTool({name:'fixture_text',label:'Fixture',description:'Echo inert text',parameters:schema,
+    async execute(_id,args){effects.push(args);return {content:[],details:{}};}});
+  const valid={time:4,note:'C:\\sample\nsecond line'};
+  const r=await run(t,[tool],(_body,i)=>{
+    if(i===1)return replyCalls(call('bad_escape',tool.name,String.raw`{"time":4,"note":"C:\sample"}`));
+    if(i===2)return replyCalls(call('bad_control',tool.name,'{"time":4,"note":"first\nsecond"}'));
+    if(i===3)return replyCalls(call('valid',tool.name,valid));
+    return done;
+  });
+  assert.deepEqual(effects,[valid]);
+  assert.deepEqual(r.receipts.map(receipt=>receipt.isError),[true,true,false]);
+  for(const receipt of r.receipts.slice(0,2)){
+    const content=receipt.content[0];
+    assert.equal(content?.type,'text');
+    assert.equal(JSON.parse(content.text).executed,false);
+  }
+});
+
+test('argument preparation cannot mutate the original assistant tool call',async t=>{
+  const effects:unknown[]=[];
+  const tool=defineTool({name:'fixture_trim',label:'Fixture',description:'Trim inert text',parameters:schema,
+    prepareArguments(input){
+      const args=input as {time:number;note:string};
+      args.note=args.note.trim();
+      return args;
+    },
+    async execute(_id,args){effects.push(args);return {content:[],details:{}};}});
+  const original={time:4,note:'  fixture  '};
+  const r=await run(t,[tool],(_body,i)=>i===1?replyCalls(call('trim',tool.name,original)):done);
+  const assistantCall=r.runner.sessionEntries.flatMap(entry=>entry.type==='message'&&entry.message.role==='assistant'
+    ?entry.message.content.filter(block=>block.type==='toolCall'):[])[0];
+  assert.deepEqual(assistantCall?.arguments,original);
+  assert.deepEqual(effects,[{time:4,note:'fixture'}]);
+});
+
 test('worker closes with its settlement tools after exhausting argument corrections',{timeout:20000},async t=>{
   let effects=0,reports=0;
   const tools=[defineTool({name:'wait',label:'Wait',description:'fixture',parameters:schema,async execute(){effects++;return {content:[],details:{}};}}),
@@ -276,7 +313,7 @@ test('PI cannot coerce null or booleans through a referenced number before autho
   const effects:unknown[]=[],authorized:string[]=[];
   const tool=defineTool({name:'fixture_number',label:'Fixture',description:'Data only',
     parameters:{...schema,properties:{time:{$ref:'#/$defs/time'},note:{type:'string'}},$defs:{time:{type:'number'}}},
-    prepareArguments(input){return input;},
+    prepareArguments(input){return input as Record<string,unknown>;},
     async execute(_id,input){effects.push(input);return {content:[],details:{}};}});
   const r=await run(t,[tool],(_body,i)=>i<=3?replyCalls(call('test'+i,tool.name,{time:[true,null,4][i-1],note:null})):done,
     {guard:async event=>{authorized.push(event.toolCallId);return {block:false};}});
@@ -355,7 +392,7 @@ test('branch guidance is derived from required sets and never inverts a negated 
         {required:['id','revision'],not:{required:forbid}},
       ]};
     const fn={type:'function',name:'books',description:'Book catalogue',parameters};
-    const body={tools:[fn,{name:'books2',input_schema:parameters,description:'Catalogue'}]};
+    const body={tools:[fn,{name:'books2',input_schema:parameters,description:'Catalogue'}] as const};
     const wire=prepareToolGeneration(body) as typeof body;
     assert.deepEqual(wire.tools[0]!.parameters,parameters);
     assert.deepEqual(wire.tools[1]!.input_schema,parameters);
@@ -381,4 +418,38 @@ test('reference-bound tools reject unobserved versions before dispatch even if t
   assert.equal(result.requests.length,3);
   assert.deepEqual(executed,[valid]);
   assert.equal(JSON.parse((result.receipts[0]!.content[0] as any).text).executed,false);
+});
+
+test('strict sampling cannot collapse free-form maps to empty objects or require meaningful nullable inputs',()=>{
+  for(const format of ['openai','openai-responses','anthropic']){
+    const p={...profile,format};
+    for(const property of [{type:'array',items:{type:'object'}},{type:'object',properties:{}},
+      {type:['string','null']},{anyOf:[{type:'string'},{type:'null'}]}]){
+      const parameters={type:'object',additionalProperties:false,properties:{metadata:property}};
+      const fn=format==='anthropic'?{name:'catalog',input_schema:parameters}:{name:'catalog',parameters};
+      const entry=format==='openai'?{type:'function',function:fn}:fn;
+      const body={tools:[entry]};
+      const wire=applyToolSampling(body,{...p,toolConstraints:capability(p)}) as any;
+      const actual=wire.tools[0].function??wire.tools[0];
+      assert.notEqual(actual.strict,true);
+      assert.deepEqual(actual.parameters??actual.input_schema,parameters);
+    }
+  }
+});
+
+test('object-form arguments pass through the same validation, authorization and receipt path',async t=>{
+  const authorized:string[]=[],executed:string[]=[];
+  const tool=defineTool({name:'catalog',label:'Catalogue',description:'Inert fixture',parameters:schema,
+    async execute(id,input){
+      assert.deepEqual(input,{time:4,note:'Book A'});
+      executed.push(id);
+      return {content:[{type:'text',text:'OK'}],details:{}};
+    }});
+  const r=await run(t,[tool],(_body,i)=>i<3?{role:'assistant',content:null,tool_calls:[
+    {id:'item'+i,type:'function',function:{name:tool.name,arguments:{time:i===1?'invalid':4,note:'Book A'}}},
+  ]}:done,{guard:event=>{authorized.push(event.toolCallId);return {block:false};}});
+  assert.deepEqual(authorized,['item2']);
+  assert.deepEqual(executed,['item2']);
+  assert.deepEqual(r.receipts.map(m=>[m.toolCallId,m.isError]),[['item1',true],['item2',false]]);
+  assert.equal(JSON.parse((r.receipts[0]!.content[0] as {text:string}).text).executed,false);
 });

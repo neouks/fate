@@ -31,7 +31,9 @@ export function trackPreparedArguments(){
       const prepare=tool.prepareArguments;
       if(!prepare)return tool;
       return {...tool,prepareArguments(input){
-        const value=prepare(input);
+        // PI passes the transcript's original object to the adapter. Allow
+        // normalization without letting in-place edits rewrite that evidence.
+        const value=prepare(structuredClone(input));
         if(input&&typeof input==='object')prepared.set(input,value);
         return value;
       }};
