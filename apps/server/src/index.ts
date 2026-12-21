@@ -6,7 +6,8 @@ import { makeModelResolver } from "./pi/modelResolver.js";
 // 激活 llm_profile → pi-ai 自定义 provider），监听 HTTP。
 // 出口网关（:8788）随 -proxy 启动；本入口的职责与 Go 版 cmd/series/main.go 对齐（去除 selfupdate）。
 
-import { mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { buildModelSource } from "./pi/providerFromProfile.js";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { buildApp } from "./http/app.js";
@@ -60,6 +61,12 @@ async function main(): Promise<void> {
 
   mkdirSync(flags.dataDir, { recursive: true });
 
+  // An updater may restore the old executable after a failed start. Track
+  // whether the candidate could have applied migrations before doing so.
+  const updateDBMarker = process.env.FATE_UPDATE_DB_MARKER;
+  const updateStop = process.env.FATE_UPDATE_STOP_FILE;
+  if (updateStop && existsSync(updateStop)) return;
+  if (updateDBMarker) writeFileSync(updateDBMarker, 'database-starting\n', { mode: 0o600 });
   const db = await openDatabase();
   const closeLogs=captureConsole(db);
   configureUsageOutbox(db,flags.dataDir);
@@ -134,6 +141,15 @@ async function main(): Promise<void> {
   };
   process.on("SIGINT", () => void shutdown("SIGINT"));
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
+  if (updateStop) {
+    const timer = setInterval(() => {
+      if (existsSync(updateStop)) { clearInterval(timer); void shutdown('update rollback'); }
+      else if (!existsSync(path.dirname(updateStop))) clearInterval(timer);
+    }, 250);
+    timer.unref();
+  }
+  const updateReady = process.env.FATE_UPDATE_READY_FILE;
+  if (updateReady) writeFileSync(updateReady, String(process.pid), { mode: 0o600 });
 }
 
 main().catch((err) => {

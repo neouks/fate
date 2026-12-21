@@ -49,7 +49,7 @@ export function installedBrowser(env=process.env,platform=process.platform) {
 
 /** Shared pinned dependencies, installed in the user's cache, not the checkout.
  * npm and browser downloads happen only on a missing/mismatched installation. */
-export async function prepareLocalDefaults({root,home,skills,install,run,env=process.env,findBrowser=installedBrowser}) {
+export async function prepareLocalDefaults({root,home,install,run,env=process.env,findBrowser=installedBrowser}) {
   const source=path.join(root,'packaging/docker/browser');
   const manifest=readFileSync(path.join(source,'package.json'));
   const lock=readFileSync(path.join(source,'package-lock.json'));
@@ -95,14 +95,16 @@ const browser=await chromium.launch({executablePath:process.argv[2],headless:tru
 try {console.log('默认浏览器已就绪：'+browser.version());} finally {await browser.close();}
 `);
   try {await run(process.execPath,[probe,executable,noSandbox?'1':'0'],directory,{},'浏览器检查进行中');}
-  catch(error){throw new Error('默认浏览器启动检查失败，请检查系统共享库与 Chromium 沙箱权限；Linux 受限环境可配置可用的沙箱，或在已隔离环境显式设置 PLAYWRIGHT_MCP_SANDBOX=false。',{cause:error});}
+  catch(error){
+    if(error.code==='ABORT_ERR')throw error;
+    throw new Error('默认浏览器启动检查失败，请检查系统共享库与 Chromium 沙箱权限。',{cause:error});
+  }
   const servers=localMcpDefaults(directory,executable,{noSandbox});
   const bundle=path.join(home,'runtime','defaults');mkdirSync(bundle,{recursive:true});
   save(path.join(bundle,'mcp.json'),JSON.stringify(servers,null,2)+'\n');
-  initializeSkills(path.join(root,'skills'),skills);
   const modules=path.join(directory,'node_modules');
   return {
-    FATE_BUNDLE_DIR:bundle,FATE_SKILL_DIR:skills,
+    FATE_BUNDLE_DIR:bundle,
     PATH:[path.join(modules,'.bin'),env.PATH].filter(Boolean).join(path.delimiter),
     NODE_PATH:[modules,env.NODE_PATH].filter(Boolean).join(path.delimiter),
     CHROMIUM:executable,PLAYWRIGHT_MCP_EXECUTABLE_PATH:executable,

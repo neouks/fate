@@ -5,16 +5,18 @@ import path from 'node:path';
 export async function runCommand(command,args,cwd,extraEnv={},label='执行进行中',options={}) {
   const timeoutMs=options.timeoutMs??20*60_000;
   const graceMs=options.graceMs??5000;
+  const detached=process.platform!=='win32'&&options.detached!==false;
   const started=Date.now();
   return new Promise((resolve,reject)=>{
-    const child=spawn(command,args,{cwd,env:{...process.env,...extraEnv},stdio:options.stdio??'inherit',detached:process.platform!=='win32'});
+    const child=spawn(command,args,{cwd,env:{...process.env,...extraEnv},stdio:options.stdio??'inherit',detached});
     let reason,force;
     const kill=signal=>{
       if(!child.pid)return;
       try {
         if(process.platform==='win32'){
           spawn('taskkill',['/PID',String(child.pid),'/T','/F'],{stdio:'ignore'});
-        }else process.kill(-child.pid,signal);
+        }else if(detached)process.kill(-child.pid,signal);
+        else child.kill(signal);
       }catch(error){if(error.code!=='ESRCH')child.kill(signal);}
     };
     const cancel=(message,code)=>{

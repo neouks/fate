@@ -1,12 +1,10 @@
-import {load} from 'cheerio';
 import {EnvHttpProxyAgent,ProxyAgent,Socks5ProxyAgent,fetch as undiciFetch,type Dispatcher} from 'undici';
 import {normalizeVersion} from './release-info.js';
 
-const releasesURL='https://github.com/neouks/fate/releases.atom';
-const tagIndexURL='https://data.jsdelivr.com/v1/package/gh/neouks/fate';
-const feedDispatcher=new EnvHttpProxyAgent();
-type FeedResponse={ok:boolean;text():Promise<string>};
-type Fetcher=(url:string,init?:{signal?:AbortSignal;headers?:Record<string,string>;method?:string})=>Promise<FeedResponse>;
+const releasesURL='https://api.github.com/repos/neouks/fate/releases/latest';
+const releaseDispatcher=new EnvHttpProxyAgent();
+type ReleaseResponse={ok:boolean;text():Promise<string>};
+type Fetcher=(url:string,init?:{signal?:AbortSignal;headers?:Record<string,string>})=>Promise<ReleaseResponse>;
 
 export function compareVersions(left:string,right:string):number {
   const parts=(value:string)=>{
@@ -36,39 +34,26 @@ export function compareVersions(left:string,right:string):number {
   return 0;
 }
 
-export function latestStableReleaseTag(feed:string):string {
-  const $=load(feed,{xmlMode:true});
-  const tags=$('entry').toArray().flatMap(entry=>{
-    const href=$(entry).find('link[rel="alternate"]').attr('href');
-    if(!href)return [];
-    let url:URL;
-    try {url=new URL(href);}catch{return [];}
-    if(url.origin!=='https://github.com')return [];
-    const match=url.pathname.match(/^\/neouks\/fate\/releases\/tag\/(v[^/]+)$/);
-    if(!match)return [];
-    let tag:string;
-    try {tag=decodeURIComponent(match[1]!);}catch{return [];}
-    try {
-      if(normalizeVersion(tag).split('+',1)[0]!.includes('-'))return [];
-    }catch{return [];}
-    return [tag];
-  });
-  if(!tags.length)throw new Error('发布源尚无可用的正式版本');
-  return tags.reduce((latest,tag)=>compareVersions(tag,latest)>0?tag:latest);
+function officialRelease(body:string) {
+  const release=JSON.parse(body) as {tag_name?:unknown;draft?:unknown;prerelease?:unknown;assets?:unknown};
+  if(release.draft!==false||release.prerelease!==false||typeof release.tag_name!=='string'||
+    !/^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(release.tag_name)){
+    throw new Error('发布源尚无可用的正式版本');
+  }
+  const assets=new Set(Array.isArray(release.assets)?release.assets.flatMap((asset:unknown)=>{
+    const name=asset&&typeof asset==='object'&&'name' in asset?asset.name:undefined;
+    return typeof name==='string'?[name]:[];
+  }):[]);
+  return {tag:`v${normalizeVersion(release.tag_name)}`,assets};
 }
 
-export function latestStableTagFromIndex(index:string):string {
-  const versions=(JSON.parse(index) as {versions?:unknown}).versions;
-  if(!Array.isArray(versions))throw new Error('版本索引格式无效');
-  const tags=versions.flatMap((value:unknown)=>{
-    if(typeof value!=='string')return [];
-    try {
-      const version=normalizeVersion(value);
-      return version.includes('-')?[]:[`v${version}`];
-    }catch{return [];}
-  });
-  if(!tags.length)throw new Error('版本索引尚无正式版本');
-  return tags.reduce((latest,tag)=>compareVersions(tag,latest)>0?tag:latest);
+function platformAssets() {
+  const platform=process.platform==='win32'?'windows':process.platform;
+  const arch=process.arch==='x64'?'amd64':process.arch;
+  if(!['windows','darwin','linux'].includes(platform)||!['amd64','arm64'].includes(arch))return [];
+  const modern=`${platform}_${arch}.zip`;
+  const legacy=`fate-source-${process.platform}-${process.arch}.zip`;
+  return [modern,legacy];
 }
 
 function configuredDispatcher(proxy:string):Dispatcher {
@@ -79,33 +64,24 @@ function configuredDispatcher(proxy:string):Dispatcher {
 
 export async function checkForUpdates(currentVersion:string,proxy='',fetcher?:Fetcher) {
   const dispatcher=!fetcher&&proxy?configuredDispatcher(proxy):undefined;
-  const request=fetcher??((url,init)=>undiciFetch(url,{...init,dispatcher:dispatcher??feedDispatcher}));
+  const request=fetcher??((url,init)=>undiciFetch(url,{...init,dispatcher:dispatcher??releaseDispatcher}));
   try {
-    let tag:string|undefined;
-    let fromReleaseFeed=false;
+    let release:ReturnType<typeof officialRelease>;
     try {
-      const response=await request(releasesURL,{signal:AbortSignal.timeout(10000),headers:{Accept:'application/atom+xml'}});
-      if(response.ok){tag=latestStableReleaseTag(await response.text());fromReleaseFeed=true;}
-    }catch { /* The tag index remains available when GitHub is unreachable. */ }
-    if(!tag){
-      try {
-        const response=await request(tagIndexURL,{signal:AbortSignal.timeout(10000),headers:{Accept:'application/json'}});
-        if(!response.ok)throw new Error('version index unavailable');
-        tag=latestStableTagFromIndex(await response.text());
-      }catch {
-        throw Object.assign(new Error('无法连接版本发布源，请检查网络或代理设置后重试。'),{statusCode:502});
-      }
+      const response=await request(releasesURL,{signal:AbortSignal.timeout(10000),
+        headers:{Accept:'application/vnd.github+json'}});
+      if(!response.ok)throw new Error('release unavailable');
+      release=officialRelease(await response.text());
+    }catch {
+      throw Object.assign(new Error('无法从 GitHub 获取正式发布，请检查网络或代理后重试。'),{statusCode:502});
     }
+    const {tag,assets}=release;
     const latestVersion=normalizeVersion(tag);
     const comparison=compareVersions(latestVersion,currentVersion);
-    if(fromReleaseFeed&&comparison>0){
-      try {
-        const asset=await request(`https://github.com/neouks/fate/releases/download/${encodeURIComponent(tag)}/fate-updater.py`,
-          {method:'HEAD',signal:AbortSignal.timeout(10000)});
-        if(!asset.ok)throw new Error('release asset unavailable');
-      }catch {
-        throw Object.assign(new Error('最新版本的发布文件尚未就绪，请稍后重试。'),{statusCode:502});
-      }
+    const bundles=platformAssets();
+    if(comparison>0&&(!assets.has('fate-updater.py')||
+      (bundles.length&&!bundles.some(name=>assets.has(name)&&assets.has(name+'.sha256'))))){
+      throw Object.assign(new Error('最新版本的交付包或 SHA-256 校验文件尚未就绪，请稍后重试。'),{statusCode:502});
     }
     return {
       currentVersion:normalizeVersion(currentVersion),latestVersion,

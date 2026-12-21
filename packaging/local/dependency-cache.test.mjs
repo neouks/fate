@@ -5,6 +5,48 @@ import path from 'node:path';
 import test from 'node:test';
 import {dependencyCache,installCachedWorkspace} from './dependency-cache.mjs';
 import {dependencySnapshot,missingWorkspaceDependency} from './dependency-verification.mjs';
+import {ensureLinuxBuildTools} from './linux-build-tools.mjs';
+
+test('Linux build installs missing native dependencies and checks them again', async t => {
+  const bin = mkdtempSync(path.join(tmpdir(), 'fate-linux-tools-'));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  const add = name => writeFileSync(path.join(bin, name), '', { mode: 0o755 });
+  for (const tool of ['make', 'cc', 'python3']) add(tool);
+  const calls = [];
+  const run = async (command, args) => {
+    calls.push([command, args]);
+    if (args[0] === 'install') add('g++');
+  };
+  const options = {
+    platform: 'linux', uid: 0, env: { PATH: bin },
+    findSystem: name => name === 'apt-get' ? '/usr/bin/apt-get' : undefined,
+  };
+
+  await ensureLinuxBuildTools(run, options);
+  await ensureLinuxBuildTools(run, options);
+  assert.deepEqual(calls, [
+    ['/usr/bin/apt-get', ['update', '-o', 'Acquire::Retries=2']],
+    ['/usr/bin/apt-get', ['install', '-o', 'Acquire::Retries=2', '-y', '--no-install-recommends', 'build-essential', 'python3']],
+  ]);
+});
+
+test('Linux build uses terminal sudo when available and stops if installation fails', async () => {
+  const findSystem = name => ({ 'apt-get': '/usr/bin/apt-get', sudo: '/usr/bin/sudo' })[name];
+  for (const interactive of [true, false]) {
+    let attempts = 0;
+    const run = async (command, args, _cwd, _env, _label, options) => {
+      attempts++;
+      assert.equal(command, '/usr/bin/sudo');
+      assert.deepEqual(args, [...(interactive ? [] : ['-n']), '--', '/usr/bin/apt-get', 'update', '-o', 'Acquire::Retries=2']);
+      assert.equal(options.detached, !interactive);
+      throw new Error('fixture: permission denied');
+    };
+    await assert.rejects(ensureLinuxBuildTools(run, {
+      platform: 'linux', env: { PATH: '/fixture-unavailable' }, uid: 1000, interactive, findSystem,
+    }), /apt-get.*sudo.*permission denied/);
+    assert.equal(attempts, 1);
+  }
+});
 
 test('local pnpm install checks indirect imports and rolls back both module trees',async t=>{
   const dir=mkdtempSync(path.join(tmpdir(),'fate 存储 '));

@@ -8,9 +8,15 @@ const exec=promisify(execFile);
 const root=process.env.FATE_VOLUME_DIR||'/data';
 const data=process.env.FATE_DATA_DIR||path.join(root,'app');
 const skills=process.env.FATE_SKILL_DIR||path.join(root,'skills');
-const external=process.env.FATE_PG_DSN||process.env.SERIES_PG_DSN;
+const external=process.env.FATE_PG_DSN||process.env.SERIES_PG_DSN||splitPostgresConfig();
 let database,application,stopping;
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+function splitPostgresConfig(){
+ const {FATE_EXTERNAL_PG_HOST:host,POSTGRES_USER:user,POSTGRES_PASSWORD:password,POSTGRES_DB:name}=process.env;
+ if(!host)return;
+ if(!user||!password||!name)throw new Error('外部 PostgreSQL 配置不完整');
+ return `postgres://${encodeURIComponent(user)}:${encodeURIComponent(password)}@${host}:5432/${encodeURIComponent(name)}?sslmode=disable`;
+}
 function start(command,args,env){
  const child=spawn(command,args,{env,stdio:'inherit'});
  child.done=new Promise(resolve=>{
@@ -56,6 +62,7 @@ async function main(){
   writeFileSync(marker+'.tmp','1\n',{mode:0o600});renameSync(marker+'.tmp',marker);
   rmSync(pending,{force:true});
  }
+ writeFileSync('/tmp/fate-db-contacted','1\n',{mode:0o600});
  let dsn=external;
  if(!external){
   const pgdata=path.join(root,'postgres');const passwordFile=path.join(root,'postgres-password');

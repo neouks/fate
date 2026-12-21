@@ -84,7 +84,7 @@ export function detachCachedModules(root,relatives,env=process.env) {
 // pnpm links each package to its own dependency set. Copying that tree across
 // volumes can turn Windows junctions into plain directories. Install at the
 // final path instead, keeping each affected module tree available for rollback.
-export async function installCachedWorkspace(root, modules, files, install, verify, env=process.env) {
+export async function installCachedWorkspace(root, modules, files, install, verify, env=process.env, transaction) {
   const cache=dependencyCache(root,env);
   for(const file of files) {
     const destination=path.join(cache,file);
@@ -101,6 +101,10 @@ export async function installCachedWorkspace(root, modules, files, install, veri
       if(existsSync(backup)) {
         rmSync(target,{recursive:true,force:true});
         renameSync(backup,target);
+      }
+      if(transaction) {
+        transaction.preserve(target);
+        continue;
       }
       if(existsSync(target))renameSync(target,backup);
       prepared.push({target,backup});

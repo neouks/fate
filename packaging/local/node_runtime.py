@@ -1,6 +1,7 @@
 """Locate or download the Node.js runtime used by the source launcher."""
 
 import hashlib
+from contextlib import contextmanager
 from http.client import HTTPException
 import os
 import platform
@@ -90,6 +91,25 @@ def user_cache_dir(env):
     return config_home(env) / "cache"
 
 
+@contextmanager
+def runtime_lock(file):
+    with file.open("a+b") as stream:
+        if stream.tell() == 0:
+            stream.write(b"\0")
+            stream.flush()
+        stream.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise RuntimeError("另一个部署进程正在准备 Node.js，请等待完成后重试") from error
+        yield
+
+
 def ensure_node(cache, env):
     def supported(binary):
         try:
@@ -113,16 +133,29 @@ def ensure_node(cache, env):
     runtime_name = f"node-v{NODE_VERSION}-{host}-{arch}"
     destination = cache / runtime_name
     node = destination / bin_dir / binary
-    if not supported(node):
+    npm_cli = Path("node_modules/npm/bin/npm-cli.js") if host == "win32" else Path("lib/node_modules/npm/bin/npm-cli.js")
+
+    def usable(directory):
+        return (directory / npm_cli).is_file() and supported(directory / bin_dir / binary)
+
+    if not usable(destination):
         cache.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=".node-download-", dir=cache) as work:
-            downloaded = download_runtime(f"{host}-{arch}", Path(work))
-            try:
-                downloaded.rename(destination)
-            except OSError:
-                if not supported(node):
-                    raise
-    if not supported(node):
+        with runtime_lock(cache / (runtime_name + ".lock")):
+            if not usable(destination):
+                with tempfile.TemporaryDirectory(prefix=".node-download-", dir=cache) as work:
+                    downloaded = download_runtime(f"{host}-{arch}", Path(work))
+                    if not usable(downloaded):
+                        raise RuntimeError("已下载的 Node.js 无法运行或缺少 npm，已保留原缓存")
+                    previous = Path(work) / "previous"
+                    if destination.exists() or destination.is_symlink():
+                        destination.rename(previous)
+                    try:
+                        downloaded.rename(destination)
+                    except OSError:
+                        if previous.exists() or previous.is_symlink():
+                            previous.rename(destination)
+                        raise
+    if not usable(destination):
         raise RuntimeError("自动安装的 Node.js 无法启动")
     env["PATH"] = str(node.parent) + os.pathsep + env.get("PATH", "")
     return str(node)

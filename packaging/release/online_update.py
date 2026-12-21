@@ -8,21 +8,24 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import urllib.error
-import urllib.parse
 import urllib.request
-import xml.etree.ElementTree as ET
 from zipfile import ZipFile
+from uuid import uuid4
 
 
 REPOSITORY = "https://github.com/neouks/fate"
-FEED = REPOSITORY + "/releases.atom"
-TAG_INDEX = "https://data.jsdelivr.com/v1/package/gh/neouks/fate"
+RELEASE_API = "https://api.github.com/repos/neouks/fate/releases/latest"
 VERSION = re.compile(r"v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 ASSET_LIMIT = 300 * 1024 * 1024
+
+
+class UnsafeRollback(RuntimeError):
+    """The candidate might still be using the files. Keep both copies."""
 
 
 def version_tuple(value):
@@ -65,35 +68,16 @@ def open_update_url(request, timeout):
 
 
 def latest_release(open_url=open_update_url):
-    releases = []
     try:
-        request = urllib.request.Request(FEED, headers={"Accept": "application/atom+xml"})
+        request = urllib.request.Request(RELEASE_API, headers={"Accept": "application/vnd.github+json"})
         with open_url(request, timeout=15) as response:
-            feed = ET.fromstring(response.read(2 * 1024 * 1024))
-        for entry in feed.findall("{http://www.w3.org/2005/Atom}entry"):
-            link = entry.find("{http://www.w3.org/2005/Atom}link[@rel='alternate']")
-            if link is None:
-                continue
-            url = urllib.parse.urlsplit(link.get("href", ""))
-            if url.scheme != "https" or url.netloc != "github.com":
-                continue
-            match = re.fullmatch(r"/neouks/fate/releases/tag/(v\d+\.\d+\.\d+)", url.path)
-            if match:
-                releases.append(match.group(1))
-    except (OSError, ValueError, ET.ParseError):
-        pass
-    if not releases:
-        try:
-            request = urllib.request.Request(TAG_INDEX, headers={"Accept": "application/json"})
-            with open_url(request, timeout=15) as response:
-                versions = json.load(response)["versions"]
-            releases = [f"v{value.lstrip('v')}" for value in versions
-                        if isinstance(value, str) and VERSION.fullmatch(value)]
-        except (OSError, ValueError, KeyError, TypeError) as error:
-            raise RuntimeError("GitHub 和备用版本索引均无法连接，请检查网络及代理端口。") from error
-    if not releases:
-        raise RuntimeError("发布源没有可用的正式版本，请稍后重试。")
-    return max(releases, key=version_tuple)
+            release = json.loads(response.read(2 * 1024 * 1024))
+        tag = release["tag_name"]
+        if release["draft"] is False and release["prerelease"] is False and isinstance(tag, str) and VERSION.fullmatch(tag):
+            return f"v{tag.lstrip('v')}"
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise RuntimeError("无法从 GitHub 获取正式发布，请检查网络及代理端口。") from error
+    raise RuntimeError("发布源没有可用的正式版本，请稍后重试。")
 
 
 def host_target():
@@ -132,7 +116,7 @@ def download_source(tag, target, directory, open_url=open_update_url):
         except OSError:
             continue
     else:
-        return download_tag_archive(tag, directory, open_url)
+        raise RuntimeError("该正式发布缺少平台交付包的 SHA-256 校验文件，自动更新已停止。")
     # Once a digest is available, never downgrade to an unchecked download.
     match = re.fullmatch(rf"([a-f0-9]{{64}})  {re.escape(name)}", checksum)
     if not match:
@@ -154,23 +138,6 @@ def download_source(tag, target, directory, open_url=open_update_url):
         output.unlink(missing_ok=True)
         raise
     return output
-
-
-def download_tag_archive(tag, directory, open_url):
-    archive = Path(directory) / f"fate-tag-{tag}.zip"
-    url = f"https://codeload.github.com/neouks/fate/zip/refs/tags/{tag}"
-    total = 0
-    try:
-        with open_url(urllib.request.Request(url), timeout=30) as response, archive.open("wb") as stream:
-            while chunk := response.read(1024 * 1024):
-                total += len(chunk)
-                if total > ASSET_LIMIT:
-                    raise RuntimeError("源码归档超过允许大小。")
-                stream.write(chunk)
-    except OSError as error:
-        archive.unlink(missing_ok=True)
-        raise RuntimeError("GitHub Release 与官方源码归档均无法下载，请检查网络及代理端口。") from error
-    return archive
 
 
 def extract_source(archive, destination, expected_version):
@@ -267,41 +234,79 @@ def process_alive(pid):
         kernel.CloseHandle(handle)
 
 
-def install_source(root, home, archive, version, build):
+def source_backup_path(root, home, version, environment=None):
     root, home = Path(root).resolve(), Path(home).resolve()
-    assert_stopped(home)
     if (root / ".git").exists():
         raise RuntimeError("当前目录是 Git 工作区，请通过 Git 更新源码；在线包更新用于 Release 安装目录。")
     current = json.loads((root / "apps/server/package.json").read_text(encoding="utf-8"))["version"]
     if version_tuple(version) <= version_tuple(current):
-        print(f"当前版本 v{current} 已是最新版。")
-        return False
+        raise RuntimeError(f"当前版本 v{current} 已是最新版。")
+    environment = os.environ if environment is None else environment
+    runtime = [home]
+    if environment.get("FATE_CACHE_DIR"):
+        runtime.append(Path(environment["FATE_CACHE_DIR"]).expanduser().resolve())
+    if environment.get("FATE_CONFIG"):
+        runtime.append((root / environment["FATE_CONFIG"]).resolve())
+    for location in runtime:
+        if location == root or root in location.parents:
+            raise RuntimeError("交付包在线更新要求配置和缓存目录位于源码目录外。")
+    for relative in ("data", ".env", "config.json", "artifacts", ".env.fate-docker.json", ".env.fate-docker.json.pending"):
+        local = root / relative
+        if local.exists() and local.resolve() == local:
+            raise RuntimeError(f"安装目录中存在独立运行数据 {relative}，请先将其分离到配置目录。")
+    previous = root.with_name(f"{root.name}.previous-v{current}")
+    if previous.exists() or previous.is_symlink():
+        raise RuntimeError(f"旧版本备份已存在，请先检查：{previous}")
+    return previous
+
+
+@contextmanager
+def activate_source(root, home, archive, version, prepared=None, environment=None):
+    root, home = Path(root).resolve(), Path(home).resolve()
+    assert_stopped(home)
+    previous = source_backup_path(root, home, version, environment)
     with tempfile.TemporaryDirectory(prefix=".fate-update-", dir=root.parent) as temporary:
-        staged = Path(temporary) / "source"
-        extract_source(archive, staged, version)
-        previous = root.with_name(f"{root.name}.previous-v{current}")
-        if previous.exists():
-            raise RuntimeError(f"旧版本备份已存在，请先检查：{previous}")
+        staged = prepared if prepared is not None else Path(temporary) / "source"
+        if prepared is None:
+            extract_source(archive, staged, version)
         old_cwd = Path.cwd()
         os.chdir(root.parent)
         try:
             root.rename(previous)
             try:
                 staged.rename(root)
-                build(root, home)
+                yield
+            except UnsafeRollback:
+                raise
             except BaseException:
-                failed = Path(temporary) / "failed"
-                if root.exists():
-                    root.rename(failed)
-                previous.rename(root)
+                failed = root.with_name(f"{root.name}.failed-v{version}-{uuid4().hex}")
+                moved = False
+                try:
+                    if root.exists():
+                        root.rename(failed)
+                        moved = True
+                    previous.rename(root)
+                except OSError as error:
+                    raise UnsafeRollback(f"未能恢复原源码，已保留上一版本目录：{previous}") from error
+                if moved:
+                    shutil.rmtree(failed, ignore_errors=True)
                 raise
         finally:
             os.chdir(old_cwd if old_cwd.exists() else root)
     print(f"源码已更新到 v{version}；旧版本保留在 {previous}")
+
+
+def install_source(root, home, archive, version, build):
+    current = json.loads((Path(root) / "apps/server/package.json").read_text(encoding="utf-8"))["version"]
+    if version_tuple(version) <= version_tuple(current):
+        print(f"当前版本 v{current} 已是最新版。")
+        return False
+    with activate_source(root, home, archive, version):
+        build(root, home)
     return True
 
 
-def build_source(root, home):
+def build_source(root, home, transaction=None, environment=None):
     def load_updated_module(name):
         path = root / "packaging/local" / f"{name}.py"
         spec = importlib.util.spec_from_file_location(f"fate_updated_{name}", path)
@@ -314,13 +319,28 @@ def build_source(root, home):
     runtime = load_updated_module("node_runtime")
     workspace = load_updated_module("workspace")
 
-    env = os.environ.copy()
+    env = dict(os.environ if environment is None else environment)
     env["FATE_HOME"] = str(home)
     workspace.prepare_workspace(root, env)
     node = runtime.ensure_node(runtime.user_cache_dir(env) / "node-runtime", env)
     env["FATE_ROOT"] = str(root)
-    subprocess.run([node, str(root / "packaging/local/launcher.mjs"), "build"],
-                   cwd=root, env=env, check=True)
+    if transaction:
+        if not (root / "packaging/local/artifact-transaction.mjs").is_file():
+            raise RuntimeError("目标版本缺少可回滚构建入口，无法安全执行自动升级。")
+        env["FATE_UPDATE_TRANSACTION"] = transaction
+        env.pop("FATE_VERSION", None)
+        env.pop("SERIES_VERSION", None)
+    launcher = str(root / "packaging/local/launcher.mjs")
+    try:
+        subprocess.run([node, launcher, "build"], cwd=root, env=env, check=True)
+    except BaseException:
+        if transaction:
+            try:
+                subprocess.run([node, launcher, "rollback-update"], cwd=root, env=env, check=True)
+            except (OSError, subprocess.SubprocessError) as error:
+                raise UnsafeRollback("未能确认构建已恢复，已保留候选源码和上一套运行文件。") from error
+        raise
+    return node, env
 
 
 def update_source(root, home, build=build_source):
@@ -354,6 +374,8 @@ def update_docker(root, dotenv, deploy, env=None):
     # A unified archive also contains sources, but they belong to the OLD tag.
     env["FATE_DOCKER_UPDATE"] = "1"
     deploy(root, dotenv, env)
+    if getattr(deploy, "pins_image", False):
+        return image
     destination = dotenv.resolve() if dotenv.is_symlink() else dotenv
     destination.parent.mkdir(parents=True, exist_ok=True)
     lines = destination.read_text(encoding="utf-8-sig").splitlines() if destination.exists() else []
@@ -384,7 +406,13 @@ def main(argv=None):
         sys.path.insert(0, str(root / "packaging/local"))
         from workspace import config_home
         home = args.home or config_home(os.environ)
-        update_source(root, home)
+        supervisor = root / "packaging/release/local_update_supervisor.py"
+        if supervisor.is_file():
+            sys.path.insert(0, str(supervisor.parent))
+            from local_update_supervisor import update_from_cli
+            update_from_cli(root, home, {**os.environ, "FATE_HOME": str(home)})
+        else:
+            update_source(root, home)
     else:
         paths = (root / "packaging/docker", root)
         sys.path.insert(0, str(next(p for p in paths if (p / "deploy.py").is_file())))

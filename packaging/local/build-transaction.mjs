@@ -27,23 +27,6 @@ export function recoverBuild(home) {
  rmSync(journal);
 }
 
-export function publishBuild(home,serverStage,webStage){
- recoverBuild(home);
- const journal=path.join(home,'build','.publish.json');
- const items=[['server','dist',serverStage],['web','out',webStage]].map(([kind,name,stage])=>{
-  const target=path.join(home,'build',kind,name);return {kind,name,stage,target,backup:target+'.previous',existed:existsSync(target)};
- });
- for(const item of items){if(!existsSync(item.stage))throw new Error('缺少完整构建目录：'+item.stage);if(existsSync(item.backup))throw new Error('遗留构建备份需要检查：'+item.backup);}
- const state={items,committed:false};
- const save=()=>{writeFileSync(journal+'.tmp',JSON.stringify(state));renameSync(journal+'.tmp',journal);};
- mkdirSync(path.dirname(journal),{recursive:true});save();
- try{
-  for(const item of items){mkdirSync(path.dirname(item.target),{recursive:true});if(item.existed)renameSync(item.target,item.backup);renameSync(item.stage,item.target);}
-  state.committed=true;save();
- }catch(error){recoverBuild(home);throw error;}
- recoverBuild(home);
-}
-
 export function recoverWebOutput(root,home){
  const journal=path.join(home,'build','.web-staging.json');
  if(!existsSync(journal))return;

@@ -1,5 +1,7 @@
 .DS_Store
 /.env
+/.env.fate-docker.json*
+/.fate-docker-deployment.lock
 /config.json
 /data
 /artifacts

@@ -29,7 +29,7 @@ jobs:
           python-version: '3.12'
       - name: Validate release archives
         run: |
-          node --test packaging/local/dependency-cache.test.mjs
+          node --test packaging/local/*.test.mjs
           python -B -m unittest discover -s packaging/release -p 'test_*.py'
           python -B packaging/release/check_delivery.py
       - name: Prepare actual source release
@@ -54,30 +54,14 @@ jobs:
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
               home = pathlib.Path(os.environ['APPDATA']) / 'Fate CI' / str(os.getpid()) if os.name == 'nt' else work / 'home'
               env.write(f'FATE_RELEASE_ROOT={source}\nFATE_HOME={home}\n')
-      - name: Build packaged Windows source through the local cache and launcher
-        if: runner.os == 'Windows'
+      - name: Build packaged source through the local cache and launcher
         working-directory: ${{ env.FATE_RELEASE_ROOT }}
         env:
           FATE_NPM_REGISTRY: https://registry.npmjs.org/
+          NEXT_TELEMETRY_DISABLED: '1'
         run: |
           node packaging/local/launcher.mjs build
           npm run typecheck --prefix apps/server
-      - name: Install and build packaged backend
-        if: runner.os != 'Windows'
-        working-directory: ${{ env.FATE_RELEASE_ROOT }}
-        run: |
-          npx --yes pnpm@12.14.0 install --frozen-lockfile --filter '@fate/server...'
-          npm run typecheck --prefix apps/server
-          npm run build --prefix apps/server
-      - name: Build packaged web export
-        if: runner.os != 'Windows'
-        working-directory: ${{ env.FATE_RELEASE_ROOT }}
-        env:
-          HUSKY: '0'
-          NEXT_TELEMETRY_DISABLED: '1'
-        run: |
-          npm ci --prefix web --no-audit --no-fund
-          npm run build:static --prefix web
       - name: Check packaged launchers
         working-directory: ${{ env.FATE_RELEASE_ROOT }}
         run: |
@@ -92,6 +76,7 @@ jobs:
           ast.parse(pathlib.Path('fate.py').read_text(encoding='utf-8'))
           if os.name == 'nt':
               subprocess.run(['cmd', '/d', '/c', 'fate.bat'], input=b'0\r\n\r\n', check=True, timeout=20)
+              subprocess.run(['cmd', '/d', '/c', 'fate.bat', '--help'], check=True, timeout=20)
               if not process_alive(os.getpid()):
                   raise SystemExit('Windows process liveness check rejected a live process')
               with tempfile.TemporaryFile() as output:
@@ -103,6 +88,7 @@ jobs:
                       raise SystemExit('Windows detached service process check failed')
           else:
               subprocess.run(['sh', 'fate.sh'], input=b'0\n\n', check=True, timeout=20)
+              subprocess.run(['sh', 'fate.sh', '--help'], check=True, timeout=20)
           PY
       - name: Initialize bundled browser tools
         timeout-minutes: 10
@@ -113,10 +99,11 @@ jobs:
         run: |
           node --input-type=module <<'JS'
           import path from 'node:path';
-          import {prepareLocalDefaults} from './packaging/local/defaults.mjs';
+          import {initializeSkills,prepareLocalDefaults} from './packaging/local/defaults.mjs';
           import {runCommand} from './packaging/local/process-runner.mjs';
           const root=process.cwd(), home=process.env.FATE_HOME;
-          await prepareLocalDefaults({root,home,skills:path.join(home,'skills'),run:runCommand,
+          initializeSkills(path.join(root,'skills'),path.join(home,'skills'));
+          await prepareLocalDefaults({root,home,run:runCommand,
             findBrowser:()=>undefined,
             install:async(name,args,cwd,env)=>{
               if(process.platform==='win32') {

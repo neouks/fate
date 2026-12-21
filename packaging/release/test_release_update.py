@@ -55,10 +55,18 @@ class ReleaseUpdateTest(unittest.TestCase):
                         expected = [new + ".sha256"] if name == previous else []
                         self.assertEqual(self.requests, expected + [name + ".sha256", name])
 
-    def test_tag_archive_for_missing_checksums(self):
+    def test_missing_checksums_never_fall_back_to_unverified_tag(self):
         self.files["v1.0.0"] = b"tag"
-        self.assertEqual(self.download("win32-x64").read_bytes(), b"tag")
-        self.assertEqual(self.requests, ["windows_amd64.zip.sha256", "fate-source-win32-x64.zip.sha256", "v1.0.0"])
+        with self.assertRaisesRegex(RuntimeError, "缺少平台交付包的 SHA-256"):
+            self.download("win32-x64")
+        self.assertEqual(self.requests, ["windows_amd64.zip.sha256", "fate-source-win32-x64.zip.sha256"])
+
+    def test_latest_release_accepts_only_an_official_non_draft_release(self):
+        self.files["latest"] = b'{"tag_name":"v1.0.0","draft":false,"prerelease":false}'
+        self.assertEqual(updater.latest_release(self.fetch), "v1.0.0")
+        self.files["latest"] = b'{"tag_name":"v1.0.0","draft":true,"prerelease":false}'
+        with self.assertRaisesRegex(RuntimeError, "没有可用的正式版本"):
+            updater.latest_release(self.fetch)
 
     def test_never_bypass_published_checksum(self):
         name = "windows_amd64.zip"
@@ -114,8 +122,11 @@ class ReleaseUpdateTest(unittest.TestCase):
             self.assertEqual(options["env"]["FATE_IMAGE"], image)
             if command[1] == "info":
                 result = {"OSType": "linux", "Architecture": "amd64"}
+            elif command[1:3] in (["volume", "ls"], ["container", "ls"]) or "ps" in command:
+                return subprocess.CompletedProcess(command, 0, "")
             elif "config" in command:
-                result = {"services": {"fate": {"image": image}}}
+                result = {"name": "fixture", "services": {"fate": {"image": image, "ports": [{"target": 8787}]}},
+                          "volumes": {"fate_data": {"name": "fixture_fate_data"}}}
             elif "inspect" in command:
                 return subprocess.CompletedProcess(command, 1, stderr="Error: No such image")
             elif command[-1] == "version":
