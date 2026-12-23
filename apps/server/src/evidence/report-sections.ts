@@ -16,6 +16,12 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 const strings = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every(item => typeof item === 'string');
+const remediationSchema = {
+  type: 'array',
+  minItems: 1,
+  items: { type: 'string', pattern: '\\S' },
+  description: '根据已确认的现象给出具体修复建议，通常 1–2 条。每条说明应修改的位置和措施；内部实现未知时，写明应落实的防护行为。',
+};
 
 // Reject stand-alone scaffold text, not genuine descriptions of a test system.
 const placeholder = /^(?:(?:测试用?|示例|占位|test|sample|placeholder)(?:描述|说明|报告|内容|description|report|text)?|(?:影响|建议|修复建议)[一二三四五六七八九十\d]+|待填写|待补充|todo|tbd|xxx)[。.!！…\s]*$/iu;
@@ -40,6 +46,9 @@ export function reportSections(value: unknown, requireDiscovery = false): Report
     throw invalid('报告字段格式错误，需要 description、impact、remediation，可附 discovery');
   }
   const { description, impact, remediation, discovery } = value;
+  if (remediation.length < remediationSchema.minItems) {
+    throw invalid('report_sections.remediation 至少需要一条修复建议；未保存任何变更');
+  }
   const issues=reportSectionIssues(value);
   if(issues.length)throw invalid(`报告包含空白或测试占位内容（${issues.join('、')}），请提交实际描述；未保存任何变更`);
   if (discovery === undefined) {
@@ -67,7 +76,7 @@ export function reportSectionsSchema(reporter: boolean) {
     properties: {
       description: { type: 'string', pattern: '\\S', description: reporter ? '精简、直接的自然语言，说明问题和实际影响' : '漏洞描述' },
       impact: { type: 'array', items: { type: 'string' }, description: '优先 1–2 条，每条一句，只写证据支持的影响' },
-      remediation: { type: 'array', items: { type: 'string' }, description: '优先 1–2 条，每条一句，直接说明怎么修' },
+      remediation: remediationSchema,
       discovery: {
         type: 'object', additionalProperties: false,
         description: '缺少依据的思路省略，两项均无依据时提交 {}',

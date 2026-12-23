@@ -1,7 +1,6 @@
 import {INTENT_GRANULARITY_GUIDANCE} from './intent-granularity.js';
 import {CONTEXT_ITEM_LIMIT_GUIDANCE,PREVIOUS_CONTEXT_ITEM_LIMIT_GUIDANCE,RECORD_FACT_GUIDANCE,INTENT_RETRY_GUIDANCE} from '../tools/input-contracts.js';
 import { WORKER_FINDING_BRIEF, FINDING_WRITE_GUIDANCE } from './finding-write-policy.js';
-import { REPORTER_SAVE_GUIDANCE } from '../evidence/report-sections.js';
 import {GOAL_PROOF_PROTOCOL} from './goal-proof-policy.js';
 
 /** Exact shipped text from ARTEX agent/tools.go:setConstraints. No fuzzy matching:
@@ -30,8 +29,7 @@ export function roleToolDescription(name:string,resolved:{description:string;sou
   if (name==='report_finding' && role==='pentest') return resolved.description+' 仅向当前绑定任务提交已复现漏洞或补正；未绑定任务不能写入。';
   if (name==='add_hint' && role==='auto') return resolved.description+' 必须传目标任务的 task_id。';
   if (name==='get_finding' && role==='reporter') return resolved.description+' content 为分页 JSON，含原始 evidence、reproduction 和 traffic_evidence 流量绑定；按 next_offset 读完后合并理解。已生成且可由结构化字段精确还原的重复 report 不再返回；其他历史报告保留。';
-  if (name === 'update_finding_report') return resolved.description + (role === 'reporter'
-    ? ' ' + REPORTER_SAVE_GUIDANCE : ' 提交 report_sections 或兼容的非空 report。');
+  if (name === 'update_finding_report' && role !== 'reporter') return resolved.description + ' 提交 report_sections 或兼容的非空 report。';
   if (name==='context_get') return mandatoryToolContract(name,
     '批量读取授权引用。summary=索引，detail=详情，output=结果，parents=上游，members=冷图成员。来源任务只读。'+
     (role==='planner'?' session: 原文用 field=/content。':''));
