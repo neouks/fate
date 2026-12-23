@@ -1,8 +1,8 @@
-import {bindReferenceTools,referenceReads} from './reference-bindings.js';
+import {createReferenceGuard,referenceReads} from './reference-bindings.js';
 import {classifyCustomToolCalls,type CustomToolIdentity,type CustomToolCall} from './custom-tool-usage.js';
 import {toolAllowedInSession} from '../agent/tool-registry.js';
 import {toolFailureLimit} from './tool-failure-policy.js';
-import {ARGUMENT_RECOVERY_ENTRY,focusToolCorrection,projectArgumentFeedback,ToolArgumentRecovery,trackPreparedArguments} from './tool-argument-recovery.js';
+import {ARGUMENT_RECOVERY_ENTRY,CORRECTION_NOTICE,correctionNotice,focusToolCorrection,projectArgumentFeedback,ToolArgumentRecovery,trackPreparedArguments} from './tool-argument-recovery.js';
 import type {ToolCall} from '@earendil-works/pi-ai';
 import {SDK_NATIVE_TOOLS,nativeToolRejection} from '../agent/native-tools.js';
 import {webAccessLifecycle} from '../search/web-access-host.js';
@@ -354,7 +354,7 @@ export class AgentRunner {
     const argumentRecovery=new ToolArgumentRecovery();
     const preparedArguments=trackPreparedArguments();
     const referenceTools=new Set((opts.customTools??[]).filter(t=>referenceReads in t&&t[referenceReads]===true).map(t=>t.name));
-    let referenceIssue=bindReferenceTools(undefined,referenceTools).issue;
+    let referenceIssue=createReferenceGuard([],referenceTools);
     const argumentCalls=new Map<string,ToolCall>();
     const validatedCalls=new Set<string>();
     let focusedArgumentCorrection:string|undefined;
@@ -549,10 +549,30 @@ export class AgentRunner {
               messages=messages.map(m=>m.role==='system'&&m.toolsAdded?{...m,toolsAdded:m.toolsAdded.filter(t=>!revoked.has(t.name))}:m);
             }
           }
-          // Only the final authorized loadout may carry a live correction instruction.
-          const pending=argumentRecovery.pending;
-          const active=!closing.active&&pending&&api.getActiveTools().includes(pending)?pending:undefined;
-          return {messages:projectArgumentFeedback(messages,active)};
+          // Append only after live authorization. A request retry sees the
+          // same notice; subsequent replies retain it as a historical turn.
+          messages=projectArgumentFeedback(messages);
+          if(!closing.active&&argumentRecovery.pending){
+            const active=new Set(api.getActiveTools());
+            while(argumentRecovery.pending&&!active.has(argumentRecovery.pending)){
+              argumentRecovery.resolve(argumentRecovery.pending);
+              persistRecovery();
+            }
+            if(argumentRecovery.pending){
+              const content=correctionNotice(argumentRecovery.pending);
+              const last=messages.at(-1);
+              if(last?.role!=='custom'||last.customType!==CORRECTION_NOTICE||last.content!==content){
+                sessionManager.appendCustomMessageEntry(CORRECTION_NOTICE,content,false);
+                session.refreshContext();
+                invalidateNativeEntries();
+                messages.push({role:'custom',customType:CORRECTION_NOTICE,display:false,content,timestamp:0});
+              }
+            }
+          }
+          // Validate the visible PI transcript, independent of provider
+          // schema dialect, strict mode and outgoing tool order.
+          referenceIssue=createReferenceGuard(messages,referenceTools);
+          return {messages};
         }catch(error){hostContextFailure.error=new Error('资源授权检查失败，停止模型请求',{cause:error});context.abort();return {messages:event.messages};}
       });
       api.on('context', async (event,context) => {
@@ -691,9 +711,7 @@ export class AgentRunner {
             persistRecovery();
           }
         }
-        const ordered=opts.contextLayout?orderTools(compactWireToolDeclarations(focused)):focused;
-        const {payload,issue}=bindReferenceTools(ordered,referenceTools);
-        referenceIssue=issue;
+        const payload=opts.contextLayout?orderTools(compactWireToolDeclarations(focused)):focused;
         await opts.onRequestSize?.(requestSize(payload));
         return payload;
       });

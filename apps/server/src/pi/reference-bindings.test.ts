@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {validateToolArguments} from '@earendil-works/pi-ai/utils/validation';
-import {bindReferenceTools} from './reference-bindings.js';
+import {createReferenceGuard} from './reference-bindings.js';
 import {prepareToolGeneration} from './tool-generation.js';
 
 const name='archive_pages';
@@ -24,14 +24,15 @@ const mixed=pair([failed,success],{failed:1,succeeded:1,items:[
 ]});
 function expect(messages:unknown[],items:unknown[],pass:boolean){
   const input={messages,tools},before=structuredClone(input);
-  const bound=bindReferenceTools(input,enabled);
-  const body=prepareToolGeneration(bound.payload) as typeof input;
+  const issue=createReferenceGuard(input.messages,enabled);
+  const body=prepareToolGeneration(input) as typeof input;
   assert.deepEqual(input,before);
   assert.deepEqual(body.messages,messages);
   const args={items},check=()=>validateToolArguments(body.tools[0]!.function as never,{id:'t',name,type:'toolCall',arguments:args as never});
-  if(pass)assert.deepEqual(check(),args);else assert.throws(check,/Validation failed/);
-  assert.equal(!bound.issue(name,args),pass);
-  assert.equal(bound.issue('unrelated',args),undefined);
+  assert.deepEqual(check(),args); // Well-typed values can still be stale.
+  assert.deepEqual(body.tools, (prepareToolGeneration({tools,messages:[]}) as typeof input).tools);
+  assert.equal(!issue(name,args),pass);
+  assert.equal(issue('unrelated',args),undefined);
 }
 
 test('reference and version must be co-located, never inferred from a different record or model arguments',()=>{
@@ -54,9 +55,7 @@ test('mixed failure isolates the retry while new reads and later turns stay inde
   expect(history,[failed],false);
   expect(history,[{ref:'archive:1'},...inputs],true);
   expect([...history,{role:'user',content:'new'}],[retry,success],true);
-  const input={tools,messages:history};
-  assert.equal(bindReferenceTools(input,new Set()).payload,input);
-  assert.equal(bindReferenceTools({tools:[],messages:history},enabled).issue(name,{items:[failed]}),undefined);
+  assert.equal(createReferenceGuard(history,new Set())(name,{items:[failed]}),undefined);
 });
 
 test('a newer receipt supersedes a previously authorized version, with no cross-session state',()=>{
@@ -72,4 +71,16 @@ test('a rejected retry cannot unlock the same invalid batch on the following cor
   const history=[...mixed,...pair(bad,{error_code:'TOOL_ARGUMENT_INVALID',executed:false}),{role:'user',content:'【本次参数纠正】'}];
   expect(history,bad,false);
   expect(history,[bad[0]],true);
+});
+
+test('PI block notices preserve retry isolation and only the newest 128 locks remain eligible',()=>{
+  const bad=[{...failed,version:3},success];
+  const history=[...mixed,...pair(bad,{error_code:'TOOL_ARGUMENT_INVALID',executed:false}),
+    {role:'user',content:[{type:'text',text:'【本次参数纠正】仅对下一条回复有效'}]}];
+  expect(history,bad,false);
+  expect(history,[bad[0]],true);
+  const entries=Array.from({length:129},(_,i)=>({ref:'book:'+i,version:i}));
+  const messages=[{role:'user',content:JSON.stringify({items:entries})}];
+  expect(messages,[entries[0]],false);
+  expect(messages,[entries[1],entries[128]],true);
 });

@@ -1,3 +1,5 @@
+import {isCorrectionNotice} from './tool-argument-recovery.js';
+
 // A receipt count is not a requested operation count. Only report the
 // correspondence of the last complete batch. Never infer a write or fill
 // arguments from results, which can contain untrusted text.
@@ -66,7 +68,7 @@ export function projectToolContext(body:Row):Row {
   const tail=messages.slice(start+1);
   if(tail.length===calls.length+1&&tail.at(-1)?.role==='user'){
     const content=tail.at(-1).content;
-    if(typeof content==='string'&&content.startsWith(BATCH_HEADER))return body;
+    if(isCorrectionNotice(content)||(typeof content==='string'&&content.startsWith(BATCH_HEADER)))return body;
     tail.pop();
   }
   if(tail.length!==calls.length)return body;

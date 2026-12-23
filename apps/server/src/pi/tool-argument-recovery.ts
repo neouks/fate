@@ -50,49 +50,39 @@ export function trackPreparedArguments(){
   };
 }
 
-/** A correction request exposes only the failing tool's authoritative schema.
- * Keep auto choice: missing facts may require a text explanation, never force
- * the model to invent semantic arguments just to satisfy a required call. */
+/** Keep the authorized catalogue intact. Protocol controls limit parallelism,
+ * but the host still rejects a different tool or multiple calls as a unit. */
 export function focusToolCorrection(payload:unknown,name:string):unknown{
   if(!payload||typeof payload!=='object')return payload;
   const body=payload as Record<string,unknown>;
   if(!Array.isArray(body.tools))return payload;
-  const tool=body.tools.find((t:any)=>(t.function??t).name===name);
+  const tool=body.tools.find((t:any)=>(t?.function??t)?.name===name);
   if(!tool)return payload;
-  // One visible tool still permits many invocations of that same tool.
-  // Send the protocol's cardinality control only for correction requests.
-  // Keep auto/text available. The execution guard remains authoritative.
-  const notice='【本次参数纠正】仅纠正 '+name+'，整条回复最多调用一次。查看该工具的失败回执，按本次声明重新构造完整参数。多条同名调用也会整组拒绝。勿重放成功项，缺少必要信息时仅用正文说明。';
-  const focused={...body,tools:[tool]};
-  if(tool.input_schema){
-    const messages=Array.isArray(body.messages)?body.messages.slice():[];
-    const last=messages.at(-1);
-    // Anthropic tool_result blocks must stay first in their user turn.
-    if(last?.role==='user'&&Array.isArray(last.content))
-      messages[messages.length-1]={...last,content:[...last.content,{type:'text',text:notice}]};
-    else messages.push({role:'user',content:notice});
-    return {...focused,messages,tool_choice:{type:'auto',disable_parallel_tool_use:true}};
-  }
-  const key=Array.isArray(body.input)?'input':'messages';
-  const history=body[key];
-  return {...focused,parallel_tool_calls:false,...(body.tool_choice!==undefined?{tool_choice:'auto'}:{}),
-    ...(Array.isArray(history)?{[key]:[...history,{role:'user',content:notice}]}:{})};
+  if(tool.input_schema)return {...body,tool_choice:{type:'auto',disable_parallel_tool_use:true}};
+  return {...body,parallel_tool_calls:false,...(body.tool_choice!==undefined?{tool_choice:'auto'}:{})};
 }
 
-/** Recovery controls belong to one request. Retain the error and original
- * arguments for correction and audit, but never teach a later turn to obey a
- * stale next_tool. Only the host's typed receipt can be projected this way. */
-export function projectArgumentFeedback(messages:ContextEvent['messages'],pending?:string){
-  const lastAssistant=messages.findLastIndex(m=>m.role==='assistant');
-  return messages.map((message,index)=>{
+export const CORRECTION_NOTICE='host_argument_correction_v1';
+const correctionHeader='【本次参数纠正】';
+export function isCorrectionNotice(content:unknown){
+  const text=Array.isArray(content)&&content.length===1?content[0]?.text:content;
+  return typeof text==='string'&&text.startsWith(correctionHeader);
+}
+export function correctionNotice(name:string){
+  return correctionHeader+'仅对紧接的下一条回复有效，之后自动失效。仅纠正 '+name+'，整条回复最多调用一次。按该工具的失败回执和声明重建完整参数。多次调用或调用其他工具将整组拒绝。勿重放成功项，缺少必要信息时仅用正文说明。';
+}
+
+/** Present the same facts from the first request onwards. Keep transient
+ * controls in the audit receipt, with one separate, turn-scoped notice. */
+export function projectArgumentFeedback(messages:ContextEvent['messages']){
+  return messages.map(message=>{
     if(message.role!=='toolResult'||!message.isError||message.content.length!==1||
       (message.details as {outcome?:string}|undefined)?.outcome!=='argument_validation')return message;
     const content=message.content[0];
     if(content?.type!=='text')return message;
     try{
       const receipt=JSON.parse(content.text);
-      if(receipt?.error_code!=='TOOL_ARGUMENT_INVALID'||receipt.executed!==false||!receipt.next_tool||
-        (index>lastAssistant&&receipt.next_tool===pending))return message;
+      if(receipt?.error_code!=='TOOL_ARGUMENT_INVALID'||receipt.executed!==false||!receipt.next_tool)return message;
       const {next_tool,correction,recovery,...history}=receipt;
       return {...message,content:[{type:'text' as const,text:JSON.stringify(history)}]};
     }catch{return message;}
@@ -138,6 +128,6 @@ export class ToolArgumentRecovery {
       correction:exhausted?undefined:{tool:this.state.pending,max_tool_calls:1,scope:'entire_response',
         other_tools_allowed:false,normal_tools_resume:'after_pending_corrections'},
       recovery:exhausted?'参数纠正预算已耗尽；停止新操作，保存已有结果并报告工具与缺失信息。':
-        `当前处于参数纠错阶段：下一条响应最多只能包含一个工具调用，且必须为 ${this.state.pending}；禁止同时提交同名工具的第二次调用或任何其他工具调用，否则整组均不执行并消耗一次纠正机会。这是临时限制，待纠正项全部通过后恢复正常工具集合。检查字段名、必填项和类型。不得猜补事实、证据、标识符或重复成功操作。缺少信息时可仅用正文说明阻塞。`})};
+        `当前处于参数纠错阶段：下一条响应最多只能包含一个工具调用，且必须为 ${this.state.pending}；禁止同时提交同名工具的第二次调用或任何其他工具调用，否则整组均不执行并消耗一次纠正机会。这是临时限制，待纠正项全部通过后解除本次纠错限制。检查字段名、必填项和类型。不得猜补事实、证据、标识符或重复成功操作。缺少信息时可仅用正文说明阻塞。`})};
   }
 }

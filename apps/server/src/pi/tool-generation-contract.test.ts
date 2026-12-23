@@ -98,7 +98,7 @@ test('native PI bounds varying malformed arguments despite interleaved successfu
     defineTool({name:'read_fixture',label:'Read',description:'fixture',parameters:{type:'object',properties:{}},async execute(){reads++;return {content:[{type:'text',text:'read'}],details:{}};}})];
   const r=await run(t,tools,(_body,i)=>({role:'assistant',content:null,tool_calls:[call(`bad-${i}`,'wait',{time:`time\" : ${i}`,note:'private-evidence-marker'}),...(i===1?[call(`read-${i}`,'read_fixture',{})]:[])]}));
   assert.equal(effects,0);assert.equal(reads,1);assert.equal(r.requests.length,3);
-  assert.deepEqual(r.requests[1].tools.map((t:any)=>t.function.name),['wait']);
+  assert.deepEqual(r.requests[1].tools,r.requests[0].tools);
   assert.equal(r.requests[1].tool_choice,undefined);assert.equal(r.requests[0].parallel_tool_calls,undefined);assert.equal(r.requests[1].parallel_tool_calls,false);
   assert.equal(r.result.settlementReason,'tool_arguments_exhausted');
   const failures=r.receipts.filter(r=>r.toolName==='wait').map(r=>JSON.parse((r.content[0] as any).text));
@@ -229,22 +229,33 @@ function localTools(effects:string[]){
 const replyCalls=(...tools:ReturnType<typeof call>[])=>({role:'assistant',content:null,tool_calls:tools});
 const done={role:'assistant',content:'Done'};
 
+function assertAppendOnly(requests:any[]){
+  for(let i=1;i<requests.length;i++){
+    const previous=requests[i-1],current=requests[i];
+    assert.equal(JSON.stringify(current.tools),JSON.stringify(previous.tools));
+    assert.equal(JSON.stringify(current.messages.slice(0,previous.messages.length)),JSON.stringify(previous.messages));
+    assert.ok(current.messages.length>previous.messages.length);
+  }
+}
+
 test('one batch can require several corrections and a valid sibling does not clear them',async t=>{
   const effects:string[]=[],events:any[]=[];
   const r=await run(t,localTools(effects),(_body,i)=>[
     replyCalls(call('a','alpha',{}),call('b','beta',{}),call('c','alpha',{time:2})),
     replyCalls(call('a2','alpha',{time:3})),replyCalls(call('b2','beta',{time:4})),done,
   ][i-1],{onActivity:event=>{if(event.kind==='tool_end')events.push(event);}});
-  assert.deepEqual(r.requests.map(body=>body.tools.map((x:any)=>x.function.name).sort()),
-    [['alpha','beta','gamma'],['alpha'],['beta'],['alpha','beta','gamma']]);
+  assert.equal(r.requests.length,4);
+  assert.deepEqual(r.requests[0].tools.map((x:any)=>x.function.name).sort(),['alpha','beta','gamma']);
+  assertAppendOnly(r.requests);
   assert.deepEqual(effects,['c','a2','b2']);
   for(const [i,name] of [[1,'alpha'],[2,'beta']] as const){
     assert.equal(r.requests[i].parallel_tool_calls,false);
-    assert.match(r.requests[i].messages.at(-1).content,new RegExp('仅纠正 '+name));
+    assert.match(JSON.stringify(r.requests[i].messages.at(-1).content),new RegExp('仅纠正 '+name));
   }
   const restored=r.requests[3];
   assert.equal(restored.parallel_tool_calls,undefined);
-  assert.doesNotMatch(JSON.stringify(restored.messages),/本次参数纠正|next_tool|normal_tools_resume/);
+  assert.doesNotMatch(JSON.stringify(restored.messages),/next_tool|normal_tools_resume/);
+  assert.equal(JSON.stringify(restored.messages).match(/本次参数纠正/g)?.length,2);
   assert.match(JSON.stringify(restored.messages),/TOOL_ARGUMENT_INVALID/);
   assert.match(JSON.stringify(r.receipts),/normal_tools_resume/);
   assert.equal(events.length,5);
@@ -254,7 +265,7 @@ test('one batch can require several corrections and a valid sibling does not cle
   }
 });
 
-test('a relay ignoring the focused tool list cannot sneak in a second execution or loop on unknown tools',async t=>{
+test('a relay ignoring correction limits cannot sneak in a second execution or loop on unknown tools',async t=>{
   const effects:string[]=[];
   const r=await run(t,localTools(effects),(_body,i)=>i===1?replyCalls(call('bad','alpha',{})):
     i===2?replyCalls(call('first','alpha',{time:1}),call('extra','beta',{time:2})):
@@ -277,24 +288,39 @@ test('paging correction explains the response-wide limit and restores normal bat
     if(i===3){
       const receipt=lastReceipt();
       assert.match(receipt.issue,/limit.*<= 2/s);
-      assert.deepEqual(receipt.correction,{tool:'fixture_page',max_tool_calls:1,scope:'entire_response',
-        other_tools_allowed:false,normal_tools_resume:'after_pending_corrections'});
+      assert.equal(receipt.correction,undefined);
+      assert.match(JSON.stringify(body.messages.at(-1)),/仅纠正 fixture_page.*最多调用一次/);
       return replyCalls(call('batch1','fixture_page',{offset:2,limit:2}),call('batch2','fixture_page',{offset:4,limit:1}));
     }
     if(i===4){
       const receipt=lastReceipt();
       assert.match(receipt.issue,/整个模型响应只能包含一个工具调用/);
       assert.match(receipt.issue,/2 个调用均未执行/);
-      assert.match(receipt.recovery,/整组均不执行并消耗一次纠正机会/);
+      assert.match(JSON.stringify(body.messages.at(-1)),/整组拒绝/);
       assert.equal(receipt.attempt,2);
       return replyCalls(call('repair','fixture_page',{offset:2,limit:2}));
     }
     if(i===5)return replyCalls(call('next1','fixture_page',{offset:4,limit:1}),call('next2','fixture_page',{offset:5,limit:1}));
     return done;
   });
+  assertAppendOnly(r.requests);
+  const audit=JSON.parse((r.receipts[1]!.content[0] as any).text);
+  assert.deepEqual(audit.correction,{tool:'fixture_page',max_tool_calls:1,scope:'entire_response',
+    other_tools_allowed:false,normal_tools_resume:'after_pending_corrections'});
   assert.deepEqual(effects,['initial','repair','next1','next2']);
   assert.deepEqual(r.receipts.map(m=>m.isError),[false,true,true,true,false,false,false]);
   assert.equal(r.result.settlementReason,undefined);
+});
+
+test('a single different authorized tool is also blocked while correcting',async t=>{
+  const effects:string[]=[];
+  const r=await run(t,localTools(effects),(_body,i)=>[
+    replyCalls(call('bad','alpha',{})),replyCalls(call('wrong','beta',{time:1})),
+    replyCalls(call('repair','alpha',{time:2})),replyCalls(call('normal','beta',{time:3})),done,
+  ][i-1]);
+  assertAppendOnly(r.requests);
+  assert.deepEqual(effects,['repair','normal']);
+  assert.deepEqual(r.receipts.map(m=>m.isError),[true,true,false,false]);
 });
 
 test('when permission changes, a missing correction target cannot block other tools',async t=>{
@@ -369,18 +395,18 @@ test('the wire view preserves literal values and complex constraints and skips a
 
 test('single-call controls for Responses and Anthropic preserve tool pairs and do not force calls',()=>{
   const fn={type:'function',name:'book',description:'Inert sample',parameters:schema};
-  const responses={tools:[fn],input:[{type:'function_call_output',call_id:'1',output:'failed'}]};
+  const responses={tools:[fn,{...fn,name:'other'}],input:[{type:'function_call_output',call_id:'1',output:'failed'}]};
   const r=focusToolCorrection(responses,'book') as any;
   assert.equal(r.parallel_tool_calls,false);
   assert.equal(createWireDiagnostics()(r)!.tool_constraints.parallel_disabled_requested,true);
   assert.deepEqual(r.input[0],responses.input[0]);assert.equal(responses.input.length,1);
-  assert.match(r.input.at(-1).content,/仅纠正 book/);
-  const a={tools:[{name:'book',input_schema:schema}],messages:[{role:'user',content:[{type:'tool_result',tool_use_id:'1',content:'failed'}]}]};
+  assert.equal(r.tools,responses.tools);assert.equal(r.input,responses.input);
+  const a={tools:[{name:'book',input_schema:schema},{name:'other',input_schema:schema}],messages:[{role:'user',content:[{type:'tool_result',tool_use_id:'1',content:'failed'}]}]};
   const fixed=focusToolCorrection(a,'book') as any;
   assert.deepEqual(fixed.tool_choice,{type:'auto',disable_parallel_tool_use:true});
   assert.equal(fixed.messages.length,1);assert.equal(a.messages[0]!.content.length,1);
   assert.deepEqual(fixed.messages[0].content[0],a.messages[0]!.content[0]);
-  assert.match(fixed.messages[0].content[1].text,/仅纠正 book/);
+  assert.equal(fixed.tools,a.tools);assert.equal(fixed.messages,a.messages);
   assert.equal(focusToolCorrection(a,'revoked'),a);
 });
 
@@ -402,22 +428,36 @@ test('branch guidance is derived from required sets and never inverts a negated 
   for(const text of make(['label','revision']))assert.doesNotMatch(text,/分支只选/);
 });
 
-test('reference-bound tools reject unobserved versions before dispatch even if the relay ignores the schema',async t=>{
+test('PI keeps the same catalogue and message prefix across new versions, rejection and recovery',async t=>{
   const {referenceReads}=await import('./reference-bindings.js');
-  const executed:unknown[]=[];
+  const executed:unknown[]=[],others:string[]=[];
   const tool=Object.assign(defineTool({name:'read_catalog',label:'Catalog',description:'Catalog',
     parameters:{type:'object',properties:{items:{type:'array',items:{type:'object',required:['ref'],
       properties:{ref:{type:'string'},version:{type:'integer'}}}}},required:['items']},
-    async execute(_id,args){executed.push(args);return {content:[{type:'text',text:'ok'}],details:{}};},
+    async execute(_id,args){
+      const coordinate={ref:'book:3',version:executed.length};
+      executed.push(args);
+      const items=[{...coordinate,read_receipt:{coordinate}}];
+      return {content:[{type:'text',text:JSON.stringify({items})}],details:{}};
+    },
   }),{[referenceReads]:true});
-  const valid={items:[{ref:'book:3'}]};
-  const result=await run(t,[tool],(_body,i)=>i>2?{role:'assistant',content:'Done'}:{
-    role:'assistant',content:null,tool_calls:[call('c'+i,tool.name,i===1?{items:[{ref:'book:3',version:0}]}:valid)],
-  });
-  assert.deepEqual(result.requests[0].tools[0].function.parameters.properties.items.items.anyOf,[{not:{required:['version']}}]);
-  assert.equal(result.requests.length,3);
-  assert.deepEqual(executed,[valid]);
-  assert.equal(JSON.parse((result.receipts[0]!.content[0] as any).text).executed,false);
+  const first={items:[{ref:'book:3'}]},zero={items:[{ref:'book:3',version:0}]},one={items:[{ref:'book:3',version:1}]};
+  const result=await run(t,[tool,...localTools(others)],(_body,i)=>[
+    replyCalls(call('unseen',tool.name,zero)),
+    replyCalls(call('first',tool.name,first)),
+    replyCalls(call('version0',tool.name,zero)),
+    replyCalls(call('stale',tool.name,zero)),
+    replyCalls(call('correct',tool.name,one)),done,
+  ][i-1],{contextLayout:'stable-prefix-v8'});
+  const declaration=result.requests[0].tools.find((t:any)=>t.function.name===tool.name);
+  assert.equal(declaration.function.parameters.properties.items.items.anyOf,undefined);
+  assertAppendOnly(result.requests);
+  assert.equal(result.requests.length,6);
+  assert.deepEqual(executed,[first,zero,one]);
+  assert.deepEqual(others,[]);
+  assert.deepEqual(result.receipts.map(m=>m.isError),[true,false,false,true,false]);
+  for(const receipt of result.receipts.filter(m=>m.isError))
+    assert.equal(JSON.parse((receipt.content[0] as any).text).executed,false);
 });
 
 test('strict sampling cannot collapse free-form maps to empty objects or require meaningful nullable inputs',()=>{

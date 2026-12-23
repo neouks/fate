@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {prepareToolGeneration} from './tool-generation.js';
 import {BATCH_HEADER,projectToolContext} from './tool-batch.js';
-import {focusToolCorrection} from './tool-argument-recovery.js';
+import {correctionNotice,focusToolCorrection} from './tool-argument-recovery.js';
 import {check,scenario,tools} from '../../scripts/catalog-stress.js';
 
 function payload(){
@@ -42,7 +42,8 @@ test('single call with multiple structured references keeps version zero separat
   assert.match(hint,/共 2 项.*0、未提供/);
   assert.doesNotMatch(hint,/private|second|untrusted/);
   assert.equal(projectToolContext(next),next);
-  const focus=focusToolCorrection(input,'book_read') as typeof input;
+  const notice={role:'user',content:[{type:'text',text:correctionNotice('book_read')}]};
+  const focus=focusToolCorrection({...input,messages:[...input.messages,notice]},'book_read') as typeof input;
   assert.equal(projectToolContext(focus),focus);
 });
 
