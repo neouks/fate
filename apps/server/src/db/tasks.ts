@@ -1,5 +1,6 @@
 import {parseTaskGateMode,type TaskGateMode} from '../safety/task-gate-policy.js';
 import {COMBINED_GOALS_POLICY} from './goals-bootstrap.js';
+import type {taskStorageReader} from './task-storage.js';
 // 任务注册表 store：CreateTask 事务、生命周期状态迁移、FIFO 准入队列、execution_mode 读写。
 // 忠实平移自 Go 版 db/tasks.go（CreateTaskWithOptions/SetStatus/SetTerminalStatusGuarded/
 // StampFirstRun/ListTasks/GetTask/Enqueue/Dequeue）、db/execution_mode.go
@@ -361,20 +362,32 @@ export class TaskStore {
     return this.hydrateTasksContext(res.rows.map((r) => mapTask(r)));
   }
 
-  async listTasksPage(options:{page:number;pageSize:number;q?:string;status?:string;category?:string;sort?:string;direction?:string;recent?:boolean}){
+  async listTasksPage(options:{page:number;pageSize:number;q?:string;status?:string;category?:string;sort?:string;direction?:string;recent?:boolean},readStorage:ReturnType<typeof taskStorageReader>){
     const args:unknown[]=[],where=['deleted_at IS NULL','archived_at IS NULL'];
     const bind=(v:unknown)=>{args.push(v);return `$${args.length}`;};
     if(options.q){const ref=bind('%'+options.q.replace(/[\\%_]/g,'\\$&')+'%');where.push(`(id::text ILIKE ${ref} OR name ILIKE ${ref} OR description ILIKE ${ref} OR goal ILIKE ${ref} OR EXISTS(SELECT 1 FROM task_categories c WHERE c.id=tasks.category_id AND c.name ILIKE ${ref}))`);}
     if(options.status)where.push(`${TASK_DISPLAY_STATUS}=ANY(${bind(options.status.split(','))}::text[])`);
     if(options.category&&options.category!=='all')where.push(options.category==='uncategorized'?'category_id IS NULL':`category_id=${bind(Number(options.category))}`);
     const direction=options.direction==='asc'?'ASC':'DESC';
-    const sort=options.sort==='created'?'created_at':options.sort==='activity'?'COALESCE((SELECT max(created_at) FROM activity WHERE exploration_id=tasks.exploration_id),tasks.created_at)':options.sort==='status'?`array_position(ARRAY['created','queued','running','pausing','paused','needs_attention','done','failed','timeout'],${TASK_DISPLAY_STATUS})`:options.sort==='duration'?`GREATEST(0,EXTRACT(EPOCH FROM (CASE WHEN ${TASK_DISPLAY_STATUS}='running' THEN now() ELSE COALESCE(completed_at,(SELECT max(created_at) FROM activity WHERE exploration_id=tasks.exploration_id),tasks.created_at) END-tasks.created_at)))`:'id';
+    let sort=options.sort==='created'?'created_at':options.sort==='activity'?'COALESCE((SELECT max(created_at) FROM activity WHERE exploration_id=tasks.exploration_id),tasks.created_at)':options.sort==='status'?`array_position(ARRAY['created','queued','running','pausing','paused','needs_attention','done','failed','timeout'],${TASK_DISPLAY_STATUS})`:options.sort==='duration'?`GREATEST(0,EXTRACT(EPOCH FROM (CASE WHEN ${TASK_DISPLAY_STATUS}='running' THEN now() ELSE COALESCE(completed_at,(SELECT max(created_at) FROM activity WHERE exploration_id=tasks.exploration_id),tasks.created_at) END-tasks.created_at)))`:'id';
     const filter=where.join(' AND ');
-    const total=Number((await this.db.query(`SELECT count(*) n FROM tasks WHERE ${filter}`,args)).rows[0]?.n??0);
+    let storage:Awaited<ReturnType<typeof readStorage>>|undefined;
+    let total:number;
+    if(options.sort==='storage'){
+      // The displayed estimate includes local files, so measure all matches before SQL applies LIMIT.
+      const {rows}=await this.db.query<{id:string}>(`SELECT id FROM tasks WHERE ${filter}`,args);
+      total=rows.length;
+      storage=total?await readStorage(rows.map(row=>Number(row.id))):{};
+      const sizes=Object.fromEntries(Object.entries(storage).map(([id,value])=>[id,value?.total_bytes]));
+      sort=`(${bind(JSON.stringify(sizes))}::jsonb->>tasks.id::text)::bigint`;
+    }else{
+      total=Number((await this.db.query(`SELECT count(*) n FROM tasks WHERE ${filter}`,args)).rows[0]?.n??0);
+    }
     const page=Math.max(1,Math.min(options.page,Math.max(1,Math.ceil(total/options.pageSize))));
     const limit=bind(options.pageSize),offset=bind((page-1)*options.pageSize);
-    const rows=(await this.db.query(`SELECT ${TASK_COLS} FROM tasks WHERE ${filter} ORDER BY ${options.recent?'':'(pinned_at IS NOT NULL) DESC,pinned_at DESC NULLS LAST,'}${sort} ${direction},id DESC LIMIT ${limit} OFFSET ${offset}`,args)).rows;
-    return {tasks:await this.hydrateTasksContext(rows.map(row=>mapTask(row))),total,page,page_size:options.pageSize};
+    const rows=(await this.db.query(`SELECT ${TASK_COLS} FROM tasks WHERE ${filter} ORDER BY ${options.recent?'':'(pinned_at IS NOT NULL) DESC,pinned_at DESC NULLS LAST,'}${sort} ${direction}${storage?' NULLS LAST':''},id DESC LIMIT ${limit} OFFSET ${offset}`,args)).rows;
+    const tasks=await this.hydrateTasksContext(rows.map(row=>mapTask(row)));
+    return {tasks:storage?tasks.map(task=>({...task,storage:storage[task.id]??null})):tasks,total,page,page_size:options.pageSize};
   }
 
   async getTask(id: number): Promise<Task | null> {

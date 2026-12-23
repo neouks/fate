@@ -23,9 +23,6 @@ import {
 } from "@dnd-kit/core";
 import {
   ArchiveIcon,
-  ArrowDownIcon,
-  ArrowUpDownIcon,
-  ArrowUpIcon,
   ChevronRightIcon,
   EyeIcon,
   FolderInputIcon,
@@ -117,6 +114,7 @@ import {
   SheetTrigger,
 } from "@/components/ui/sheet";
 import { Spinner } from "@/components/ui/spinner";
+import { SortableHead } from "@/components/ui/sortable-head";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -124,7 +122,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
-import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
+import { useStoredSortPreference } from "@/lib/sort-preference";
 import type {
   Asset,
   ChatAttachment,
@@ -253,52 +251,20 @@ function taskControlAction(status: TaskStatus): "pause" | "resume" | null {
   return null;
 }
 
-type TaskSortField = "id" | "created" | "duration" | "status";
+type TaskSortField = "id" | "created" | "duration" | "status" | "storage";
 
-const TASK_SORT_FIELDS: readonly TaskSortField[] = ["id", "created", "duration", "status"];
+const TASK_SORT_FIELDS: readonly TaskSortField[] = ["id", "created", "duration", "status", "storage"];
 const TASK_SORT_PREFERENCE_KEY = "fate_task_list_sort";
 const TASK_FILTER_PREFERENCE_KEY = "fate_task_list_filters";
 
-const TASK_STATUS_RANK = new Map(STATUS_OPTIONS.map((option, index) => [option.value, index]));
-
 function taskIsPinned(task: Task): boolean {
   return task.pinned ?? Boolean(task.pinned_at);
-}
-
-function compareTaskIDs(left: string, right: string): number {
-  return left.localeCompare(right, undefined, { numeric: true, sensitivity: "base" });
 }
 
 function taskCreatedUnix(task: Task): number {
   if (task.created_unix) return task.created_unix;
   const parsed = Date.parse(task.created_at);
   return Number.isNaN(parsed) ? 0 : Math.floor(parsed / 1000);
-}
-
-function compareTasks(left: Task, right: Task, field: TaskSortField, direction: SortDirection, nowSec: number): number {
-  const leftPinned = taskIsPinned(left);
-  const rightPinned = taskIsPinned(right);
-  if (leftPinned !== rightPinned) return leftPinned ? -1 : 1;
-  if (leftPinned && left.pinned_at !== right.pinned_at) {
-    return (right.pinned_at ?? "").localeCompare(left.pinned_at ?? "");
-  }
-
-  let compared = 0;
-  switch (field) {
-    case "created":
-      compared = taskCreatedUnix(left) - taskCreatedUnix(right);
-      break;
-    case "duration":
-      compared = taskDuration(left, nowSec) - taskDuration(right, nowSec);
-      break;
-    case "status":
-      compared = (TASK_STATUS_RANK.get(left.status) ?? 0) - (TASK_STATUS_RANK.get(right.status) ?? 0);
-      break;
-    default:
-      compared = compareTaskIDs(left.id, right.id);
-  }
-  if (compared !== 0) return direction === "asc" ? compared : -compared;
-  return -compareTaskIDs(left.id, right.id);
 }
 
 export default function TasksPage() {
@@ -365,6 +331,7 @@ export default function TasksPage() {
 
   const sortTasksBy = React.useCallback(
     (field: TaskSortField) => {
+      setPage(1);
       setSortPreference((current) => {
         if (current.field !== field) return { field, direction: "desc" };
         return { field, direction: current.direction === "asc" ? "desc" : "asc" };
@@ -373,11 +340,11 @@ export default function TasksPage() {
     [setSortPreference],
   );
 
-  // reset to page 1 whenever filters or ordering change
+  // reset to page 1 whenever filters change
   // biome-ignore lint/correctness/useExhaustiveDependencies: both filters intentionally reset pagination.
   React.useEffect(() => {
     setPage(1);
-  }, [query, statusFilter, categoryFilter, sortField, sortDirection]);
+  }, [query, statusFilter, categoryFilter]);
 
   const paginated=tasks;
   const [selectedIds, setSelectedIds] = React.useState<Set<string>>(() => new Set());
@@ -396,9 +363,10 @@ export default function TasksPage() {
   }, []);
 
   const pageIds = React.useMemo(() => paginated.map((t) => t.id), [paginated]);
-  // Load storage independently from the ten-second status poll and the duration clock.
-  const storageKey = activeTab === "current" ? [...pageIds].sort().join(",") : "";
+  // Storage-sorted pages already include the measurements used to rank them.
+  const storageKey = activeTab === "current" && sortField !== "storage" ? [...pageIds].sort().join(",") : "";
   const [storage, setStorage] = React.useState<Record<string, TaskStorage | null>>({});
+  const storageFor = (task: Task) => sortField === "storage" ? task.storage : storage[task.id];
   const readStorage = React.useCallback(async (signal: AbortSignal) => {
     if (!storageKey) return;
     const ids = storageKey.split(",");
@@ -446,7 +414,7 @@ export default function TasksPage() {
   const readTasks=React.useCallback(async(signal:AbortSignal)=>{
     try{
       const r=await api.tasks({page,page_size:pageSize,q:query.trim(),status:statusFilter==='all'?undefined:statusFilter,
-        category:categoryFilter===UNCATEGORIZED_VALUE?'uncategorized':categoryFilter,sort:sortField,direction:sortDirection});
+        category:categoryFilter===UNCATEGORIZED_VALUE?'uncategorized':categoryFilter,sort:sortField,direction:sortDirection},signal);
       if(signal.aborted)return;
       setTotal(r.total??0);setPage(r.page??page);setListError('');
       const next=r.tasks.map(t=>t.id===r.active?{...t,active:true}:t),sig=JSON.stringify(next);
@@ -914,7 +882,7 @@ export default function TasksPage() {
                         aria-label="选择本页全部任务"
                       />
                     </TableHead>
-                    <SortableTaskHead
+                    <SortableHead
                       field="id"
                       label="ID"
                       activeField={sortField}
@@ -924,7 +892,7 @@ export default function TasksPage() {
                     />
                     <TableHead>名称</TableHead>
                     <TableHead>描述</TableHead>
-                    <SortableTaskHead
+                    <SortableHead
                       field="status"
                       label="状态"
                       activeField={sortField}
@@ -936,7 +904,7 @@ export default function TasksPage() {
                       漏洞 <span className="text-muted-foreground font-normal">严/高/中/低</span>
                     </TableHead>
                     <TableHead className="text-center">运行中 Worker</TableHead>
-                    <SortableTaskHead
+                    <SortableHead
                       field="created"
                       label="创建时间"
                       activeField={sortField}
@@ -944,7 +912,7 @@ export default function TasksPage() {
                       align="right"
                       onSort={sortTasksBy}
                     />
-                    <SortableTaskHead
+                    <SortableHead
                       field="duration"
                       label="运行时长"
                       activeField={sortField}
@@ -952,7 +920,14 @@ export default function TasksPage() {
                       align="right"
                       onSort={sortTasksBy}
                     />
-                    <TableHead className="text-right">占用大小</TableHead>
+                    <SortableHead
+                      field="storage"
+                      label="占用大小"
+                      activeField={sortField}
+                      direction={sortDirection}
+                      align="right"
+                      onSort={sortTasksBy}
+                    />
                     <TableHead className="text-right">Token</TableHead>
                     <TableHead className="sticky right-0 z-10 bg-card text-right shadow-[-1px_0_0_0_hsl(var(--border))]">
                       操作
@@ -964,7 +939,7 @@ export default function TasksPage() {
                     <TaskRow
                       key={task.id}
                       task={task}
-                      storage={storage[task.id]}
+                      storage={storageFor(task)}
                       unreadFindings={0}
                       // running 任务才吃 nowSec;其余行传 0 —— props 不变,memo 就能拦下每秒 tick
                       // 带来的整表重渲染,只让在跑的那几行走时长。
@@ -998,7 +973,7 @@ export default function TasksPage() {
       <TabsContent value="archived">
         <TaskArchivesPanel onChanged={load} />
       </TabsContent>
-      <TaskPreviewSheet task={previewTask} storage={previewTask ? storage[previewTask.id] : undefined} nowSec={nowSec} onClose={() => setPreviewTaskID(null)} />
+      <TaskPreviewSheet task={previewTask} storage={previewTask ? storageFor(previewTask) : undefined} nowSec={nowSec} onClose={() => setPreviewTaskID(null)} />
     </Tabs>
   );
 }
@@ -1208,57 +1183,6 @@ function TaskPreviewSheet({ task, storage, nowSec, onClose }: { task: Task | nul
     </Sheet>
   );
 }
-
-function taskSortIcon(active: boolean, direction: SortDirection) {
-  if (!active) {
-    return <ArrowUpDownIcon className="size-3.5 opacity-40 transition-opacity group-hover/sort:opacity-100" />;
-  }
-  if (direction === "asc") return <ArrowUpIcon className="size-3.5" />;
-  return <ArrowDownIcon className="size-3.5" />;
-}
-
-function SortableTaskHead({
-  field,
-  label,
-  activeField,
-  direction,
-  align = "left",
-  className,
-  onSort,
-}: {
-  field: TaskSortField;
-  label: string;
-  activeField: TaskSortField;
-  direction: SortDirection;
-  align?: "left" | "right";
-  className?: string;
-  onSort: (field: TaskSortField) => void;
-}) {
-  const active = activeField === field;
-  let ariaSort: React.AriaAttributes["aria-sort"] = "none";
-  if (active) ariaSort = direction === "asc" ? "ascending" : "descending";
-
-  let actionLabel = `按${label}倒序排序`;
-  if (active) actionLabel = `${label}当前${direction === "asc" ? "正序" : "倒序"}，点击切换排序方向`;
-
-  return (
-    <TableHead className={className} aria-sort={ariaSort}>
-      <button
-        type="button"
-        className={cn(
-          "group/sort inline-flex h-full w-full items-center gap-1 outline-none focus-visible:underline",
-          align === "right" && "justify-end",
-        )}
-        aria-label={actionLabel}
-        onClick={() => onSort(field)}
-      >
-        <span>{label}</span>
-        {taskSortIcon(active, direction)}
-      </button>
-    </TableHead>
-  );
-}
-
 
 // TaskRow renders one row of the task table. Memoized so the per-second 运行时长 tick and
 // the POLL_MS list refresh only re-render the rows whose data actually moved — a table page

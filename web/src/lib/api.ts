@@ -222,8 +222,8 @@ export const api = {
     post<{ ok: boolean }>("/auth/change-password", { old_password: oldPassword, new_password: newPassword }),
 
   // ---- tasks ----
-  tasks: (params?:{page?:number;page_size?:number;q?:string;status?:string;category?:string;sort?:string;direction?:string;recent?:boolean}) =>
-    get<{tasks:Task[];active:string;total?:number;page?:number;page_size?:number}>("/tasks"+(params?'?'+new URLSearchParams(Object.entries(params).filter(([,v])=>v!==undefined).map(([k,v])=>[k,String(v)])):''))
+  tasks: (params?:{page?:number;page_size?:number;q?:string;status?:string;category?:string;sort?:string;direction?:string;recent?:boolean},signal?:AbortSignal) =>
+    get<{tasks:Task[];active:string;total?:number;page?:number;page_size?:number}>("/tasks"+(params?'?'+new URLSearchParams(Object.entries(params).filter(([,v])=>v!==undefined).map(([k,v])=>[k,String(v)])):''),{signal})
       .then(r=>({...r,tasks:arr(r.tasks),active:r.active??''})),
   taskStorage: (ids: string[], signal?: AbortSignal) =>
     get<Record<string, TaskStorage>>(`/tasks/storage?ids=${ids.join(",")}`, { signal }),

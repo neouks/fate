@@ -49,6 +49,7 @@ export function registerTaskRoutes(app: FastifyInstance): void {
   registerHumanInputRoutes(app);
   registerGoalAcceptanceRoutes(app);
   const tasks = () => app.db.tasks();
+  const readStorage=taskStorageReader(app.db,app.dataDir);
   const serializeTask = async (task: Task, batch?:{states:Map<number,Record<string,unknown>>;snapshot:Awaited<ReturnType<typeof executionSnapshots>>}) => {
     const dto = taskDTO(task);
     const statusRow=batch?batch.states.get(task.id):(await app.db.query(`SELECT ${DISPLAY_STATE_COLUMNS} FROM tasks WHERE id=$1`,[task.id])).rows[0];
@@ -81,7 +82,7 @@ export function registerTaskRoutes(app: FastifyInstance): void {
       (q.category!==undefined&&!['all','uncategorized'].includes(q.category)&&(!Number.isSafeInteger(Number(q.category))||Number(q.category)<1)))
       return reply.code(400).send({error:'无效的分页或分类参数'});
     const paged=Object.keys(q).some(k=>['page','page_size','q','status','category','sort','direction','recent'].includes(k));
-    const result=paged?await tasks().listTasksPage({page:Math.max(1,Number(q.page)||1),pageSize:Math.min(100,Math.max(1,Number(q.page_size)||20)),q:q.q,status:q.status,category:q.category,sort:q.sort,direction:q.direction,recent:q.recent==='true'}):{tasks:await tasks().listTasks()};
+    const result=paged?await tasks().listTasksPage({page:Math.max(1,Number(q.page)||1),pageSize:Math.min(100,Math.max(1,Number(q.page_size)||20)),q:q.q,status:q.status,category:q.category,sort:q.sort,direction:q.direction,recent:q.recent==='true'},readStorage):{tasks:await tasks().listTasks()};
     const list=result.tasks,ids=list.map(t=>t.id);
     // 派生位聚合：findings 四档 / goals 进度 / 在跑 / 最近活动 / 任务级 token。
     const [snapshot,stateRows,activeSetting,agg,tokenRows,pendingInputTasks]=await Promise.all([
@@ -121,7 +122,6 @@ export function registerTaskRoutes(app: FastifyInstance): void {
     return {...result,tasks:items,active};
   });
 
-  const readStorage=taskStorageReader(app.db,app.dataDir);
   app.get('/api/tasks/storage',async(req,reply)=>{
     const {ids} = req.query as {ids?:string};
     const parts=typeof ids==='string'?ids.split(','):[];
