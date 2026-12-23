@@ -8,6 +8,7 @@ import {SessionManager,type AgentSession} from '@earendil-works/pi-coding-agent'
 import {roleContextPolicy} from '../agent/context-policy.js';
 import type {Database} from '../db/index.js';
 import {makeModelResolver} from './modelResolver.js';
+import {buildModelSource} from './providerFromProfile.js';
 import {configureUsageOutbox,closeUsageOutbox} from './usage-meter.js';
 import {AgentRunner,type AgentRunnerOptions} from './runner.js';
 import {auditCheckpoints} from './checkpoint-sources.js';
@@ -16,6 +17,50 @@ const profile={id:1,name:'fixture',model:'fixture',baseURL:'http://127.0.0.1:1/v
   contextWindowK:128,maxTokens:0,detectedMaxTokens:65536,format:'openai',streaming:false};
 const options={systemPrompt:'Fixture',toolAllowlist:[],customTools:[],maxTurns:10,maxDurationMs:7000,
   platform:{role:'worker',taskID:1,policy:{version:'domain-v1',compaction:'native'}},contextLayout:'stable-prefix-v8'} satisfies Partial<AgentRunnerOptions>;
+
+test('a large fixed prefix and a 24k threshold leave room for append-only turns after one checkpoint',async t=>{
+  const dir=mkdtempSync(path.join(tmpdir(),'fate-prefix-'));
+  const systemPrompt='Inert library '+'rose '.repeat(7000);
+  const requests:unknown[][]=[];
+  let summaries=0;
+  const server=createServer(async(req,res)=>{
+    const chunks:Buffer[]=[];
+    for await(const chunk of req)chunks.push(chunk);
+    const {messages}=JSON.parse(Buffer.concat(chunks).toString());
+    const conversation=messages[0].content===systemPrompt;
+    if(conversation)requests.push(messages);
+    // Feed a deterministic size back through the real PI usage parser.
+    const input=Math.ceil(JSON.stringify(messages).length/4);
+    const content=conversation?'OK':'Checkpoint '+(++summaries);
+    res.writeHead(200,{'Content-Type':'application/json'});
+    res.end(JSON.stringify({id:'fixture',object:'chat.completion',created:0,model:'fixture',
+      choices:[{index:0,message:{role:'assistant',content},finish_reason:'stop'}],
+      usage:{prompt_tokens:input,completion_tokens:1,total_tokens:input+1}}));
+  });
+  t.after(()=>{server.closeAllConnections();server.close();rmSync(dir,{recursive:true,force:true});});
+  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const address=server.address();
+  assert.ok(address&&typeof address!=='string');
+  const source=await buildModelSource({...profile,baseURL:'http://127.0.0.1:'+address.port+'/v1',maxTokens:8192});
+  const manager=SessionManager.create(dir,dir);
+  for(let i=0;i<25;i++)manager.appendMessage({role:'user',content:'Shelf '+i+' '+'book '.repeat(796),timestamp:i});
+  const contextPolicy=roleContextPolicy('worker',128000,'24000',8192);
+  const runner=await AgentRunner.create({...source,cwd:dir,agentDir:dir,resumeSessionPath:manager.getSessionFile(),
+    nativeMinimal:true,contextLayout:'stable-prefix-v8',contextPolicy,compactionSettings:contextPolicy.compactionSettings,
+    systemPrompt,taskContext:'Library',assignmentContext:'Read only',customTools:[],toolAllowlist:[],maxTurns:12,maxDurationMs:10000});
+  try{
+    for(let i=0;i<12;i++)await runner.prompt('book #'+i+' '+'leaf '.repeat(796));
+    assert.equal(summaries,1);
+    assert.equal(requests.length,12);
+    assert.deepEqual(requests[1]!.slice(0,3),requests[0]!.slice(0,3));
+    assert.match(JSON.stringify(requests[1]),/Checkpoint 1/);
+    for(let i=2;i<requests.length;i++){
+      const previous=requests[i-1]!;
+      assert.deepEqual(requests[i]!.slice(0,previous.length),previous);
+    }
+    assert.equal((await auditCheckpoints(manager.getSessionFile()!)).length,1);
+  }finally{await runner.dispose();}
+});
 
 test('real PI settings track live windows without losing the requested threshold',async t=>{
   const dir=mkdtempSync(path.join(tmpdir(),'fate-window-'));
