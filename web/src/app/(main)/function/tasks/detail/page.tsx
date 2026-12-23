@@ -388,25 +388,27 @@ function TaskDetailInner() {
         </div>
         <nav ref={tabNav} aria-label="任务导航" className="task-header-tabs min-w-0 overflow-x-auto">
           <div className="flex w-max items-center gap-0.5 pl-1">
-            {tab !== "sessions" && (
-              <Button size="sm" variant="ghost" className="task-header-task-select" onClick={() => openTaskSection("chat")}>
-                <ClipboardListIcon aria-hidden="true" />
-                任务
-              </Button>
-            )}
-            <Select value={tab === "sessions" ? section : ""} onValueChange={openTaskSection}>
-              <SelectTrigger size="sm" aria-label="选择任务视图" className="task-header-task-select" data-selected={tab === "sessions"}>
-                {tab === "sessions" && <>
+            <div className="task-header-task-menu" data-selected={tab === "sessions"}>
+              {tab !== "sessions" && (
+                <Button size="sm" variant="ghost" onClick={() => openTaskSection("chat")}>
                   <ClipboardListIcon aria-hidden="true" />
-                  <SelectValue />
-                </>}
-              </SelectTrigger>
-              <SelectContent position="popper" align="start">
-                <SelectGroup>
-                  {TASK_SECTIONS.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
+                  任务
+                </Button>
+              )}
+              <Select value={tab === "sessions" ? section : ""} onValueChange={openTaskSection}>
+                <SelectTrigger size="sm" aria-label="选择任务视图">
+                  {tab === "sessions" && <>
+                    <ClipboardListIcon aria-hidden="true" />
+                    <SelectValue />
+                  </>}
+                </SelectTrigger>
+                <SelectContent position="popper" align="end">
+                  <SelectGroup>
+                    {TASK_SECTIONS.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </div>
             <Tabs value={tab} onValueChange={setTab}>
               <TabsList aria-label="其他任务视图">
                 {TABS.map(({ value, label, icon: Icon }) => (
