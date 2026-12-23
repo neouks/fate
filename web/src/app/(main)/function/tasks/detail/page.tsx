@@ -461,10 +461,9 @@ function TaskDetailInner() {
           </div>
         </div>
       </header>
-      {(task.pause_overdue || !!task.unconfirmed_workers?.length) && (
+      {task.pause_overdue && (
         <div role="status" className="border-b bg-amber-500/10 px-4 py-2 text-xs text-amber-800 dark:text-amber-300">
-          {task.pause_overdue && "停止确认超时，已停止派发，后台仍在检查执行器退出状态。"}
-          {!!task.unconfirmed_workers?.length && `Worker ${task.unconfirmed_workers.map(id => "#" + id).join("、")} 有工具未返回完整回执，外部执行结果待核对，不会自动重放。`}
+          停止确认超时，已停止派发，后台仍在检查执行器退出状态。
         </div>
       )}
       <div className="min-h-0 flex-1 overflow-hidden">
