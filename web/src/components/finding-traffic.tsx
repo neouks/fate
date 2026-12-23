@@ -103,6 +103,11 @@ export function FindingTraffic({
                         </span>
                         {isUsed && <span className="text-muted-foreground text-xs">已用于复现步骤</span>}
                       </span>
+                      {note?.trim() && (
+                        <p className="min-w-0 whitespace-pre-line text-muted-foreground text-xs leading-relaxed wrap-anywhere">
+                          {note}
+                        </p>
+                      )}
                     </div>
                   </div>
                   <CollapsibleContent className="min-w-0 border-t bg-muted/20 p-3">
@@ -111,27 +116,23 @@ export function FindingTraffic({
                       <FindingTrafficPacket task={task} id={id} side="request" state={snapshot.capture.request} />
                       <FindingTrafficPacket task={task} id={id} side="response" state={snapshot.capture.response} />
                     </div>
-                    {(note || (!readOnly && !isUsed)) && (
-                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                        {note && <p className="min-w-0 break-all text-muted-foreground text-xs">{note}</p>}
-                        {!readOnly && !isUsed && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            disabled={busy}
-                            onClick={() =>
-                              void mutate(() =>
-                                http(route + "/" + encodeURIComponent(id) + context, {
-                                  method: "DELETE",
-                                  body: JSON.stringify({ evidence_version: version }),
-                                }),
-                              )
-                            }
-                          >
-                            解除绑定
-                          </Button>
-                        )}
-                      </div>
+                    {!readOnly && !isUsed && (
+                      <Button
+                        className="mt-2"
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() =>
+                          void mutate(() =>
+                            http(route + "/" + encodeURIComponent(id) + context, {
+                              method: "DELETE",
+                              body: JSON.stringify({ evidence_version: version }),
+                            }),
+                          )
+                        }
+                      >
+                        解除绑定
+                      </Button>
                     )}
                   </CollapsibleContent>
                 </Collapsible>
