@@ -54,7 +54,12 @@ export function conversationTurns(items:Activity[]):ConversationTurn[] {
 
 export type StreamSnapshot={worker:string;intent_id?:string;main_seg?:number;turn_id:string;stream_id:string;channel:'text'|'thinking';text:string;offset:number;text_start?:number;total_chars?:number;truncated?:boolean;ts:string;active:boolean};
 export function withLiveStreams(items:Activity[], streams:StreamSnapshot[]):Activity[]{
-  const finalized=new Set(items.map(streamKey).filter(Boolean));
+  if (!streams.length) return items;
+  const finalized = new Set<string>();
+  for (const row of items) {
+    const key = streamKey(row);
+    if (key) finalized.add(key);
+  }
   const live=streams.filter(s=>!finalized.has(`${s.stream_id}:${s.channel}`)).map((s,i):Activity=>({
     seq:-100000-i,worker:s.worker,intent_id:s.intent_id,main_seg:s.main_seg,ts:s.ts,
     turn_id:s.turn_id,stream_id:s.stream_id,channel:s.channel,kind:s.channel,
@@ -63,15 +68,46 @@ export function withLiveStreams(items:Activity[], streams:StreamSnapshot[]):Acti
   }));
   // Existing durable order is authoritative. A snapshot follows the records that
   // existed when its first fragment was emitted, not the newest final activity.
+  if (!live.length) return items;
   const out=[...items];
-  for(const item of live){const at=out.findIndex(a=>Date.parse(a.ts)>Date.parse(item.ts));if(at<0)out.push(item);else out.splice(at,0,item);}
+  for (const item of live) {
+    const time = Date.parse(item.ts);
+    const at = out.findIndex(a => Date.parse(a.ts) > time);
+    if (at < 0) out.push(item);
+    else out.splice(at, 0, item);
+  }
   return out;
 }
 
+function inSequence(rows: Activity[], previous = 0) {
+  for (const row of rows) {
+    if (!(row.seq > previous)) return false;
+    previous = row.seq;
+  }
+  return true;
+}
+
 export function mergeConversationActivities(current:Activity[],incoming:Activity[]):Activity[]{
-  const confirmed=new Set([...current,...incoming].filter(a=>a.kind==='user'&&!isSteering(a)&&a.seq>0).map(turnID).filter(Boolean));
-  const map=new Map<number,Activity>();
-  for(const a of current)if(!(a.seq<0&&confirmed.has(turnID(a))))map.set(a.seq,a);
-  for(const a of incoming)if(!(a.seq<0&&confirmed.has(turnID(a))))map.set(a.seq,a);
+  // Ordered pages and new durable events need no map or sort. Pending sends,
+  // repeated sequence numbers and out-of-order replay still use reconciliation.
+  if (inSequence(current) && inSequence(incoming, current.at(-1)?.seq)) {
+    return incoming.length ? current.concat(incoming) : current;
+  }
+  const confirmed = new Set<string>();
+  const map = new Map<number, Activity>();
+  for (const rows of [current, incoming]) {
+    for (const row of rows) {
+      if (row.seq > 0 && row.kind === 'user' && !isSteering(row)) {
+        const id = turnID(row);
+        if (id) confirmed.add(id);
+      }
+    }
+  }
+  for (const rows of [current, incoming]) {
+    for (const row of rows) {
+      if (row.seq < 0 && confirmed.has(turnID(row) ?? '')) continue;
+      map.set(row.seq, row);
+    }
+  }
   return [...map.values()].sort((a,b)=>a.seq<0||b.seq<0?Date.parse(a.ts)-Date.parse(b.ts):a.seq-b.seq);
 }
