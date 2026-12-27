@@ -4,6 +4,9 @@ import {deflateRawSync,inflateRawSync} from 'node:zlib';
 
 export const HOST_BOUNDARY_SNAPSHOT = 'host_boundary_snapshot_v1';
 export const BOUNDARY_CHECKPOINT_POLICY={maxUpdates:8,maxUpdateBytes:16*1024};
+// Long-lived Planner sessions retain full changed entities between checkpoints.
+// Bound both chain length and bytes, and rebuild immediately when a base is lost.
+export const PLANNER_BOUNDARY_CHECKPOINT_POLICY={maxUpdates:32,maxUpdateBytes:64*1024};
 type Messages = ContextEvent['messages'];
 type JSONValue=null|boolean|number|string|JSONValue[]|{[key:string]:JSONValue};
 type BoundaryDetails={state?:string;packedState?:string;contentHash?:string;format?:'json-patch-v1'|'entity-updates-v2'|'entity-updates-v3';kind?:'snapshot'|'delta';version?:string;base?:string};
@@ -72,7 +75,11 @@ function restoreState(data:BoundaryDetails){
  * Multiple source updates before this boundary naturally coalesce to the latest state.
  * User corrections and evidence events are separate transcript entries, never coalesced here.
  */
-export function boundarySnapshot(messages: Messages, state: string): CustomMessageEntryDraft | undefined {
+export function boundarySnapshot(
+ messages: Messages,
+ state: string,
+ policy=BOUNDARY_CHECKPOINT_POLICY,
+): CustomMessageEntryDraft | undefined {
  const value=structured(state);
  if(value!==undefined){
   const current=JSON.stringify(value),v=version(current);
@@ -98,14 +105,14 @@ export function boundarySnapshot(messages: Messages, state: string): CustomMessa
   if(!previous)return full();
   const prior=restoreState(previous);
   if(prior===current)return;
-  if(!prior||updates>=BOUNDARY_CHECKPOINT_POLICY.maxUpdates)return full();
+  if(!prior||updates>=policy.maxUpdates)return full();
   const old=structured(prior);if(old===undefined)return full();
   // Only send the short header if the current context still has the protocol
   // and an unbroken base chain. Compaction can remove the entire base.
   const content=deltaHeader+JSON.stringify({kind:'delta',base:previous.version,version:v,updates:changes(old,value)});
   const size=Buffer.byteLength(content);
   const fullSize=Buffer.byteLength(fullContent);
-  if(size>=fullSize||bytes+size>=Math.max(fullSize,BOUNDARY_CHECKPOINT_POLICY.maxUpdateBytes))return full();
+  if(size>=fullSize||bytes+size>=Math.max(fullSize,policy.maxUpdateBytes))return full();
   return draft(content,previous.version);
  }
  const previous = messages.findLast(isBoundary);

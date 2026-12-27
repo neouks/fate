@@ -18,15 +18,15 @@ import type {WorkerTokenBudget} from '../db/worker-token-budget.js';
 import {NATIVE_NESTED_TOOL_ACTIVITY,nativeStreamID,withNativeActivity,type NativeActivityIdentity,type NativeActivityReference} from './native-activity.js';
 import {compactToolDeclaration,compactWireToolDeclarations} from '../agent/compact-tool-declarations.js';
 import { platformMcpExtension,declaredToolNames,mcpAuthorizationInstructions } from './platform-mcp.js';
-import {ModelResponseError,diagnosticText,outputLimitDiagnostic} from './diagnostic.js';
+import {ContextLimitError,ModelResponseError,contextLimitDiagnostic,contextLimitReached,diagnosticText,outputLimitDiagnostic} from './diagnostic.js';
 import {summaryFailure,type SummaryTarget} from './retry-policy.js';
 import {checkpointVerifier} from './checkpoint-sources.js';
-import {roleContextPolicy} from '../agent/context-policy.js';
+import {guardRecovery,roleContextPolicy,isCompactionAllowed} from '../agent/context-policy.js';
 import type {CompactionObserver} from './usage-meter.js';
 import {validatePlatformRunner,type PlatformPolicy} from './platform-policy.js';
 import {requestSize,systemPromptSize,textSize} from '../agent/prompt-diagnostics.js';
 import {compactHostTaskContext,createToolOrder,hostTaskContext,sharedHostContext,TOOL_ORDER_ENTRY} from './request-prefix.js';
-import {boundarySnapshot} from './boundary-snapshot.js';
+import {boundarySnapshot,PLANNER_BOUNDARY_CHECKPOINT_POLICY} from './boundary-snapshot.js';
 import {restrictRegisteredTools,wrapRegisteredTools} from './operation-tools.js';
 import {operationFingerprint} from '../db/operation-journal.js';
 import { randomUUID } from "node:crypto";
@@ -36,7 +36,7 @@ import { nativeWorkspaceFileTools } from './workspace-file-changes.js';
 /**
  * pi SDK 会话生命周期、工具守卫、运行预算和事件适配。
  *
- * 基于 @earendil-works/pi-coding-agent 1.9.0 的真实 API 面：
+ * 使用 @earendil-works/pi-coding-agent 的以下 API：
  * - 会话：createAgentSession({ model, modelRuntime, sessionManager, settingsManager, resourceLoader,
  *   tools, customTools, cwd, agentDir })
  * - guard：注入 InlineExtension，监听扩展事件 `tool_call`，返回 { block, reason } 阻断（等价于
@@ -154,6 +154,8 @@ export type RunnerActivity = (
 	| { kind: 'queue_update'; steering: readonly string[]; followUp: readonly string[] }) & {native_event?:NativeActivityReference;resource_call?:ResourceCall;custom_tool_calls?:CustomToolCall[]};
 
 export interface AgentRunnerOptions {
+  independent?:import('./independent-session.js').IndependentSession;
+  onQueuedInput?:(text:string)=>Promise<void>;
   /** Observability only: manual compaction must not replace an agent tool snapshot. */
   runtimeKind?: 'compaction';
   humanInput?:HumanInputHandler;
@@ -193,8 +195,10 @@ export interface AgentRunnerOptions {
   intentID?: number;
   turnID?:string;
   mainSegment?:number;
-  compactionSettings?: {reserveTokens?:number;keepRecentTokens?:number};
+  compactionSettings?: {enabled?:boolean;reserveTokens?:number;keepRecentTokens?:number};
   contextPolicy?: ReturnType<typeof roleContextPolicy>;
+  /** Recheck the system switch immediately before a summary, including active runs. */
+  allowCompaction?: () => Promise<boolean>;
   /** Platform storage at the awaited native compaction boundary. Never another model loop. */
   onSessionCompacted?: (manager:SessionManager)=>Promise<void>;
   canonicalSessionPath?:string;
@@ -274,6 +278,9 @@ export class AgentRunner {
 	private entryCache?:{sessionID:string;count:number;entries:readonly SessionEntry[]};
   private runHistory = {mode:'all' as 'all'|'last-turn',native_starts:0,native_ends:0,omitted_messages:0,last_result_messages:0};
 	private readonly session: AgentSession;
+  private readonly unsubscribe:()=>void;
+  private initialUserSeen=false;
+  private conversationInput?: Promise<unknown>;
 	private readonly opts: AgentRunnerOptions;
 	private turns = 0;
 	private streamID:string = randomUUID();
@@ -285,7 +292,7 @@ export class AgentRunner {
 	private budgetReason: RunResult['budgetReason'];
   private unbindContextWindow?:()=>void;
   private compactionHealth:CompactionHealth={requests:0,completed:0,failed:0};
-	private modelError: string | undefined;
+	private modelError: ModelResponseError | undefined;
   private hostContextFailure: {error?:Error} = {};
   private inputAbort=new AbortController();
   private correction={pending:false,resuming:false,aborting:undefined as Promise<void>|undefined};
@@ -301,7 +308,7 @@ export class AgentRunner {
 		this.session = session;
 		this.opts = opts;
 		this.resetSettled();
-		this.session.subscribe((event) => this.handleEvent(event));
+		this.unsubscribe=this.session.subscribe((event) => this.handleEvent(event));
 	}
 
 	private resetSettled(): void {
@@ -315,6 +322,13 @@ export class AgentRunner {
 	// -------------------------------------------------------------------------
 
 	static async create(opts: AgentRunnerOptions): Promise<AgentRunner> {
+    const boundaryPolicy=opts.platform?.role==='planner'?PLANNER_BOUNDARY_CHECKPOINT_POLICY:undefined;
+    if(opts.independent){
+      if(opts.platform?.role!=='pi'||opts.platform.taskID||!opts.platform.conversationID)throw new Error('原生会话仅限独立 PI 对话');
+      const delivery=new ActivityDelivery();
+      const session=await opts.independent.attach(opts,()=>delivery.drain());
+      return new AgentRunner(session,opts,delivery);
+    }
     const closing: ClosingState = { active: false };
     const domainCompletion = {done:false};
     const finalResponse = {done:false};
@@ -447,7 +461,8 @@ export class AgentRunner {
       });
       // PI checks the threshold before and after a turn. Avoid starting another
       // retry cycle immediately after overload. Never defer overflow recovery.
-      api.on('session_before_compact',event=>{
+      api.on('session_before_compact',async event=>{
+        if(!await isCompactionAllowed(opts))return {cancel:true};
         failure=undefined;
         tokensBefore=event.preparation.tokensBefore;
         const model=target();
@@ -508,7 +523,7 @@ export class AgentRunner {
         if(opts.liveAllowedSkills){const names=await opts.liveAllowedSkills();event.systemPromptOptions.skills=event.systemPromptOptions.skills.filter(s=>names.includes(s.name));}
         if(opts.contextLayout)event.systemPromptOptions.sections.cwd='实际工作目录和操作系统见宿主执行上下文的 cwd/platform；相对路径在当前 cwd 下解析，不自动定位任务根目录；读取其他意图的文件先核对实际路径。使用系统命令前核对平台与可用命令；darwin 为 macOS，默认 BSD 工具，不假定存在 GNU shuf 或 GNU grep 扩展。';
         if(opts.persistBoundaryContext)try{
-          const draft=boundarySnapshot(context.sessionManager.buildSessionProjection().messages,await opts.boundaryContext?.()??'');
+          const draft=boundarySnapshot(context.sessionManager.buildSessionProjection().messages,await opts.boundaryContext?.()??'',boundaryPolicy);
           if(draft)return {message:draft};
         }catch(error){hostContextFailure.error=new Error('宿主状态读取失败，停止模型请求',{cause:error});context.abort();}
       });
@@ -517,7 +532,7 @@ export class AgentRunner {
         // results, and PI commits them before the next assistant request.
         if(!opts.persistBoundaryContext||!event.toolResults.length||event.outcome!=='completed'||finalResponse.done)return;
         try{
-          const draft=boundarySnapshot(event.context.contextMessages,await opts.boundaryContext?.()??'');
+          const draft=boundarySnapshot(event.context.contextMessages,await opts.boundaryContext?.()??'',boundaryPolicy);
           if(draft)return {entries:[draft]};
         }catch(error){hostContextFailure.error=new Error('宿主状态读取失败，停止模型请求',{cause:error});context.abort();}
       });
@@ -611,7 +626,7 @@ export class AgentRunner {
         if(opts.persistBoundaryContext){
           // Recheck immediately before every request, including after compaction.
           // A racing hint/revocation must take effect even before the next native boundary.
-          const draft=boundarySnapshot(messages,current??'');
+          const draft=boundarySnapshot(messages,current??'',boundaryPolicy);
           if(draft){
             // A change racing the native boundary must not be an ephemeral
             // request suffix: dropping it on the next call breaks both recall
@@ -722,8 +737,9 @@ export class AgentRunner {
 		const settings = SettingsManager.inMemory({
       // The host owns model requests, usage accounting and task lifetime.
       cacheWarming: 'off',
-      // Corrections received during cancellation all belong to the next request.
-      steeringMode: 'all',
+      // Keep PI's default delivery order for independent chats. Task corrections
+      // received during cancellation still belong to the same next request.
+      ...(!opts.onQueuedInput ? { steeringMode: 'all' as const } : {}),
       ...(opts.toolAllowlist?{defaultTools:declared.filter(n=>!n.includes('*')&&(n!=='codemode'||opts.toolAllowlist!.includes(n)))}:{}),
 			// pi owns conversation compaction; graph compaction remains a separate domain projection.
 			retry: opts.modelPolicy?.retrySettings?.()??{enabled:true},
@@ -732,6 +748,7 @@ export class AgentRunner {
 		const modelPolicyExtension: ExtensionFactory = (pi) => {
 			pi.on('message_end', async (event,context) => {
 				if(event.message.role === 'assistant') {
+          await guardRecovery(opts,settings,event.message.stopReason);
           await opts.modelPolicy?.onResponse(event.message);
           if(opts.modelPolicy?.retrySettings)settings.applyOverrides({retry:opts.modelPolicy.retrySettings()});
           // Meter receipts are durable before this hook; close before tool dispatch.
@@ -743,7 +760,7 @@ export class AgentRunner {
 			});
 			pi.on('agent_before_settle', async (event,context) => {
         const signal=opts.signal&&context.signal?AbortSignal.any([opts.signal,context.signal]):opts.signal??context.signal;
-				if(event.outcome === 'error' && !signal?.aborted && await opts.modelPolicy?.failover(signal)) return {
+				if(event.outcome === 'error' && !(runner.modelError instanceof ContextLimitError) && !signal?.aborted && await opts.modelPolicy?.failover(signal)) return {
 					continue:true, entries:[{type:'custom_message' as const,customType:'model_failover',display:false,
 					content:'原模型请求失败后已切换到候补模型。依据已有消息和工具结果继续；已完成的工具操作无需重复。'}],
 				};
@@ -786,7 +803,7 @@ export class AgentRunner {
 		const wrapupExtension: ExtensionFactory | undefined = opts.wrapup
 			? (pi) => {
 					pi.on('agent_before_settle', async (event): Promise<AgentBeforeSettleEventResult | undefined> => {
-						if (closing.control || tokenClosingPrompt || event.outcome !== 'completed' || (opts.maxTurns && turns >= opts.maxTurns)) return undefined;
+						if (runner.modelError instanceof ContextLimitError || closing.control || tokenClosingPrompt || event.outcome !== 'completed' || (opts.maxTurns && turns >= opts.maxTurns)) return undefined;
 						const maxTurns = opts.maxWrapupTurns ?? 1;
 						if (this_wrapupUsed(opts) >= maxTurns) return undefined;
 						const decision = await opts.wrapup?.(wrapupContext('settled'));
@@ -848,6 +865,7 @@ export class AgentRunner {
 				turns++;
         if(finalResponse.done){clearWorkerQueue();context.abort();return;}
         if(await opts.stopWhen?.()){domainCompletion.done=true;context.abort();return;}
+        if(runner.modelError instanceof ContextLimitError)return;
         // PI already rejects truncated tool arguments and consumes their failure
         // receipts. A reply without tools otherwise settles immediately on length.
         if(_event.message.role==='assistant'&&_event.message.stopReason==='length'
@@ -1049,15 +1067,15 @@ export class AgentRunner {
     runner.compactionHealth=compactionHealth;
 		try {
       const policy=opts.contextPolicy;
-      if(policy?.mode==='working_set'||!opts.compactionSettings){
+      if(policy||(opts.compactionSettings?.reserveTokens===undefined&&opts.compactionSettings?.keepRecentTokens===undefined)){
         let currentWindow=0,currentOutput=0;
         runner.unbindContextWindow=opts.modelPolicy?.bindContextWindow?.(size=>{
           const output=opts.modelPolicy?.summaryTarget?.().outputLimit??opts.model.maxTokens;
           if(size===currentWindow&&output===currentOutput)return;
           const updated=roleContextPolicy(policy?.mode==='working_set'?policy.role:'worker',size,
-            policy?.mode==='working_set'?String(policy.requested):'0',output);
+            policy?.mode==='working_set'?String(policy.requested):'0',output,opts.compactionSettings?.enabled===false);
           if(updated.mode!=='working_set')throw new Error('模型上下文窗口不可用');
-          settings.applyOverrides({compaction:{enabled:true,...updated.compactionSettings}});
+          settings.applyOverrides({compaction:updated.compactionSettings});
           if(policy?.mode==='working_set')opts.contextPolicy=updated;
           currentWindow=size;
           currentOutput=output;
@@ -1131,6 +1149,13 @@ export class AgentRunner {
 	private handleEvent(event: AgentSessionEvent): void {
 		this.opts.onRawEvent?.(event);
 		switch (event.type) {
+      case 'compaction_end':
+        if(this.opts.independent){
+          if(event.result)this.compactionHealth.completed++;
+          else if(event.aborted)this.compactionHealth.cancelled=(this.compactionHealth.cancelled??0)+1;
+          else this.compactionHealth.failed++;
+        }
+        break;
       case 'agent_start':this.runHistory.native_starts++;break;
       case 'agent_end':
         this.runHistory.native_ends++;
@@ -1145,6 +1170,12 @@ export class AgentRunner {
         }
 				break;
 			case 'message_start':
+        if(this.opts.onQueuedInput&&event.message.role==='user'){
+          const content=event.message.content;
+          const text=typeof content==='string'?content:content.filter(c=>c.type==='text').map(c=>c.text).join('\n');
+          if(this.initialUserSeen)this.activityDelivery.emit(()=>this.opts.onQueuedInput!(text));
+          this.initialUserSeen=true;
+        }
 				if (event.message.role === 'assistant') {
           this.nativeActivitySequence++;
           this.thinkingStartedAt = undefined;
@@ -1167,9 +1198,15 @@ export class AgentRunner {
 			}
 			case 'message_end':
 				if (event.message.role === 'assistant') {
-          this.modelError = event.message.stopReason === 'error'
-            ? event.message.errorMessage ?? '模型调用失败'
-            : event.message.stopReason === 'length' ? outputLimitDiagnostic(event.message) : undefined;
+          this.modelError=undefined;
+          if(event.message.stopReason==='error'||event.message.stopReason==='length'){
+            const window=this.opts.modelPolicy?.summaryTarget?.().contextWindow??this.opts.model.contextWindow;
+            const raw=event.message.errorMessage??'';
+            const detail=diagnosticText(this.opts.modelPolicy?.redactError?.(raw)??raw);
+            this.modelError=contextLimitReached(event.message,window)
+              ?new ContextLimitError(diagnosticText(contextLimitDiagnostic(event.message,window)+detail))
+              :new ModelResponseError(event.message.stopReason==='length'?outputLimitDiagnostic(event.message):detail||'模型调用失败');
+          }
 					this.finishThinkingClock();
 					const thinking = assistantThinking(event.message);
 					if (thinking) {
@@ -1271,6 +1308,10 @@ export class AgentRunner {
     });
 		try {
 			await this.assertSkillInput(text);
+      if(this.session.settingsManager.getCompactionEnabled()){
+        const previous=this.session.messages.findLast(m=>m.role==='assistant');
+        if(previous?.role==='assistant')await guardRecovery(this.opts,this.session.settingsManager,previous.stopReason);
+      }
       try{
         await this.session.prompt(text,{images});
       }catch(error){
@@ -1297,7 +1338,7 @@ export class AgentRunner {
       await this.activityDelivery.drain();
       if(this.hostContextFailure.error)throw this.hostContextFailure.error;
       this.assertCompactionHealthy();
-			if (this.modelError && !this.domainCompletion.done && !this.opts.signal?.aborted && !result.aborted) throw new ModelResponseError(diagnosticText(this.opts.modelPolicy?.redactError?.(this.modelError)??this.modelError));
+			if (this.modelError && !this.domainCompletion.done && !this.opts.signal?.aborted && !result.aborted) throw this.modelError;
 			return result;
 		} finally {
 			active = false;
@@ -1306,6 +1347,43 @@ export class AgentRunner {
 			this.opts.signal?.removeEventListener('abort', abort);
 		}
 	}
+
+  // Independent chats let PI deliver steering at the next turn boundary.
+  // Never enter the task runner's abort-and-resume path for this input.
+  private assertConversationInput() {
+    if (!this.opts.onQueuedInput || this.opts.platform?.taskID || !this.opts.platform?.conversationID)
+      throw Object.assign(new Error('该会话不支持独立对话纠偏'), {statusCode:409});
+    if (!this.session.isStreaming || !this.canResumeCorrection())
+      throw Object.assign(new Error('当前回复尚未开始或已结束，消息未发送'), {statusCode:409});
+  }
+  conversationQueue(clear=false) {
+    if (clear) {
+      this.assertConversationInput();
+      if (this.conversationInput) throw Object.assign(new Error('消息提交中，请稍后清空'), {statusCode:409});
+      this.session.clearQueue();
+    }
+    return {steering:this.session.getSteeringMessages(),followUp:this.session.getFollowUpMessages()};
+  }
+
+  async queueConversationInput(mode:'steer'|'followUp', text:string) {
+    this.assertConversationInput();
+    if (this.conversationInput) throw Object.assign(new Error('上一条消息还在提交，请稍后再试'), {statusCode:409});
+    const submit = async () => {
+      await this.assertSkillInput(text);
+      this.assertConversationInput();
+      const disposition = await this.session[mode](text);
+      if (this.inputAbort.signal.aborted || this.opts.signal?.aborted ||
+          (!this.session.isStreaming && this.session.pendingMessageCount)) {
+        this.session.clearQueue();
+        throw Object.assign(new Error('当前回复已停止，待发消息已清空'), {statusCode:409});
+      }
+      return disposition;
+    };
+    const input = submit();
+    this.conversationInput = input;
+    try { return await input; }
+    finally { this.conversationInput = undefined; }
+  }
 
   private async assertSkillInput(text:string){
     const name=/^\/skill:([^\s]+)/.exec(text)?.[1];
@@ -1408,6 +1486,7 @@ export class AgentRunner {
   private assertCompactionHealthy(){if(this.compactionHealth.error)throw new Error(`会话压缩失败：${this.compactionHealth.error.message}`);}
 
   async compact():Promise<void>{
+    if(!await isCompactionAllowed(this.opts))throw Object.assign(new Error('系统设置已取消所有 Agent 的上下文压缩'),{statusCode:409});
     if(this.hostContextFailure.error)throw this.hostContextFailure.error;
     this.compactionHealth.error=undefined;
     this.opts.signal?.throwIfAborted();
@@ -1449,6 +1528,8 @@ export class AgentRunner {
 		if (!path) throw new Error('当前会话尚未落盘，无法 resume');
 		return AgentRunner.create({
 			...options,
+      compactionSettings:options.compactionSettings??this.opts.compactionSettings,
+      allowCompaction:this.opts.allowCompaction??options.allowCompaction,
 			modelRuntime: options.modelRuntime ?? this.opts.modelRuntime,
 			resumeSessionPath: path,
 		});
@@ -1456,8 +1537,16 @@ export class AgentRunner {
 
 	async dispose(): Promise<void> {
     this.inputAbort.abort();
+    if (this.conversationInput) await this.conversationInput.catch(()=>{});
     this.activeClock?.close();
     this.unbindContextWindow?.();
+    if(this.opts.independent){
+      this.unsubscribe();
+      await this.opts.independent.detach();
+      await this.activityDelivery.drain().catch(()=>{});
+      await this.opts.modelPolicy?.finish?.();
+      return;
+    }
 		try { await this.session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' }); }
 		finally {
       this.session.dispose();

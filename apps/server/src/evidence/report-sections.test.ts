@@ -25,4 +25,5 @@ test('精简报告正文输出修复建议', () => {
   const markdown=assembleReport({name:'订单越权访问',summary:brief.description,
     report_sections:reportSections(brief,true),evidence_version:1,report_evidence_version:1});
   assert.match(markdown,/## 修复建议\n- 在订单详情接口按当前用户校验订单归属。/);
+  assert.doesNotMatch(markdown,/尚未整理复现过程/);
 });

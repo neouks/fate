@@ -77,16 +77,15 @@ export class TriggerScheduler {
 
   private async state(tx: Database, key: string) { return String((await tx.query('SELECT value FROM scheduler_state WHERE key=$1', [key])).rows[0]?.value ?? '0'); }
   private async saveState(tx: Database, key: string, value: string) { await tx.query('INSERT INTO scheduler_state(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value', [key, value]); }
-  private async fire(tx: Database, triggers: TriggerRow[], field: string, key: string, kind: string, taskID: number | null, payload: Record<string, unknown>, messageField: string) {
+  private async fire(tx: Database, triggers: TriggerRow[], field: string, key: string, kind: string, taskID: number | null, payload: Record<string, unknown>) {
     const matching = triggers.filter(t => field === 'interval' ? Number(t.interval_sec) > 0 : t[field] === true);
     if (!matching.length) return;
     const event = await tx.query(`INSERT INTO agent_trigger_events(event_key,kind,task_id,payload) VALUES($1,$2,$3,$4::jsonb)
       ON CONFLICT(event_key) DO UPDATE SET event_key=EXCLUDED.event_key RETURNING id`, [key, kind, taskID, JSON.stringify(payload)]);
+    const text = JSON.stringify({source:'blackboard',kind,task_id:taskID,event_key:key,...Object.fromEntries(Object.entries(payload).filter(([key])=>key.endsWith('_id')||key.endsWith('_version')))}); // Resolve current domain records; never forward another Agent's prose.
     for (const trigger of matching) {
-      const custom = String(trigger[messageField] ?? '').trim();
-      const text = JSON.stringify({source:'blackboard',kind,task_id:taskID,event_key:key,...Object.fromEntries(Object.entries(payload).filter(([key])=>key.endsWith('_id')||key.endsWith('_version')))}); // Resolve current domain records; never forward another Agent's prose.
       await tx.query('INSERT INTO agent_trigger_deliveries(trigger_id,event_id) VALUES($1,$2) ON CONFLICT DO NOTHING', [trigger.id, event.rows[0]!.id]);
-      if (text) await tx.query(`UPDATE agent_trigger_events SET payload=payload||jsonb_build_object('message_'||$1::text,$2::text) WHERE id=$3`, [trigger.id, text, event.rows[0]!.id]);
+      await tx.query(`UPDATE agent_trigger_events SET payload=payload||jsonb_build_object('message_'||$1::text,$2::text) WHERE id=$3`, [trigger.id, text, event.rows[0]!.id]);
     }
   }
 
@@ -100,7 +99,7 @@ export class TriggerScheduler {
     for (const r of rows.rows) {
       const id=Number(r.id);max=Math.max(max,id);const p=(r.payload??{}) as Record<string,unknown>;
       await this.fire(tx,triggers,'on_finding',`finding:${id}`,'finding',Number(r.task_id),{finding_id:Number(r.finding_id),finding_node_id:id,summary:r.summary??p.summary??'',vulnclass:p.vulnclass??'',severity:p.severity??'',description:r.description,goal:r.goal,
-        context:`【本次由已提交的 finding 触发】\n任务 #${r.task_id}：${r.description}\n目标：${r.goal}\n漏洞记录 finding_id=${r.finding_id}；图节点 finding_node_id=${id}。使用 finding_id 读取证据并更新报告。\n发现：${p.vulnclass??''}/${p.severity??''} ${r.summary??p.summary??''}`},'finding_message');
+        context:`【本次由已提交的 finding 触发】\n任务 #${r.task_id}：${r.description}\n目标：${r.goal}\n漏洞记录 finding_id=${r.finding_id}；图节点 finding_node_id=${id}。使用 finding_id 读取证据并更新报告。\n发现：${p.vulnclass??''}/${p.severity??''} ${r.summary??p.summary??''}`});
     }
     for(const r of rows.rows)await tx.query("INSERT INTO scheduler_seen_sources(kind,source_id) VALUES('finding',$1) ON CONFLICT DO NOTHING",[r.id]);
     if(max>last)await this.saveState(tx,'pi_trigger_last_finding',String(max));
@@ -116,7 +115,7 @@ export class TriggerScheduler {
     for(const row of rows){
       await this.fire(tx,triggers,'on_finding',`finding:${row.node_id}:evidence:${row.evidence_version}`,'finding',Number(row.task_id),{
         finding_id:Number(row.finding_id),finding_node_id:Number(row.node_id),evidence_version:Number(row.evidence_version),
-      },'finding_message');
+      });
       await tx.query("INSERT INTO scheduler_seen_sources(kind,source_id) VALUES('finding_update',$1) ON CONFLICT DO NOTHING",[row.id]);
     }
   }
@@ -127,7 +126,7 @@ export class TriggerScheduler {
       WHERE n.kind='goal' AND goal_display_state(n.id)='met' AND t.deleted_at IS NULL AND NOT (n.id=ANY($2::bigint[])) ORDER BY n.id LIMIT $1`, [PAGE,[...fired]]);
     for(const r of rows.rows){const id=Number(r.id);if(fired.has(id))continue;fired.add(id);const p=(r.payload??{}) as Record<string,unknown>;const text=String(p.text??p.summary??'');
       await this.fire(tx,triggers,'on_goal_met',`goal:${id}`,'goal',Number(r.task_id),{goal_id:id,description:r.description,goal:r.goal,summary:text,
-        context:`【本次由任务达成目标触发】\n任务 #${r.task_id}：${r.description}\n目标：${text}`},'goal_message');}
+        context:`【本次由任务达成目标触发】\n任务 #${r.task_id}：${r.description}\n目标：${text}`});}
     await this.saveState(tx,'pi_trigger_fired_goals',JSON.stringify([...fired]));
   }
 
@@ -135,7 +134,7 @@ export class TriggerScheduler {
     const fired = new Set<number>(JSON.parse(await this.state(tx,'pi_trigger_fired_timeouts')) as number[]);
     const rows = await tx.query("SELECT id,description,goal FROM tasks WHERE status='timeout' AND deleted_at IS NULL AND NOT (id=ANY($2::bigint[])) ORDER BY id LIMIT $1", [PAGE,[...fired]]);
     for(const r of rows.rows){const id=Number(r.id);if(fired.has(id))continue;fired.add(id);await this.fire(tx,triggers,'on_task_timeout',`timeout:${id}`,'task_timeout',id,{description:r.description,goal:r.goal,
-      context:`【本次由任务超时触发】\n任务 #${id}：${r.description}\n目标：${r.goal}`},'task_timeout_message');}
+      context:`【本次由任务超时触发】\n任务 #${id}：${r.description}\n目标：${r.goal}`});}
     await this.saveState(tx,'pi_trigger_fired_timeouts',JSON.stringify([...fired]));
   }
 
@@ -143,7 +142,7 @@ export class TriggerScheduler {
     const last=Number(await this.state(tx,'pi_trigger_last_task'))||0;
     const rows=await tx.query("SELECT id,description,goal FROM tasks t WHERE deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM scheduler_seen_sources ss WHERE ss.kind='task' AND ss.source_id=t.id) ORDER BY id LIMIT $1",[PAGE]);let max=last;
     for(const r of rows.rows){const id=Number(r.id);max=Math.max(max,id);await this.fire(tx,triggers,'on_task_create',`task_create:${id}`,'task_create',id,{description:r.description,goal:r.goal,
-      context:`【本次由任务创建触发】\n任务 #${id}：${r.description}\n目标：${r.goal}`},'task_create_message');}
+      context:`【本次由任务创建触发】\n任务 #${id}：${r.description}\n目标：${r.goal}`});}
     for(const r of rows.rows)await tx.query("INSERT INTO scheduler_seen_sources(kind,source_id) VALUES('task',$1) ON CONFLICT DO NOTHING",[r.id]);
     if(max>last)await this.saveState(tx,'pi_trigger_last_task',String(max));
   }
@@ -159,7 +158,7 @@ export class TriggerScheduler {
         try{return (JSON.parse(String(t.tool_names??'[]')) as string[]).some(name=>name.toLowerCase()===tool.toLowerCase());}catch{return false;}
       });
       await this.fire(tx,interested, 'on_tool_call',`tool:${id}`,'tool_call',Number(r.task_id),{tool,tool_input:String(r.input??'').slice(0,1500),tool_output:String(r.detail??'').slice(0,1500),tool_is_error:r.is_error===true,
-       context:`【本次由工具调用触发】\n任务 #${r.task_id}：${r.description}\n目标：${r.goal}\n工具：${tool}\n入参：${String(r.input??'').slice(0,1500)}\n返回：${r.is_error?'[error] ':''}${String(r.detail??'').slice(0,1500)}`},'tool_call_message');}
+       context:`【本次由工具调用触发】\n任务 #${r.task_id}：${r.description}\n目标：${r.goal}\n工具：${tool}\n入参：${String(r.input??'').slice(0,1500)}\n返回：${r.is_error?'[error] ':''}${String(r.detail??'').slice(0,1500)}`});}
     for(const r of rows.rows)await tx.query("INSERT INTO scheduler_seen_sources(kind,source_id) VALUES('tool',$1) ON CONFLICT DO NOTHING",[r.id]);
     if(max>last)await this.saveState(tx,'pi_trigger_last_tool',String(max));
   }
@@ -168,7 +167,7 @@ export class TriggerScheduler {
     for(const trigger of triggers){const seconds=Number(trigger.interval_sec)||0;if(seconds<=0)continue;
       const updated=await tx.query(`UPDATE agent_triggers SET last_fire=now() WHERE id=$1 AND enabled AND (last_fire IS NULL OR last_fire<=now()-($2*interval '1 second')) RETURNING last_fire`,[trigger.id,seconds]);
       if(!updated.rowCount)continue;
-      await this.fire(tx,[trigger],'interval',`interval:${trigger.id}:${new Date(String(updated.rows[0]!.last_fire)).getTime()}`,'interval',null,{context:'【周期触发】请根据可用上下文检查是否有待处理工作。'},'interval_message');
+      await this.fire(tx,[trigger],'interval',`interval:${trigger.id}:${new Date(String(updated.rows[0]!.last_fire)).getTime()}`,'interval',null,{context:'【周期触发】请根据可用上下文检查是否有待处理工作。'});
     }
   }
 

@@ -568,6 +568,10 @@ CREATE TRIGGER trg_tasks_upd BEFORE UPDATE ON tasks
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 -- planner 心跳触发间隔(秒);补旧库。默认 300s(5min)。见 docs/planner-trigger-impl-plan.md
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS plan_heartbeat_seconds INTEGER NOT NULL DEFAULT 300;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS auto_scenario TEXT CHECK (auto_scenario IN ('breadth','depth','default'));
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS target_address TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS report_severities TEXT[] NOT NULL DEFAULT ARRAY['critical','high','medium','low']::text[];
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS auto_finish_requested_at TIMESTAMPTZ;
 -- 并发上限挂起态;补旧库。true=因并发上限排队、等待空位自动启动。
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS queued BOOLEAN NOT NULL DEFAULT false;
 -- 资产覆盖度功能开关;补旧库。true(默认)=计算/展示测试覆盖度、自动累积测试范围、
@@ -893,10 +897,6 @@ ALTER TABLE agents ADD COLUMN IF NOT EXISTS trigger_max_parallel INTEGER NOT NUL
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS llm_profile_id BIGINT REFERENCES llm_profiles(id) ON DELETE SET NULL;
 -- run_seconds 单次 run 墙钟默认 600→1200:只改列默认(影响将来新插入的行),不动旧库存量行。
 ALTER TABLE agents ALTER COLUMN run_seconds SET DEFAULT 1200;
--- 仅升级 Worker 的旧默认值；标记防止用户日后手动设回 600/1200 秒时再次被改动。
-UPDATE agents SET run_seconds=2400 WHERE key='worker' AND run_seconds IN (600,1200)
-  AND NOT EXISTS (SELECT 1 FROM settings WHERE key='worker_run_seconds_default_2400_v1');
-INSERT INTO settings(key,value) VALUES ('worker_run_seconds_default_2400_v1','true') ON CONFLICT (key) DO NOTHING;
 CREATE INDEX IF NOT EXISTS idx_agents_llm_profile ON agents(llm_profile_id) WHERE llm_profile_id IS NOT NULL;
 DROP TRIGGER IF EXISTS trg_agents_upd ON agents;
 CREATE TRIGGER trg_agents_upd BEFORE UPDATE ON agents
@@ -1115,6 +1115,8 @@ CREATE TABLE IF NOT EXISTS conversations (
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS pi_options JSONB;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS parent_conversation_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL;
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMPTZ;
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS thinking_level TEXT NOT NULL DEFAULT 'auto' CHECK (thinking_level IN ('auto','off','minimal','low','medium','high','xhigh'));
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS tool_preset TEXT NOT NULL DEFAULT 'configured' CHECK (tool_preset IN ('configured','none','read-only','default','full'));
@@ -1562,6 +1564,7 @@ CREATE TABLE IF NOT EXISTS llm_request_attempts (
 -- Platform/Auto/Pentest conversations can call a model without a bound task.
 ALTER TABLE llm_request_attempts ALTER COLUMN task_id DROP NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_llm_attempts_task ON llm_request_attempts(task_id,id DESC);
+CREATE INDEX IF NOT EXISTS idx_llm_attempts_profile ON llm_request_attempts(profile_id) WHERE profile_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS llm_recordings (
   audit_id BIGINT PRIMARY KEY REFERENCES llm_request_attempts(id) ON DELETE CASCADE,
   request_body TEXT NOT NULL,

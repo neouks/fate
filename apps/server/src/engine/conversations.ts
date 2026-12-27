@@ -1,3 +1,5 @@
+import {listConversations} from '../db/independent-conversations.js';
+import {IndependentChats,independent} from './independent-chat.js';
 import { availableDomainTools } from '../tools/index.js';
 import { CONTEXT_LAYOUT_VERSION } from '../agent/prompt-context.js';
 import {nativeToolNames} from '../agent/native-tools.js';
@@ -26,15 +28,12 @@ import {prepareAttachments} from '../evidence/attachments.js';
 const ORCHESTRATORS=new Set(['goals','planner','mainagent','worker','retester']);
 export class ConversationService {
  readonly bus=new EventEmitter();
- private active=new Map<number,{controller:AbortController;done:Promise<void>}>();
+ private active=new Map<number,{controller:AbortController;done:Promise<void>;input?:{runner:AgentRunner;runID:number}}>();
  private closing=false;
- constructor(private db:Database,private resolve:ModelResolver,private dataDir:string,private engine:Engine,private egress?:string){}
+ readonly pi:IndependentChats;
+ constructor(private db:Database,private resolve:ModelResolver,private dataDir:string,private engine:Engine,private egress?:string){this.pi=new IndependentChats(db,dataDir,resolve);}
  async list(){
-  const rows=await this.db.query(`SELECT c.*,a.name AS agent_name,(a.id IS NULL OR NOT a.enabled) AS read_only,(EXISTS(
-   SELECT 1 FROM conversation_runs r WHERE r.conversation_id=c.id AND r.status IN ('queued','running')
-  ) OR EXISTS(SELECT 1 FROM finding_retests f WHERE f.conversation_id=c.id AND f.status IN ('pending','running'))
-  ) AS running FROM conversations c LEFT JOIN agents a ON a.key=c.agent_key ORDER BY c.pinned_at DESC NULLS LAST,c.updated_at DESC,c.id DESC LIMIT 500`);
-  return rows.rows;
+  return listConversations(this.db);
  }
  async create(key:string,title='',profile?:number|null,taskID?:number,writeDB:Database=this.db):Promise<Record<string,unknown>>{
   if(!writeDB.transactionClient)return writeDB.transaction(tx=>this.create(key,title,profile,taskID,tx));
@@ -71,6 +70,7 @@ export class ConversationService {
  async remove(id:number){
   await this.assertWritable(id);
   if((await this.stop(id)).status==='stopping')return {status:'stopping'};
+  await this.pi.drop(id);
   const r=await this.db.query('DELETE FROM conversations WHERE id=$1 RETURNING id',[id]);
   if(!r.rowCount)throw Object.assign(new Error('conversation not found'),{statusCode:404});return {deleted:Number(r.rows[0]!.id)};
  }
@@ -98,6 +98,19 @@ export class ConversationService {
   });
   if(!writeDB.transactionClient)void this.pump().catch(()=>{});return {status:'queued',run_id:Number(row.id)};
  }
+ // Only a manually started, unbound conversation publishes its PI input.
+ async conversationInput(id:number,expectedRun?:number){
+  const current=this.active.get(id)?.input;
+  const row=(await this.db.query(`SELECT c.agent_key,r.id AS run_id FROM conversations c
+    JOIN agents a ON a.key=c.agent_key AND a.enabled
+    LEFT JOIN conversation_runs r ON r.conversation_id=c.id AND r.status='running' AND r.trigger_id IS NULL
+    WHERE c.id=$1 AND c.task_id IS NULL`,[id])).rows[0];
+  if(!row||ORCHESTRATORS.has(String(row.agent_key)))throw Object.assign(new Error('仅支持可写的独立对话'),{statusCode:404});
+  if(expectedRun!==undefined&&expectedRun!==Number(row.run_id))
+   throw Object.assign(new Error('当前回复已切换，请核对后再发送'),{statusCode:409});
+  if(!current||current.runID!==Number(row.run_id)||this.active.get(id)?.input!==current)return;
+  return current.runner;
+ }
  async stop(id:number){
   await this.db.query("UPDATE conversation_runs SET status='stopped',finished_at=now() WHERE conversation_id=$1 AND status='queued'",[id]);
   await this.db.query('UPDATE runtime_session_leases SET stop_requested=true WHERE key=$1',[`conversation:${id}`]);
@@ -105,7 +118,7 @@ export class ConversationService {
   const pending=!!(await this.db.query('SELECT key FROM runtime_session_leases WHERE key=$1 AND expires_at>now()',[`conversation:${id}`])).rowCount;
   return {status:pending?'stopping':'stopped'};
  }
- async shutdown(){this.closing=true;for(const a of this.active.values())a.controller.abort('shutdown');await Promise.allSettled([...this.active.values()].map(a=>a.done));}
+ async shutdown(){this.closing=true;for(const a of this.active.values())a.controller.abort('shutdown');await Promise.allSettled([...this.active.values()].map(a=>a.done));await this.pi.shutdown();}
  async pump(){
   if(this.closing)return;
   // Interrupted runs are visible; the next user turn resumes native history without replaying tool effects.
@@ -118,6 +131,7 @@ export class ConversationService {
  private async run(id:number,controller:AbortController){
   const lease=await acquireSessionLease(this.db,`conversation:${id}`,controller);
   let runner:AgentRunner|undefined,activeSession:NativeRunSession|undefined,runID=0,tail=Promise.resolve();
+  let native:Awaited<ReturnType<IndependentChats['open']>>|undefined,cacheable=false;
   let writer:LiveStreamWriter|undefined;let turnID="";
   let journal:ActivityJournal|undefined;
   let resourceLease:RuntimeResourceLease|undefined;
@@ -158,12 +172,29 @@ export class ConversationService {
     ()=>persist({kind:'host_status',phase:'resource_wait',text:'正在等待执行资源；尚未加载模型会话或连接 MCP'}));
    controller.signal.throwIfAborted();
    const config=await agentRunConfig(this.db,role);
+   const attachment=await prepareAttachments(this.db,this.dataDir,id,claimed.run.attachments,'conversation');
+   let message=String(claimed.run.message);
+   const pendingReports=new Set<number>();
+   const onQueuedInput=claimed.task_id==null && claimed.run.trigger_id==null && !ORCHESTRATORS.has(role)
+    ? async (text:string)=>{await journal!.append({worker:'user',kind:'user',summary:text.slice(0,1000),detail:text,
+       metadata:{turn_id:turnID,queued_input:true}});}
+    : undefined;
+   if(independent(claimed)&&!claimed.run.trigger_id){
+    native=await this.pi.open(claimed,controller.signal);
+    if(attachment.images.length&&!native.options.model.input.includes('image'))throw new Error('模型未启用图片输入');
+    runner=await createTrackedRunner(this.db,0,'pi',{
+      ...native.options,resourceLease,turnID,
+      ...agentBudgets(config,{maxTurns:30,maxDurationMs:1200_000}),
+      nativeActivity:{source:{scope:'conversation',scopeID:id,runID,token:lease.token,turnID},worker:'assistant',turn_id:turnID},
+      guard:async()=>{await lease.assert();return undefined;},onActivity:persist,
+      onQueuedInput,
+    },id);
+   }else{
    const model=await this.resolve(taskID,role,{conversationID:id,profileID:Number(claimed.llm_profile_id)||undefined});
    const cwd=path.join(this.dataDir,'conversations',String(id));await mkdir(cwd,{recursive:true});
    activeSession=await prepareAgentRunSession(this.db,{taskID,expID:task?.exploration_id??0,role,conversationID:id},path.join(cwd,'session.jsonl'),controller.signal);
-   const ctx=runContext(this.db,taskID,task?.exploration_id??0,role as AgentRole,{conversationID:id,hooks:{assertOwnership:lease.assert,platform:this.engine,dispatchIntent:(_exp,intent)=>this.engine.dispatchIntent(taskID,intent),killWork:(_exp,intent,reason,source)=>this.engine.killWork(taskID,intent,reason,source),steerWork:async(_exp,intent,correction,source)=>{await this.engine.steerWork(taskID,intent,correction,source);},notifyIntent:()=>this.engine.notify(taskID),notifyGoalMet:()=>this.engine.notify(taskID),goalsChanged:async()=>{this.engine.notify(taskID);},constraintsChanged:()=>this.engine.notify(taskID)},userMessage:String(claimed.run.message??'')});
+   const ctx=runContext(this.db,taskID,task?.exploration_id??0,role as AgentRole,{cwd,conversationID:id,hooks:{assertOwnership:lease.assert,platform:this.engine,dispatchIntent:(_exp,intent)=>this.engine.dispatchIntent(taskID,intent),killWork:(_exp,intent,reason,source)=>this.engine.killWork(taskID,intent,reason,source),steerWork:async(_exp,intent,correction,source)=>{await this.engine.steerWork(taskID,intent,correction,source);},notifyIntent:()=>this.engine.notify(taskID),notifyGoalMet:()=>this.engine.notify(taskID),goalsChanged:async()=>{this.engine.notify(taskID);},constraintsChanged:()=>this.engine.notify(taskID)},userMessage:String(claimed.run.message??'')});
    ctx.agentSessionState=activeSession.snapshot;
-   const pendingReports=new Set<number>();
    if(role==='reporter'){
     const jobs=await this.db.query('SELECT finding_id FROM finding_report_jobs WHERE conversation_id=$1 AND run_id=$2',[id,runID]);
     for(const job of jobs.rows)pendingReports.add(Number(job.finding_id));
@@ -181,10 +212,9 @@ export class ConversationService {
    tools.push(...execution.tools);
    const bound=await applyToolBindings(this.db,role,tools),disabled=await disabledBuiltinTools(this.db,role),resources=await roleResources(this.db,role,skillDir());
    if(role==='reporter'&&(!bound.some(t=>t.name==='get_finding')||!bound.some(t=>t.name==='update_finding_report')))throw new Error('Reporter 的必要读取或保存工具已禁用');
-   const attachment=await prepareAttachments(this.db,this.dataDir,id,claimed.run.attachments,'conversation');
    if(attachment.images.length&&!model.model.input.includes('image'))throw new Error('模型未启用图片输入');
    const prompt=await systemRolePrompt(this.db,role);
-   runner=await createTrackedRunner(this.db,taskID,role,{resourceLease,turnID,...model,...resources,cwd,agentDir:path.join(this.dataDir,'pi-agent'),resumeSessionPath:activeSession.file,signal:controller.signal,
+   runner=await createTrackedRunner(this.db,taskID,role,{resourceLease,turnID,onQueuedInput,...model,...resources,cwd,agentDir:path.join(this.dataDir,'pi-agent'),resumeSessionPath:activeSession.file,signal:controller.signal,
     nativeActivity:{source:{scope:'conversation',scopeID:id,runID,token:lease.token,turnID},worker:'assistant',turn_id:turnID},flushNativeSession:activeSession.flush,
     canonicalSessionPath:activeSession.canonical,onSessionCompacted:async manager=>{await activeSession!.compact(manager);},archiveDiagnostics:activeSession.diagnostics,
     stopWhen:role==='reporter'?async()=>reportSaved&&pendingReports.size===0:undefined,
@@ -205,18 +235,26 @@ export class ConversationService {
     }:undefined,
     toolAllowlist:[...(execution?.names??[]),...bound.map(t=>t.name),...nativeToolNames(role,!!task).filter(n=>!disabled.has(n)),...(resources.mcpEntries?.length?['mcp__*']:[])],
     guard:async g=>{await activeSession!.flush();await lease.assert();await agentRunConfig(this.db,role);const permitted=await applyToolBindings(this.db,role,[{name:g.toolName}]);if(!permitted.length)return {block:true,reason:'工具已禁用或解除绑定'};return task?roleExecutionGuard(ctx)(g):undefined;},onActivity:persist},id);
-   await this.db.query('UPDATE conversations SET session_file=$2 WHERE id=$1',[id,runner.sessionFile??path.join(cwd,'session.jsonl')]);
+
    const triggerEvents=claimed.run.trigger_id?(await this.db.query('SELECT event_key,kind,task_id,payload FROM agent_trigger_events WHERE event_key=ANY($1::text[]) ORDER BY id',[claimed.run.event_keys??[]])).rows:null;
-   const message=triggerEvents?JSON.stringify(triggerEvents.map(event=>({source:'blackboard',kind:event.kind,task_id:event.task_id,event_key:event.event_key,
+   message=triggerEvents?JSON.stringify(triggerEvents.map(event=>({source:'blackboard',kind:event.kind,task_id:event.task_id,event_key:event.event_key,
      ...Object.fromEntries(Object.entries(event.payload as Record<string,unknown>??{}).filter(([key,value])=>/(?:_id|_version)$/.test(key)&&(typeof value==='string'||typeof value==='number')))}))):String(claimed.run.message);
+   }
+   await this.db.query('UPDATE conversations SET session_file=$2 WHERE id=$1',[id,runner.sessionFile??path.join(this.dataDir,'conversations',String(id),'session.jsonl')]);
+   const active=this.active.get(id);
+   if(active&&onQueuedInput)active.input={runner,runID};
    const result=await runner.prompt(message+(attachment.text?'\n\n'+attachment.text:''),attachment.images);
    await tail;if(!result.aborted&&pendingReports.size)throw new Error('报告未按证据版本保存');
    await runner.acknowledgeNativeActivities();
    await this.db.query("UPDATE conversation_runs SET status=$3,finished_at=now() WHERE id=$1 AND token=$2",[runID,lease.token,result.aborted?'stopped':'completed']);
+   cacheable=!result.aborted;
   }catch(error){if(runID)await this.db.query('UPDATE conversation_runs SET status=$3,error=$4,finished_at=now() WHERE id=$1 AND token=$2',[runID,lease.token,controller.signal.aborted?'stopped':'failed',String(error).slice(0,2000)]);}
   finally{
+   const owner=this.active.get(id);
+   if(owner)owner.input=undefined;
    let cleanupError:unknown;
    try{await runner?.dispose();}catch(error){cleanupError=error;}
+   try{await native?.close(cacheable&&!cleanupError);}catch(error){cleanupError??=error;}
    try{await activeSession?.close();}catch(error){cleanupError??=error;}
    await tail.catch(()=>{});
    await journal?.close().catch(()=>{});

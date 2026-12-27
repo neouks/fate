@@ -10,7 +10,7 @@ import {makeModelResolver,resolveModelProfiles} from '../../pi/modelResolver.js'
 import {systemRolePrompt} from '../../agent/prompts.js';
 import {mainSessionFile,workerSessionFile} from '../../agent/roles.js';
 import {plannerSessionFile,lockPlannerSession} from '../../agent/planner-memory.js';
-import {roleContextPolicy} from '../../agent/context-policy.js';
+import {compactionDisabled,roleContextPolicy} from '../../agent/context-policy.js';
 import {syncPlannerHistory} from '../../db/planner-history.js';
 import {preparePlannerActiveSession,recoverPlannerActiveSession,type PlannerActiveSession} from '../../agent/planner-active-session.js';
 import {prepareAgentRunSession,acquireNativeWriter,type NativeRunSession} from '../../agent/native-run-session.js';
@@ -48,10 +48,11 @@ export function registerSessionControls(app:FastifyInstance){
   const resolved=await resolveModelProfiles(app.db,t.taskID??0,t.role,t);
   const profile=resolved.profiles[0];
   const exists=await stat(t.file).then(s=>s.size>0,()=>false);
-  return {...await readSessionPreferences(app.db,t),thinking_options:profile?thinkingOptions(profile):[],compacting:jobs.has(t.key),can_compact:exists,effective:'next_run'};
+  return {...await readSessionPreferences(app.db,t),thinking_options:profile?thinkingOptions(profile):[],compacting:jobs.has(t.key),can_compact:exists&&!await compactionDisabled(app.db),effective:'next_run'};
  }
  async function compact(t:Target){
   await writable(t);
+  if(await compactionDisabled(app.db))throw Object.assign(new Error('系统设置已取消所有 Agent 的上下文压缩'),{statusCode:409});
   if(jobs.has(t.key))throw Object.assign(new Error('正在压缩此会话'),{statusCode:409});
   if(!await stat(t.file).then(s=>s.size>0,()=>false))throw Object.assign(new Error('尚无可压缩的会话历史'),{statusCode:409});
   const busy=await app.db.query(`SELECT 1 FROM runtime_role_configs WHERE finished_at IS NULL AND expires_at>now()
@@ -63,6 +64,7 @@ export function registerSessionControls(app:FastifyInstance){
   const job:{controller:AbortController;runner?:AgentRunner}={controller:new AbortController()};jobs.set(t.key,job);
   let lease:Awaited<ReturnType<typeof acquireSessionLease>>|undefined,gate:Awaited<ReturnType<typeof acquireSessionLease>>|undefined,unlock:(()=>Promise<void>)|undefined,releaseWriter:(()=>Promise<void>)|undefined;
   let active:PlannerActiveSession|NativeRunSession|undefined;
+  let native:Awaited<ReturnType<typeof app.engine.conversations.pi.open>>|undefined;
   try{
    const signal=job.controller.signal;
    gate=await acquireSessionLease(app.db,`compact:${t.key}`,job.controller);
@@ -72,6 +74,13 @@ export function registerSessionControls(app:FastifyInstance){
      throw Object.assign(new Error('请等待当前回复及排队消息完成后再压缩'),{statusCode:409});
    });
    if(t.conversationID||t.mainSeg!==undefined)lease=await acquireSessionLease(app.db,t.conversationID?t.key:`main:${t.taskID}:${t.mainSeg}`,job.controller);
+   if(t.conversationID&&t.role==='pi'&&!t.taskID){
+    const row=(await app.db.query('SELECT * FROM conversations WHERE id=$1',[t.conversationID])).rows[0];
+    if(!row)throw Object.assign(new Error('会话不存在'),{statusCode:404});
+    native=await app.engine.conversations.pi.open(row,signal);
+    job.runner=await createTrackedRunner(app.db,0,'pi',{...native.options,runtimeKind:'compaction',
+      turnID:randomUUID(),guard:async()=>({block:true,reason:'压缩期间禁止执行工具'})},t.conversationID);
+   }else{
    if(t.sessionKey==='plan'){
     unlock=await lockPlannerSession(app.db,t.expID,signal);
     releaseWriter=await acquireNativeWriter(app.db,t.file,signal);
@@ -89,7 +98,8 @@ export function registerSessionControls(app:FastifyInstance){
      if(t.sessionKey==='plan')await active!.rebase(manager,()=>syncPlannerHistory(app.db,t.taskID!,t.expID,t.file,signal));
      else await (active as NativeRunSession).compact(manager);
     },signal,turnID:randomUUID(),intentID:t.intentID,mainSegment:t.mainSeg},t.conversationID);
-   await gate.assert();await lease?.assert();await job.runner.compact();await active.flush();
+   }
+   await gate.assert();await lease?.assert();await job.runner.compact();await active?.flush();
    if(signal.aborted)throw Object.assign(new Error('已停止压缩，原始会话已保留'),{statusCode:409});
    if(!job.runner.compactionDiagnostics.completed)throw Object.assign(new Error('没有生成压缩摘要，原始会话已保留'),{statusCode:409});
    return {status:'compacted',...job.runner.compactionDiagnostics};
@@ -97,7 +107,7 @@ export function registerSessionControls(app:FastifyInstance){
    if(error instanceof Error&&/too small|nothing to compact|already compacted/i.test(error.message))throw Object.assign(new Error('当前会话无需压缩，历史内容仍在 Pi 的近期保留范围内'),{statusCode:409});
    throw error;
   }finally{
-   try{await job.runner?.dispose();}finally{try{await active?.close();}finally{try{await releaseWriter?.();}finally{try{await unlock?.();}finally{try{await lease?.release();}finally{try{await gate?.release();}finally{jobs.delete(t.key);}}}}}}
+   try{await job.runner?.dispose();}finally{try{await native?.close(false);await active?.close();}finally{try{await releaseWriter?.();}finally{try{await unlock?.();}finally{try{await lease?.release();}finally{try{await gate?.release();}finally{jobs.delete(t.key);}}}}}}
   }
  }
  for(const task of [false,true]){

@@ -1,3 +1,5 @@
+import {independentConversationSQL,listConversations} from '../../db/independent-conversations.js';
+import {chatOptions,workspaceRoots} from '../../engine/independent-chat.js';
 import {registerMessageSearchRoutes} from './message-search.js';
 import {serveActivityStream,conversationReadable} from '../activity-stream.js';
 import {activityDTO} from '../../engine/live-stream.js';
@@ -9,7 +11,7 @@ import {registerConversationToolCallRoutes} from './conversation-tool-calls.js';
 
 const activity = activityDTO;
 function conversationDTO(row: Record<string, unknown>) {
-  return { ...row, id: Number(row.id), task_id: row.task_id == null ? null : Number(row.task_id),
+  return { ...row, parent_conversation_id:row.parent_conversation_id==null?null:Number(row.parent_conversation_id), id: Number(row.id), task_id: row.task_id == null ? null : Number(row.task_id),
     llm_profile_id: row.llm_profile_id == null ? null : Number(row.llm_profile_id),
     read_only: row.read_only === true || row.agent_key === 'retester', retired: row.agent_key === 'retester', pinned: row.pinned_at != null, running: row.running === true };
 }
@@ -23,7 +25,14 @@ export function registerConversationRoutes(app: FastifyInstance) {
   const db = () => app.db;
 
   app.get('/api/conversations', async req => {
-    const value = (req.query as {task?: string}).task;
+    const {task:value,scope}=req.query as {task?:string;scope?:string};
+    if(scope!==undefined){
+      if(scope!=='independent'||value!==undefined)throw Object.assign(new Error('无效会话范围'),{statusCode:400});
+      const [rows,agents]=await Promise.all([listConversations(db(),'independent'),db().platform().listAgents()]);
+      return {conversations:rows.map(conversationDTO),agents:agents
+        .filter(a=>a.enabled&&(['pi','auto','pentest','reporter'].includes(a.key)||(!a.builtin&&a.role==='assistant')))
+        .map(a=>({key:a.key,name:a.name,llm_profile_id:a.llmProfileID}))};
+    }
     if (value === undefined) return {conversations: (await service().list()).map(conversationDTO)};
     const taskID = Number(value);
     if (!Number.isSafeInteger(taskID) || taskID < 1 || !await db().tasks().getTask(taskID)) {
@@ -45,8 +54,10 @@ export function registerConversationRoutes(app: FastifyInstance) {
     const id=Number((req.params as {id:string}).id);
     if(!Number.isSafeInteger(id)||id<1||!await conversationReadable(db(),id))throw Object.assign(new Error('会话不存在或不可读取'),{statusCode:404});
     const row=(await db().query(`SELECT c.*,a.name AS agent_name,(a.id IS NULL OR NOT a.enabled) AS read_only,
+      (${independentConversationSQL}) AS independent,
       EXISTS(SELECT 1 FROM conversation_runs r WHERE r.conversation_id=c.id AND r.status IN ('queued','running')) AS running
       FROM conversations c LEFT JOIN agents a ON a.key=c.agent_key WHERE c.id=$1`,[id])).rows[0]!;
+    if(row.agent_key==='pi'&&row.task_id==null&&!row.pi_options)row.pi_options=await service().pi.settings(row);
     return conversationDTO(row);
   });
 
@@ -59,8 +70,59 @@ export function registerConversationRoutes(app: FastifyInstance) {
     if (profile !== null && (!Number.isSafeInteger(profile) || profile < 1)) return reply.code(400).send({ error: 'llm_profile_id 无效' });
     const taskID = body.task_id === null || body.task_id === undefined ? undefined : Number(body.task_id);
     if (taskID !== undefined && (!Number.isSafeInteger(taskID) || taskID < 1)) return reply.code(400).send({ error: 'task_id 无效' });
-    const created = await service().create(key, title, profile, taskID);
+    if(body.pi_options!==undefined&&(key!=='pi'||taskID))return reply.code(400).send({error:'仅独立 PI 对话可选择工作目录和提示词'});
+    const options=key==='pi'&&!taskID?await chatOptions(body.pi_options??{mode:'native'}):undefined;
+    const created = options?await db().transaction(async tx=>{
+      const row=await service().create(key,title,profile,undefined,tx);
+      await tx.query('UPDATE conversations SET pi_options=$2 WHERE id=$1',[row.id,options]);
+      return {...row,pi_options:options};
+    }):await service().create(key, title, profile, taskID);
     return reply.code(201).send(conversationDTO(created));
+  });
+
+  app.get('/api/conversations/pi/workspaces',async()=>({roots:workspaceRoots()}));
+  async function piID(params:unknown){
+    const id=Number((params as {id:string}).id);
+    if(!Number.isSafeInteger(id)||id<1||!await conversationReadable(db(),id)||
+      !(await db().query(`SELECT 1 FROM conversations c JOIN agents a ON a.key=c.agent_key
+        WHERE c.id=$1 AND c.agent_key='pi' AND c.task_id IS NULL AND a.enabled`,[id])).rowCount)
+      throw Object.assign(new Error('独立 PI 会话不可用'),{statusCode:404});
+    return id;
+  }
+  app.get('/api/conversations/:id/pi/system-prompt',async(req,reply)=>{
+    reply.header('Cache-Control','private, no-store');
+    return service().pi.systemPrompt(await piID(req.params));
+  });
+  async function queueRunner(params:unknown,run?:unknown){
+    const id=Number((params as {id:string}).id);
+    if(!Number.isSafeInteger(id)||id<1||!await conversationReadable(db(),id))
+      throw Object.assign(new Error('会话不存在或不可读取'),{statusCode:404});
+    if(run!==undefined&&(!Number.isSafeInteger(Number(run))||Number(run)<1))
+      throw Object.assign(new Error('回复编号无效'),{statusCode:400});
+    return service().conversationInput(id,run===undefined?undefined:Number(run));
+  }
+  app.get('/api/conversations/:id/pi/queue',async req=>{
+    const runner=await queueRunner(req.params,(req.query as {run_id?:string}).run_id);
+    return runner?.conversationQueue()??{steering:[],followUp:[]};
+  });
+  app.delete('/api/conversations/:id/pi/queue',async req=>{
+    const runner=await queueRunner(req.params,(req.query as {run_id?:string}).run_id);
+    return runner?.conversationQueue(true)??{steering:[],followUp:[]};
+  });
+  app.post('/api/conversations/:id/pi/queue',async(req,reply)=>{
+    const {mode,message,run_id}=(req.body??{}) as Record<string,unknown>;
+    if((mode!=='steer'&&mode!=='followUp')||typeof message!=='string'||!message.trim()||message.length>100000)
+      return reply.code(400).send({error:'无效的输入方式，或消息为空、过长'});
+    const runner=await queueRunner(req.params,run_id);
+    if(!runner)return reply.code(409).send({error:'当前没有可接收纠偏的独立对话回复'});
+    return {status:await runner.queueConversationInput(mode,message)};
+  });
+  app.get('/api/conversations/:id/pi/branches',async req=>service().pi.branch(await piID(req.params)));
+  app.post('/api/conversations/:id/pi/branches',async(req,reply)=>{
+    const entry=(req.body as {entry_id?:unknown})?.entry_id;
+    if(typeof entry!=='string'||!entry)return reply.code(400).send({error:'请选择历史消息'});
+    const result=await service().pi.branch(await piID(req.params),entry);
+    return reply.code(201).send({...result,conversation:conversationDTO(result.conversation!)});
   });
 
   app.patch('/api/conversations/:id/profile', async (req) => {
@@ -115,9 +177,9 @@ export function registerConversationRoutes(app: FastifyInstance) {
     const hasMore = rows.hasMore;
     const items = rows.rows.map(activity);
     if (!forward) items.reverse();
-    const run = await db().query("SELECT status FROM conversation_runs WHERE conversation_id=$1 AND status IN ('queued','running') ORDER BY id DESC LIMIT 1", [id]);
+    const run = await db().query("SELECT status,CASE WHEN trigger_id IS NULL THEN id::text END AS interactive_run_id FROM conversation_runs WHERE conversation_id=$1 AND status IN ('queued','running') ORDER BY id DESC LIMIT 1", [id]);
     const retest = await db().query("SELECT status FROM finding_retests WHERE conversation_id=$1 AND status IN ('pending','running')", [id]);
-    return { items, cursor: items.at(-1)?.id ?? cursor, running: !!run.rowCount || !!retest.rowCount, status: run.rows[0]?.status ?? (retest.rowCount ? 'running' : 'idle'), hasMore };
+    return { items, cursor: items.at(-1)?.id ?? cursor, interactive_run_id:run.rows[0]?.interactive_run_id??null, running: !!run.rowCount || !!retest.rowCount, status: run.rows[0]?.status ?? (retest.rowCount ? 'running' : 'idle'), hasMore };
   });
 
   app.get('/api/conversations/:id/messages/:seq', async (req) => {

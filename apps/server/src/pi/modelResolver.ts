@@ -1,6 +1,9 @@
+import {sameRoute} from './context-window.js';
+import {discoverProfileWindow} from './model-output-limit.js';
 import {isCredentialError,nativeRetrySettings} from './retry-policy.js';
 import {profilePolicy} from './profile-policy.js';
-import {isRetryableAssistantError,isContextOverflow,type AssistantMessage} from '@earendil-works/pi-ai';
+import {contextLimitReached} from './diagnostic.js';
+import {isRetryableAssistantError,type AssistantMessage} from '@earendil-works/pi-ai';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
@@ -91,6 +94,8 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
   return async(taskID,role,context)=>{
     let resolved=await resolveModelProfiles(db,taskID,role,context);
     if(!resolved.resolution.available)throw new Error(resolved.resolution.reason);
+    let inspected=resolved.profiles[0]!;
+    await discoverProfileWindow(db,inspected);
     const preferenceScope={taskID,conversationID:context?.conversationID,sessionKey:context?.sessionKey??(['planner','goals'].includes(role)?'plan':undefined)};
     const preferences=await readSessionPreferences(db,preferenceScope);
     let profiles=resolved.profiles.map(p=>sessionProfile(p,preferences));
@@ -118,6 +123,17 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
       signal?.throwIfAborted();
       const nextResolved=await resolveModelProfiles(db,taskID,role,context);
       if(!nextResolved.resolution.available)throw new Error(nextResolved.resolution.reason);
+      // An automatic reading may change the source hash. Keep the selected
+      // fallback when the routing configuration itself has not changed.
+      const sameSelection=nextResolved.source===resolved.source&&nextResolved.revision===resolved.revision
+        &&nextResolved.profiles.length===profiles.length
+        &&nextResolved.profiles.every((p,i)=>p.id===profiles[i]!.id&&sameRoute(p,profiles[i]!));
+      const nextIndex=sameSelection?index:0;
+      const selected=nextResolved.profiles[nextIndex]!;
+      if(inspected.id!==selected.id||!sameRoute(inspected,selected)||inspected.contextWindowK!==selected.contextWindowK){
+        await discoverProfileWindow(db,selected);
+        inspected=selected;
+      }
       const nextPreferences=await readSessionPreferences(db,preferenceScope);
       const nextProfiles=nextResolved.profiles.map(p=>sessionProfile(p,nextPreferences));
       const nextPrepared=await Promise.all(nextProfiles.map(p=>sourceFor(p,taskID,role,context?.conversationID)));
@@ -136,13 +152,13 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
       if(changedProviders.length)await runtime.refresh({providers:changedProviders,allowNetwork:false,signal});
       signal?.throwIfAborted();
       resolved=nextResolved;profiles=nextProfiles;sources=nextPrepared.map(item=>item.source);
-      selectionHash=nextHash;index=0;lastError='';lastResponse=undefined;lastResponseIndex=0;
+      selectionHash=nextHash;index=nextIndex;lastError='';lastResponse=undefined;lastResponseIndex=0;
     };
     const retryRaw=await db.platform().getSetting('llm_retry_policy');
     let retryPolicy:Record<string,{attempts?:number;interval_ms?:number}>={};
     try{retryPolicy=retryRaw?JSON.parse(retryRaw) as typeof retryPolicy:{}}catch{/* invalid saved setting uses sdk defaults */}
     runtime.registerVirtualModel({provider:'fate-router',id:`task-${taskID}-${role}`,name:`任务 ${taskID} / ${role}`,input:sources.every(s=>s.model.input.includes('image'))?['text','image']:['text'],
-      contextWindow:Math.min(...sources.map(s=>s.model.contextWindow)),maxTokens:Math.min(...sources.map(s=>s.model.maxTokens)),
+      contextWindow:sources[0]!.model.contextWindow,maxTokens:Math.min(...sources.map(s=>s.model.maxTokens)),
       route:async request=>{
         request.signal?.throwIfAborted();
         await refreshSelection(request.signal);
@@ -215,9 +231,9 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
         // PI has already exhausted its native retry/overflow recovery before
         // the settlement hook reaches here. Only select the next model; never
         // run a second retry loop or append failed output to the next request.
+        if(lastResponse&&contextLimitReached(lastResponse,sources[lastResponseIndex]!.model.contextWindow))return false;
         const hard=isCredentialError(lastError);
-        const transient=!!lastResponse&&isRetryableAssistantError(lastResponse)&&
-          !isContextOverflow(lastResponse,sources[lastResponseIndex]!.model.contextWindow);
+        const transient=!!lastResponse&&isRetryableAssistantError(lastResponse);
         if(!hard&&!transient)return false;
         const next=Math.max(index,lastResponseIndex+1);
         if(resolved.source==='task_chain'){

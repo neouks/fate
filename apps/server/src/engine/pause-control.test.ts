@@ -73,3 +73,62 @@ test('pause waits for local slots, remote owners and main sessions, then fences 
   assert.equal(await confirmPause(db,50,null,null),true);
   assert.equal((await db.query('SELECT * FROM engine_worker_slots')).rowCount,0);
 });
+
+test('task resume checks the journal atomically and preserves individual worker controls',{
+  skip:process.env.FATE_TEST_POSTGRES!=='1',timeout:15000,
+},async t=>{
+  const schema='resume_'+randomUUID().replaceAll('-','');
+  const pool=new pg.Pool({connectionString:postgresDSN().dsn});
+  const client=await pool.connect();
+  t.after(async()=>{try{await client.query('ROLLBACK');}finally{client.release();await pool.end();}});
+  const db=new Database(pool,client);
+  await db.query('BEGIN; CREATE SCHEMA '+schema+'; SET LOCAL search_path='+schema);
+  await db.query(`
+    CREATE TABLE tasks(id bigint PRIMARY KEY,exploration_id bigint,paused boolean,queued boolean,status text,
+      deleted_at timestamptz,archived_at timestamptz,paused_at timestamptz,queued_at timestamptz,queue_mode text,
+      completed_at timestamptz,status_reason text,first_run_at timestamptz,deadline_at timestamptz);
+    CREATE TABLE runtime_task_commands(task_id bigint,command text,status text);
+    CREATE TABLE settings(key text,value text);
+    CREATE FUNCTION task_chain_exhausted(bigint) RETURNS boolean LANGUAGE SQL AS 'SELECT false';
+    CREATE TABLE exploration_nodes(id bigint PRIMARY KEY,exploration_id bigint,state text,payload jsonb,
+      kind text DEFAULT 'intent',owner text DEFAULT '',completed_at timestamptz,blocked_reason text);
+    CREATE TABLE worker_operations(id bigint,task_id bigint,intent_id bigint,status text,volatile boolean DEFAULT false);
+    INSERT INTO tasks(id,exploration_id,paused,queued,status) VALUES (1,10,true,false,'running'),(2,20,false,false,'running');
+    INSERT INTO runtime_task_commands VALUES(1,'pause','acknowledged');
+    INSERT INTO exploration_nodes(id,exploration_id,state,payload) VALUES
+      (11,10,'paused','{"execution_stop":{"reason":"task_paused"},"progress":{"page":4},"dispatch_requested":true}'),
+      (12,10,'paused','{"execution_stop":{"reason":"task_paused"}}'),
+      (13,10,'paused','{"execution_stop":{"reason":"intent_paused"}}'),
+      (14,10,'paused','{"execution_stop":{"reason":"task_paused"},"cancelled_by_user":true}'),
+      (15,10,'done','{"execution_stop":{"reason":"task_paused"}}'),
+      (16,10,'paused','{"execution_stop":{"reason":"operation_uncertain"}}'),
+      (17,10,'open','{"execution_stop":{"reason":"task_paused"},"resume_requested":true}'),
+      (18,10,'paused','{"execution_stop":{"reason":"task_paused","accepted_result":true}}'),
+      (19,10,'paused','{}'),
+      (21,20,'paused','{"execution_stop":{"reason":"task_paused"}}');
+    INSERT INTO worker_operations VALUES(31,1,11,'uncertain'),(32,1,12,'running'),(33,2,21,'uncertain')`);
+  const coordinator=new Coordinator(db,1);
+  const resume=()=>coordinator.admit(db,1,'resume');
+  const states=async()=> (await db.query('SELECT state FROM exploration_nodes ORDER BY id')).rows.map(r=>r.state);
+  const original=await states();
+  await assert.rejects(resume(),{statusCode:409,code:'WORKER_OPERATION_REVIEW_REQUIRED',message:/#11.*#31.*#12.*#32/});
+  assert.equal((await db.query('SELECT paused FROM tasks WHERE id=1')).rows[0]?.paused,true);
+  assert.deepEqual(await states(),original);
+  await db.query("UPDATE worker_operations SET status='confirmed' WHERE id=31; UPDATE worker_operations SET status='returned',volatile=true WHERE id=32");
+  await assert.rejects(resume(),/Worker #12.*#32/);
+  assert.deepEqual(await states(),original);
+  await db.query("UPDATE worker_operations SET volatile=false WHERE id=32");
+  await assert.rejects(coordinator.admit(db,1),/由用户确认/);
+  assert.deepEqual(await states(),original);
+  await db.query("INSERT INTO settings VALUES ('task_concurrency_enabled','true'),('task_concurrency_limit','1')");
+  assert.equal(await resume(),false);
+  assert.deepEqual((await db.query('SELECT paused,queued FROM tasks WHERE id=1')).rows[0],{paused:false,queued:true});
+  assert.deepEqual(await states(),['open','open',...original.slice(2)]);
+  const node=(await db.query('SELECT payload FROM exploration_nodes WHERE id=11')).rows[0]!;
+  assert.deepEqual(node.payload,{execution_stop:{reason:'task_paused'},progress:{page:4},dispatch_requested:true});
+  await db.query("UPDATE tasks SET paused=true WHERE id=2");
+  assert.equal(await resume(),true);
+  assert.equal(await resume(),true);
+  assert.deepEqual(await states(),['open','open',...original.slice(2)]);
+  assert.equal((await db.query('SELECT * FROM worker_operations')).rowCount,3);
+});

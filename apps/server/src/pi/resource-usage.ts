@@ -1,6 +1,5 @@
 import path from 'node:path';
-// The same resolver used by PI read, including @, ~ and macOS path variants.
-const {resolveReadPath}=await import(new URL('./core/tools/path-utils.js',import.meta.resolve('@earendil-works/pi-coding-agent')).href) as {resolveReadPath:(file:string,cwd:string)=>string};
+import {resolveReadPath} from './read-path.js';
 export const NATIVE_RESOURCE_CALL='fate_resource_call_v1';
 /** Host-derived identity, without arguments, file bodies or credentials. */
 export type ResourceCall = {kind:'skill';name:string;operation:'read'} | {kind:'dictionary';name:string;dictionary_id:number;operation:'entries'} | {kind:'mcp';name:string;server_id?:number;operation:string};

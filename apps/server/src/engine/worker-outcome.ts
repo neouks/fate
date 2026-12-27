@@ -49,6 +49,7 @@ export function failureReason(message:string,source:'host'|'model'='model'):Work
   if(message.includes(TOKEN_LIMIT_REACHED))return 'token_limit';
   if(message.includes(TOKEN_USAGE_UNCERTAIN))return 'token_usage_unknown';
   if(message.includes('用量保存暂不可用'))return 'usage_storage_error';
+  if(message.startsWith('模型输入超出上下文窗口'))return 'model_context_limit';
   if(/会话压缩失败|摘要未完整生成|摘要重试耗尽|摘要模型请求失败|摘要正文超过|摘要(?:总处理|单次请求)超过/.test(message)){
     if(isRequestTimeout(message)||/摘要(?:总处理|单次请求)超过/.test(message))return 'compaction_timeout';
     if(message.includes('模型请求预算已用尽'))return 'compaction_budget';

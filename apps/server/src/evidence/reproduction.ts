@@ -269,7 +269,7 @@ export function assembleReport(f:Record<string,unknown>,images:Array<{id:string;
   for(const img of images.filter(im=>im.step_id===s.id))out.push(`![${img.caption.replace(/[\[\]\n]/g,' ')}](${imageURL(img.id)})`,'');
  }
  if(!sections?.discovery&&r.provenance)out.push('## 发现来源',r.provenance,'');
- }else out.push('## 复现步骤','尚未整理复现过程。','');
+ }
  const extra=images.filter(im=>!im.step_id||!r?.steps.some(s=>s.id===im.step_id));if(extra.length)out.push('## 补充证据',...extra.flatMap(img=>[`![${img.caption.replace(/[\[\]\n]/g,' ')}](${imageURL(img.id)})`,'']));
  if(sections?.impact.length)out.push('## 具体影响',...sections.impact.map(s=>`- ${s}`),'');
  if(sections?.remediation.length)out.push('## 修复建议',...sections.remediation.map(s=>`- ${s}`),'');

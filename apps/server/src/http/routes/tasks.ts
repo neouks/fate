@@ -7,6 +7,7 @@ import {registerGoalAcceptanceRoutes} from './goal-acceptance.js';
 import {taskListUsage} from '../../db/usage-ledger.js';
 import {pendingHumanInputTaskIDs} from '../../db/human-input.js';
 import {requireTaskGoal} from "../../agent/task-goal.js";
+import {autoTargetScope,parseAutoScenario,parseReportSeverities} from '../../agent/task-scenario.js';
 import { taskProfiles } from "../../db/task-profiles.js";
 import {assetContextCTE} from '../../db/asset-query.js';
 import {readAssetRefPage} from '../../db/graph-browse.js';
@@ -20,7 +21,7 @@ import {resolveChatMentions,searchChatMentions} from '../../evidence/chat-mentio
 
 import type { FastifyInstance } from "fastify";
 import type { Task } from "../../db/tasks.js";
-import { isTerminalTaskStatus,TASK_DISPLAY_STATUS,parseGoalOperator } from "../../db/tasks.js";
+import { TASK_DISPLAY_STATUS,parseGoalOperator } from "../../db/tasks.js";
 import { IntentStateConflictError } from "../../db/exploration.js";
 
 /** 列表/详情 DTO：在 store Task 之上补前端仪表盘需要的聚合位（goals/counts 在详情填充）。 */
@@ -138,9 +139,13 @@ export function registerTaskRoutes(app: FastifyInstance): void {
 
   app.post("/api/tasks", async (req, reply) => {
     const b = (req.body ?? {}) as Record<string, unknown>;
-    const description = typeof b["description"] === "string" && b["description"].trim() !== "" ? b["description"] : "未命名任务";
+    const autoScenario=parseAutoScenario(b.auto_scenario);
+    const targetAddress=typeof b.target_address==='string'?b.target_address.trim():'';
+    if(autoScenario)autoTargetScope(targetAddress);
+    const reportSeverities=parseReportSeverities(b.report_severities);
+    const description = autoScenario ? `目标地址：${targetAddress}` : typeof b["description"] === "string" && b["description"].trim() !== "" ? b["description"] : "未命名任务";
     let goal: string;
-    try { goal = requireTaskGoal(b["goal"]); } catch (error) { return reply.code(400).send({error:(error as Error).message,code:"TASK_GOAL_REQUIRED"}); }
+    try { goal = autoScenario ? '' : requireTaskGoal(b["goal"]); } catch (error) { return reply.code(400).send({error:(error as Error).message,code:"TASK_GOAL_REQUIRED"}); }
     const sourceTaskIDs = Array.isArray(b["source_task_ids"])
       ? b["source_task_ids"].map((v) => Number(v)).filter((n) => Number.isInteger(n))
       : [];
@@ -148,23 +153,24 @@ export function registerTaskRoutes(app: FastifyInstance): void {
       ? b["llm_profile_ids"].map((v) => Number(v)).filter((n) => Number.isInteger(n))
       : [];
     const task = await tasks().createTaskWithOptions(description, goal, {
-      initializeGoals:true,
+      initializeGoals:!autoScenario,
+      autoScenario,targetAddress,reportSeverities,
       goalOperator: b.goal_operator === undefined ? "AND" : parseGoalOperator(b.goal_operator),
-      name: typeof b["name"] === "string" ? b["name"].trim() : "",
+      name: autoScenario?targetAddress:typeof b["name"] === "string" ? b["name"].trim() : "",
       categoryID: b["category_id"] === null || b["category_id"] === undefined ? null : Number(b["category_id"]) || null,
       sourceTaskIDs,
       assetIDs: Array.isArray(b.asset_ids) ? b.asset_ids.map(Number) : undefined,
       companyIDs: Array.isArray(b.company_ids) ? b.company_ids.map(Number) : undefined,
-      seedFirstIntent: b.seed_first_intent === true,
+      seedFirstIntent: !autoScenario && b.seed_first_intent === true,
       commandGateMode:parseTaskGateMode(b.command_gate_mode),
-      executionMode: b.execution_mode === 'manual' ? 'manual' : 'managed',
+      executionMode: !autoScenario && b.execution_mode === 'manual' ? 'manual' : 'managed',
       llmProfileIDs,
       timeoutSeconds: Math.max(0, Number(b["timeout_seconds"]) || 0),
       planHeartbeatSeconds: Math.max(0, Number(b["plan_heartbeat_seconds"]) || 0),
       coverageEnabled: b["coverage_enabled"] === undefined ? true : b["coverage_enabled"] !== false,
     });
     // 状态先落库（running），再后台跑 goals 分解 + 引擎循环；分解失败由引擎以活动事件记录。
-    await app.engine.admitTask(task.id, { decompose: { description } });
+    await app.engine.admitTask(task.id, autoScenario?{}:{ decompose: { description } });
     return reply.code(201).send(await serializeTask((await tasks().getTask(task.id))!));
   });
 
@@ -225,7 +231,7 @@ export function registerTaskRoutes(app: FastifyInstance): void {
   }
 
   async function resumeTask(id: number): Promise<Record<string, unknown>> {
-    await app.engine.admitTask(id);
+    await app.engine.resume(id);
     const after=await tasks().getTask(id);
     return after?serializeTask(after):{id};
   }
@@ -476,7 +482,7 @@ export function registerTaskRoutes(app: FastifyInstance): void {
   });
 
   // GET /api/tasks/:id/intent-assets?before=&limit= — 意图锚定资产（意图 → anchors → assets）。
-  app.get("/api/tasks/:id/intent-assets", async (req, reply) => {
+  app.get("/api/tasks/:id/intent-assets", async (req) => {
     const taskID = Number((req.params as { id: string }).id);
     const expID = await taskExploration(taskID);
     const q = req.query as Record<string, unknown>;

@@ -1,3 +1,5 @@
+import {reportedWindow,rememberWindow} from './context-window.js';
+import type {ProfileLike} from './providerFromProfile.js';
 import {randomUUID} from 'node:crypto';
 import {outputLimitDiagnostic} from './diagnostic.js';
 import {assertUsageStorage,saveUsageReceipt,UsageStorageUnavailable} from './usage-outbox.js';
@@ -73,7 +75,7 @@ export interface CompactionObserver {
 }
 export type MeterContext=UsageScope&{role:string;purpose:string;observer?:CompactionObserver};
 const sessionWire = createWireSessionIndex();
-export function meterProvider(db:Database,provider:Provider,profile:{id:number;name:string;model:string;apiKey?:string;sessionHeaderValue?:string},context:()=>MeterContext):Provider {
+export function meterProvider(db:Database,provider:Provider,profile:ProfileLike,context:()=>MeterContext):Provider {
  const wireByPurpose=new Map<string,ReturnType<typeof createWireDiagnostics>>();
  const secrets=[profile.apiKey?.trim()??'',profile.sessionHeaderValue??''];
  return new Proxy(provider,{get(target,key){
@@ -104,6 +106,10 @@ export function meterProvider(db:Database,provider:Provider,profile:{id:number;n
       ...(estimate?{_cost_estimate:estimate}:{}),_response_shape:summarizeResponseShape(message),_stop_reason:message.stopReason,_receipt_seq:++sequence}});
     if(!durable)throw new UsageStorageUnavailable();
     observer?.response(message,responseStatus);
+    if(message.stopReason==='error'&&message.errorMessage){
+      const tokens=reportedWindow(message.errorMessage);
+      if(tokens)await rememberWindow(db,profile,{tokens,source:'provider'}).catch(()=>undefined);
+    }
     const detail=message.errorMessage??(message.stopReason==='length'?outputLimitDiagnostic(message):undefined);
     if(detail)await db.query('UPDATE llm_request_attempts SET error=$2 WHERE request_id=$1',[requestID,redactLLMCredentials(detail,secrets).replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi,'$1[redacted]@').replace(/Bearer\s+[^\s]+/gi,'Bearer [redacted]').replace(/sk-[A-Za-z0-9_-]+/g,'[redacted]').slice(0,1000)]).catch(()=>undefined);
     await recording?.save(db,auditID,message,usage).catch(()=>console.warn('[llm-recording] 无法保存录制正文',requestID));

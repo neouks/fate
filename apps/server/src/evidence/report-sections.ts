@@ -16,7 +16,7 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 const strings = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every(item => typeof item === 'string');
-const remediationSchema = {
+export const remediationSchema = {
   type: 'array',
   minItems: 1,
   items: { type: 'string', pattern: '\\S' },

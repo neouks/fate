@@ -11,10 +11,8 @@ import {profilePolicy,validateProfilePolicy,validateRetryRule,rejectRetiredRetry
 import {configuredRuntimeResources,resourcePolicy,invalidateRuntimeResources,validateRuntimeResources} from '../../engine/runtime-resources.js';
 import {catalogTools} from '../../agent/tool-catalog.js';
 import {WORKER_TOKEN_LIMIT,workerTokenLimit,WORKER_CACHE_READ_PERCENT,workerCacheReadPercent} from '../../db/worker-token-budget.js';
-import {roleContextPolicy} from '../../agent/context-policy.js';
+import {compactionDisabled,roleContextPolicy} from '../../agent/context-policy.js';
 import {toolIdentity} from '../../agent/tool-registry.js';
-import {assertActiveRole} from '../../agent/retired-roles.js';
-import {resolveRolePrompt,hostProtocol} from '../../agent/prompts.js';
 import {runtimeConfiguration} from '../../engine/runtime-config.js';
 import {globalWorkerLimit,MAX_GLOBAL_WORKER_LIMIT} from '../../engine/worker-capacity.js';
 // 系统配置路由：settings KV / agents（列表+提示词）/ LLM profiles / MCP / skills 文件树。
@@ -23,15 +21,18 @@ import {globalWorkerLimit,MAX_GLOBAL_WORKER_LIMIT} from '../../engine/worker-cap
 import { readdirSync, readFileSync, writeFileSync, mkdirSync, statSync } from "node:fs";
 import path from "node:path";
 import type { FastifyInstance } from "fastify";
-import { describeModelError, profileDispatcher, profileFetch, testProfileConnection, type ProfileLike } from "../../pi/providerFromProfile.js";
-import {literalBaseURL,literalFetch} from '../../pi/literal-base-url.js';
-import { detectModelOutputLimit } from "../../pi/model-output-limit.js";
-import type { Agent, LLMProfile } from "../../db/platform.js";
+import { describeModelError, testProfileConnection, type ProfileLike } from "../../pi/providerFromProfile.js";
+import {profileFetch} from '../../pi/profile-fetch.js';
+import {literalBaseURL} from '../../pi/literal-base-url.js';
+import {rememberWindow,sameRoute,validWindow,type WindowReading} from '../../pi/context-window.js';
+import { chooseWindow,detectModelOutputLimit,discoverProfileWindow } from "../../pi/model-output-limit.js";
+import type { LLMProfile } from "../../db/platform.js";
 import { ActiveLLMProfileDeleteError, LLMProfileNotFoundError } from "../../db/platform.js";
 import {validateServerTransport} from '../../pi/mcpTransport.js';
 
-function agentDTO(a: Agent): Record<string, unknown> {
-  return { ...a };
+// A draft may preview a server-detected value. Saved profiles only use trusted server readings.
+function previewWindow(value:unknown):WindowReading|undefined{
+  return validWindow(value)?{tokens:value,source:'metadata'}:undefined;
 }
 
 function profileDTO(p: LLMProfile): Record<string, unknown> {
@@ -115,34 +116,34 @@ export function registerConfigRoutes(app: FastifyInstance): void {
     const profileID = Number(b["profile_id"] ?? b["id"]) || 0;
     let profile: ProfileLike | null = null;
     if (profileID > 0) {
-      const rows = await app.db.query(`SELECT * FROM llm_profiles WHERE id=$1`, [profileID]);
-      const r = rows.rows[0] as Record<string, unknown> | undefined;
-      if (r) {
+      const saved=await app.db.platform().profileByID(profileID);
+      if (saved) {
         const bodyModel = typeof b["model"] === "string" ? b["model"].trim() : "";
         const bodyKey = typeof b["api_key"] === "string" ? b["api_key"].trim() : "";
         const bodyBase = typeof b["base_url"] === "string" ? b["base_url"] : "";
         profile = {
-          id: Number(r["id"]), name: String(r["name"] ?? ""),
-          model: bodyModel || String(r["model"] ?? ""),
-          baseURL: bodyBase || String(r["base_url"] ?? ""),
-          apiKey: bodyKey || String(r["api_key"] ?? "").trim(),
-          contextWindowK: Number(b["context_window_k"] ?? r["context_window_k"] ?? 0), maxTokens: Number(b["max_tokens"] ?? r["max_tokens"] ?? 0),
-          detectedMaxTokens: Number(b["detected_max_tokens"] ?? r["detected_max_tokens"] ?? 0),
-          thinkingType: String(b["thinking_type"] ?? r["thinking_type"] ?? ""),
-          format: String(b["format"] ?? b["provider"] ?? r["format"] ?? "openai").trim(),
-          reasoningEffort: String(b["reasoning_effort"] ?? r["reasoning_effort"] ?? ""),
-          proxy: String(b["proxy"] ?? r["proxy"] ?? ""),
-          streaming: (b["streaming"] ?? r["streaming"]) !== false,
-          maxTokensField: String(b["max_tokens_field"] ?? r["max_tokens_field"] ?? ""),
-          sessionHeaderKey: String(b["session_header_key"] ?? r["session_header_key"] ?? ""),
+          id: saved.id, name: saved.name,
+          model: bodyModel || saved.model,
+          baseURL: bodyBase || saved.baseURL,
+          apiKey: bodyKey || saved.apiKey,
+          contextWindowK: Number(b["context_window_k"] ?? saved.contextWindowK ?? 0), maxTokens: Number(b["max_tokens"] ?? saved.maxTokens ?? 0),
+          detectedMaxTokens: Number(b["detected_max_tokens"] ?? saved.detectedMaxTokens ?? 0),
+          thinkingType: String(b["thinking_type"] ?? saved.thinkingType ?? ""),
+          format: String(b["format"] ?? b["provider"] ?? saved.format ?? "openai").trim(),
+          reasoningEffort: String(b["reasoning_effort"] ?? saved.reasoningEffort ?? ""),
+          proxy: String(b["proxy"] ?? saved.proxy ?? ""),
+          streaming: (b["streaming"] ?? saved.streaming) !== false,
+          maxTokensField: String(b["max_tokens_field"] ?? saved.maxTokensField ?? ""),
+          sessionHeaderKey: String(b["session_header_key"] ?? saved.sessionHeaderKey ?? ""),
           sessionHeaderValue: 'connectivity-probe',
-          supportsImages:(b["supports_images"]??r["supports_images"])===true,
+          supportsImages:(b["supports_images"]??saved.supportsImages)===true,
         };
+        profile.detectedContextWindow=previewWindow(b.detected_context_window)??(sameRoute(saved,profile)?saved.detectedContextWindow:undefined);
       } else return { ok: false, error: "模型配置不存在，请重新打开配置页面" };
     }
     if (!profile) {
       profile = {
-        id: 0, name: String(b["name"] ?? "probe"),
+        id: 0, name: String(b["name"] ?? "probe"),detectedContextWindow:previewWindow(b.detected_context_window),
         model: String(b["model"] ?? "").trim(), baseURL: String(b["base_url"] ?? ""), apiKey: String(b["api_key"] ?? "").trim(),
         contextWindowK: Number(b["context_window_k"] ?? 0), maxTokens: Number(b["max_tokens"] ?? 0), detectedMaxTokens: Number(b["detected_max_tokens"] ?? 0),
         thinkingType: String(b["thinking_type"] ?? ""),
@@ -191,7 +192,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
     if (baseURL === "") return { ok: false, models: [], error: "缺少 base_url" };
     const transport=literalBaseURL(baseURL);
     const root = transport.sdkURL;
-    const fetcher=transport.changed?literalFetch(transport.marker,profileFetch(proxy),profileDispatcher(proxy)):profileFetch(proxy);
+    const fetcher = profileFetch(transport, proxy);
     const headers: Record<string, string> = { Accept: "application/json" };
     if (format === "anthropic") {
       headers["anthropic-version"] = "2023-06-01";
@@ -235,13 +236,21 @@ export function registerConfigRoutes(app: FastifyInstance): void {
     const profileID = Number(b.profile_id) || 0;
     const saved = profileID > 0 ? await platform().profileByID(profileID) : null;
     if (profileID > 0 && !saved) return { ok: false, max_tokens: null, error: '模型配置不存在' };
-    return detectModelOutputLimit({
-      model: String(b.model ?? saved?.model ?? '').trim(),
-      baseURL: String(b.base_url ?? saved?.baseURL ?? ''),
-      apiKey: String(b.api_key ?? '').trim() || saved?.apiKey || '',
-      format: String(b.format ?? saved?.format ?? 'openai').trim(),
-      proxy: String(b.proxy ?? saved?.proxy ?? '').trim(),
-    });
+    const baseURL=String(b.base_url??saved?.baseURL??'');
+    const proxy=String(b.proxy??saved?.proxy??'').trim();
+    const useSavedKey=saved&&baseURL===saved.baseURL&&proxy===saved.proxy;
+    const endpoint={
+      model:String(b.model??saved?.model??'').trim(),baseURL,proxy,
+      apiKey:String(b.api_key??'').trim()||(useSavedKey?saved.apiKey:''),
+      format:String(b.format??saved?.format??'openai').trim(),
+    };
+    const result=await detectModelOutputLimit(endpoint,b.refresh===true);
+    const current=saved&&sameRoute(saved,endpoint)?saved:null;
+    let automatic=chooseWindow(endpoint.model,result,current?.detectedContextWindow);
+    if(current&&automatic.source==='metadata'&&result.context_window){
+      automatic=await rememberWindow(app.db,current,automatic)??automatic;
+    }
+    return {...result,automatic_window:automatic};
   });
 
   const platform = () => app.db.platform();
@@ -256,10 +265,11 @@ export function registerConfigRoutes(app: FastifyInstance): void {
     ]);
     return { ...await executionSettings(app.db),workers,global_worker_limit,web_search_backend:(await readPreferences(app.db)).default_source,llm_pool_enabled:await platform().getBool('llm_pool_enabled',false),llm_pool_bind_fallback:await platform().getBool('llm_pool_bind_fallback',false),runtime_resource_policy:await configuredRuntimeResources(app.db),
       llm_record:await platform().getBool('llm_record',true),
+      context_compaction_disabled:await compactionDisabled(app.db),
       planner_context_budget_tokens:Number((await platform().getSetting('planner_context_budget_tokens'))??0),
       [WORKER_TOKEN_LIMIT]:await workerTokenLimit(app.db),[WORKER_CACHE_READ_PERCENT]:await workerCacheReadPercent(app.db),
       worker_context_budget_tokens:Number((await platform().getSetting('worker_context_budget_tokens'))??0),
-      pi_context_policy:'native',task_concurrency_enabled:(await platform().getSetting("task_concurrency_enabled"))==="true", task_concurrency_limit:Number(await platform().getSetting("task_concurrency_limit"))||5, effective:{[WORKER_TOKEN_LIMIT]:'next worker model request',[WORKER_CACHE_READ_PERCENT]:'next worker model request',traffic_capture:'next proxy request',global_proxy:'next target request',agent_traffic_binding:'next reporter session; revocation immediate',constraints_inject_planner:'next model request',constraints_inject_worker:'next model request',shell_mode:'next session',python_interpreter:'next script call',runtime_resource_policy:'queued and next admission; existing executions are not preempted',workers:"per task; next claim",global_worker_limit:"global; next claim; existing workers continue",role_settings:"next session",task_concurrency:"next admission",planner_context_budget_tokens:'next planner session',worker_context_budget_tokens:'next worker session'}, active_task: activeTask ?? "" };
+      pi_context_policy:'native',task_concurrency_enabled:(await platform().getSetting("task_concurrency_enabled"))==="true", task_concurrency_limit:Number(await platform().getSetting("task_concurrency_limit"))||5, effective:{context_compaction_disabled:'all agents; next session and before every compaction; manual compaction immediate',[WORKER_TOKEN_LIMIT]:'next worker model request',[WORKER_CACHE_READ_PERCENT]:'next worker model request',traffic_capture:'next proxy request',global_proxy:'next target request',agent_traffic_binding:'next reporter session; revocation immediate',constraints_inject_planner:'next model request',constraints_inject_worker:'next model request',shell_mode:'next session',python_interpreter:'next script call',runtime_resource_policy:'queued and next admission; existing executions are not preempted',workers:"per task; next claim",global_worker_limit:"global; next claim; existing workers continue",role_settings:"next session",task_concurrency:"next admission",planner_context_budget_tokens:'next planner session',worker_context_budget_tokens:'next worker session'}, active_task: activeTask ?? "" };
   };
   app.get("/api/settings",readSettings);
   app.post("/api/settings/python/detect",async()=>({python_interpreter:pythonInterpreter()}));
@@ -268,7 +278,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
     const b = (req.body ?? {}) as Record<string, unknown>;
     const out: Record<string, unknown> = {};
     if(!b||typeof b!=='object'||Array.isArray(b))return reply.code(400).send({error:'请求体必须为对象'});
-    const known=new Set([WORKER_TOKEN_LIMIT,WORKER_CACHE_READ_PERCENT,...Object.keys(EXECUTION_DEFAULTS),'web_search_backend','llm_pool_enabled','llm_pool_bind_fallback','llm_record','runtime_resource_policy','pi_context_policy','task_concurrency_enabled','task_concurrency_limit','workers','global_worker_limit','active_task','planner_context_budget_tokens','worker_context_budget_tokens']);
+    const known=new Set([WORKER_TOKEN_LIMIT,WORKER_CACHE_READ_PERCENT,...Object.keys(EXECUTION_DEFAULTS),'web_search_backend','llm_pool_enabled','llm_pool_bind_fallback','llm_record','runtime_resource_policy','pi_context_policy','task_concurrency_enabled','task_concurrency_limit','workers','global_worker_limit','active_task','planner_context_budget_tokens','worker_context_budget_tokens','context_compaction_disabled']);
     for(const key of Object.keys(b))if(!known.has(key))return reply.code(400).send({error:`不支持的设置：${key}`});
     for(const [key,value] of Object.entries(EXECUTION_DEFAULTS))if(b[key]!==undefined&&typeof b[key]!==typeof value)return reply.code(400).send({error:`${key} 类型无效`});
     try{
@@ -291,7 +301,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
 
     if(b.web_search_backend!==undefined && b.web_search_backend!==(await readPreferences(app.db)).default_source) return reply.code(400).send({error:'请在网络搜索设置中一起保存启用来源和默认来源'});
     const poolKeys=['llm_pool_enabled','llm_pool_bind_fallback'] as const;
-    for(const key of [...poolKeys,'llm_record'])if(b[key]!==undefined&&typeof b[key]!=='boolean')return reply.code(400).send({error:`${key} 必须为布尔值`});
+    for(const key of [...poolKeys,'llm_record','context_compaction_disabled'])if(b[key]!==undefined&&typeof b[key]!=='boolean')return reply.code(400).send({error:`${key} 必须为布尔值`});
     let resources:ReturnType<typeof resourcePolicy>|undefined;
     if(b.runtime_resource_policy!==undefined){try{resources=resourcePolicy(b.runtime_resource_policy);validateRuntimeResources(app.db,resources);}catch(error){return reply.code(400).send({error:(error as Error).message});}}
     for(const [key,allowed] of Object.entries({pi_context_policy:['native']})){
@@ -307,7 +317,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
     // Both role settings are validated before either is changed.
     await app.db.transaction(async tx=>{
       if(b.workers!==undefined)await tx.platform().setWorkers(Number(b.workers));
-      for(const key of [WORKER_TOKEN_LIMIT,WORKER_CACHE_READ_PERCENT,'pi_context_policy','task_concurrency_enabled','task_concurrency_limit','active_task','global_worker_limit'])if(b[key]!==undefined)await tx.platform().setSetting(key,String(b[key]));
+      for(const key of [WORKER_TOKEN_LIMIT,WORKER_CACHE_READ_PERCENT,'pi_context_policy','task_concurrency_enabled','task_concurrency_limit','active_task','global_worker_limit','context_compaction_disabled'])if(b[key]!==undefined)await tx.platform().setSetting(key,String(b[key]));
       for(const key of Object.keys(EXECUTION_DEFAULTS))if(b[key]!==undefined)await tx.platform().setSetting(key,String(b[key]).trim());
       if(b.web_search_backend!==undefined)out.web_search_backend=b.web_search_backend;
       if(b.llm_record!==undefined)await tx.platform().setSetting('llm_record',String(b.llm_record));
@@ -328,7 +338,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
 
   app.post('/api/llm/preview',async req=>{
     const b=(req.body??{}) as Record<string,unknown>;
-    const p={model:String(b.model??''),format:String(b.format??'openai'),thinkingType:String(b.thinking_type??''),reasoningEffort:String(b.reasoning_effort??''),
+    const p={detectedContextWindow:previewWindow(b.detected_context_window),model:String(b.model??''),format:String(b.format??'openai'),thinkingType:String(b.thinking_type??''),reasoningEffort:String(b.reasoning_effort??''),
       contextWindowK:Number(b.context_window_k??0),maxTokens:Number(b.max_tokens??0),detectedMaxTokens:Number(b.detected_max_tokens??0),maxTokensField:String(b.max_tokens_field??''),
       ratePerSecond:Number(b.rate_per_second??0),ratePerMinute:Number(b.rate_per_minute??0),sessionHeaderKey:String(b.session_header_key??''),proxy:String(b.proxy??'')};
     validateProfilePolicy(p);
@@ -360,7 +370,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
       apiKeyHint: typeof b["api_key_hint"] === "string" ? b["api_key_hint"] : "",
       ratePerSecond: Number(b["rate_per_second"] ?? 0),
       ratePerMinute: Number(b["rate_per_minute"] ?? 0),
-      contextWindowK: Number(b["context_window_k"] ?? 0),
+      contextWindowK: Number(b["context_window_k"] ?? previous?.contextWindowK ?? 0),
       supportsImages: typeof b["supports_images"]==='boolean'?b["supports_images"]:undefined,
       thinkingType: typeof b["thinking_type"] === "string" ? b["thinking_type"] : "",
       reasoningEffort: typeof b["reasoning_effort"] === "string" ? b["reasoning_effort"] : "",
@@ -382,7 +392,9 @@ export function registerConfigRoutes(app: FastifyInstance): void {
     validateProfilePolicy(input);
     validateRetryRule(retry.connect);
     const id=await platform().saveProfile(input);
-    return { id,effective:profilePolicy(input),inactive_fields:['retry.empty','retry.stream'] };
+    const saved=await platform().profileByID(id);
+    if(saved)await discoverProfileWindow(app.db,saved);
+    return { id,effective:profilePolicy(saved??input),inactive_fields:['retry.empty','retry.stream'] };
   });
 
   app.delete("/api/llm/profiles/:id", async (req, reply) => {
@@ -391,8 +403,11 @@ export function registerConfigRoutes(app: FastifyInstance): void {
       await platform().deleteProfile(id);
       return { deleted: 1 };
     } catch (err) {
-      if (err instanceof LLMProfileNotFoundError) return reply.code(404).send({ error: err.message });
-      if (err instanceof ActiveLLMProfileDeleteError) return reply.code(409).send({ error: err.message });
+      if (err instanceof LLMProfileNotFoundError) return reply.code(404).send({ error: "模型配置已不存在" });
+      if (err instanceof ActiveLLMProfileDeleteError) return reply.code(409).send({ error: "请先激活其他模型配置" });
+      if (err instanceof Error && "code" in err && (err.code === "55P03" || err.code === "40P01")) {
+        return reply.code(409).send({ error: "其他操作正在更新模型配置或关联记录，请稍后刷新列表确认删除结果" });
+      }
       throw err;
     }
   });
@@ -426,7 +441,8 @@ export function registerConfigRoutes(app: FastifyInstance): void {
       rate_per_second: p.ratePerSecond,
       rate_per_minute: p.ratePerMinute,
       context_window_k: p.contextWindowK,
-    supports_images:p.supportsImages===true,
+      effective:profilePolicy(p),
+      supports_images:p.supportsImages===true,
       thinking_type: p.thinkingType,
       reasoning_effort: p.reasoningEffort,
     };

@@ -2,6 +2,45 @@ import type {Database} from '../db/index.js';
 
 export const PAUSE_CONFIRM_MS=15_000;
 
+// Caller holds the admission lock and the parent task row. Use the same queue
+// lock as individual pause/cancel so their decisions cannot be overwritten.
+export async function reconcileTaskPause(tx:Database,taskID:number,expID:number,explicitResume:boolean){
+  await tx.query('SELECT pg_advisory_xact_lock($1)',[-expID]);
+  const {rows}=await tx.query<{id:string;state:string}>(`
+    SELECT id,state FROM exploration_nodes
+    WHERE exploration_id=$1 AND kind='intent'
+      AND (state='running' OR (state IN ('paused','open')
+        AND payload#>>'{execution_stop,reason}'='task_paused'))
+      AND payload->>'cancelled_by_user' IS DISTINCT FROM 'true'
+      AND payload#>>'{execution_stop,accepted_result}' IS DISTINCT FROM 'true'
+      AND NOT (payload ? 'execution_result')
+    ORDER BY id FOR UPDATE`,[expID]);
+  if(!rows.length)return;
+
+  // A missing receipt requires operator review while the task is still paused.
+  // Never clear the journal, replay a tool, or start just the parent Planner.
+  const pending=await tx.query<{intent_id:string;id:string}>(`
+    SELECT intent_id,id FROM worker_operations
+    WHERE task_id=$1 AND intent_id=ANY($2::bigint[])
+      AND (status IN ('running','uncertain') OR (status='returned' AND volatile))
+    ORDER BY intent_id,id LIMIT 21`,[taskID,rows.map(row=>row.id)]);
+  if(pending.rows.length){
+    const refs=pending.rows.slice(0,20).map(row=>`Worker #${row.intent_id}（操作 #${row.id}）`).join('、');
+    throw Object.assign(new Error(`任务仍保持暂停，以下操作结果待人工核对：${refs}${pending.rows.length>20?' 等':''}。`),
+      {statusCode:409,code:'WORKER_OPERATION_REVIEW_REQUIRED'});
+  }
+
+  // Only undo a parent pause. Keep identity, history, checkpoint and dispatch
+  // permissions intact. The normal queue still owns all execution checks.
+  const paused=rows.filter(row=>row.state==='paused').map(row=>row.id);
+  if(!paused.length)return;
+  // Starting unrelated work must not release a previously held Worker.
+  if(!explicitResume)throw Object.assign(new Error('任务包含随任务暂停的 Worker，请由用户确认继续任务。'),{statusCode:409});
+  await tx.query(`UPDATE exploration_nodes
+    SET state='open',owner='',completed_at=NULL,blocked_reason=NULL
+    WHERE exploration_id=$1 AND id=ANY($2::bigint[]) AND state='paused'`,[expID,paused]);
+}
+
 // Poll live ownership instead of retaining another wait on every outstanding
 // promise each time the scheduler revisits a pause.
 export function hasLocalExecutors(rt:{

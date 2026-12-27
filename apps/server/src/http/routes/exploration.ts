@@ -5,13 +5,10 @@ import {readActivityPage} from '../../db/activity-content.js';
 // 再桥接 engine.bus 的 activity 事件；每帧 `id: <seq>\ndata: {json}\n\n`，20s 心跳 `: ping`。
 
 import type { FastifyInstance } from "fastify";
-import type { EngineActivity } from "../../engine/engine.js";
 import {authorizedNodes} from '../../db/graph_view.js';
 import {buildGraphOverview} from '../../tools/overview.js';
 import {runContext} from '../../tools/context.js';
 
-/** engine.bus activity 事件（EngineActivity + 落库后的自增 id）。 */
-type BusActivity = EngineActivity & { id?: number };
 
 
 function num(v: unknown, def = 0): number {

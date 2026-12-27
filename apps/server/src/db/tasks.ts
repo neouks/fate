@@ -1,4 +1,5 @@
 import {parseTaskGateMode,type TaskGateMode} from '../safety/task-gate-policy.js';
+import {autoTargetScope, parseAutoScenario, parseReportSeverities, type AutoScenario, type ReportSeverity} from '../agent/task-scenario.js';
 import {COMBINED_GOALS_POLICY} from './goals-bootstrap.js';
 import type {taskStorageReader} from './task-storage.js';
 // 任务注册表 store：CreateTask 事务、生命周期状态迁移、FIFO 准入队列、execution_mode 读写。
@@ -12,7 +13,6 @@ import type {taskStorageReader} from './task-storage.js';
 import type { PoolClient } from "pg";
 import { Database } from "./index.js";
 import { EXECUTION_MANAGED, EXECUTION_MANUAL, jsonbClean, QueueTx } from "./exploration.js";
-import { normalizeAgentHost, parseCanonicalIP, rootDomain } from "./task_scope.js";
 
 // ─── 常量（db/tasks.go）──────────────────────────────────────────────────────
 
@@ -50,6 +50,9 @@ export class TaskLifecycleConflictError extends Error {
 // ─── 类型 ────────────────────────────────────────────────────────────────────
 
 export interface Task {
+  auto_scenario?: AutoScenario | null;
+  target_address?: string;
+  report_severities?: ReportSeverity[];
   execution_mode: string;
   command_gate_mode?: TaskGateMode|null;
   id: number;
@@ -83,6 +86,9 @@ export interface Task {
 
 /** 必须与任务/探索行同事务提交的创建期数据（AssetIDs/CompanyIDs 见文件头说明）。 */
 export interface TaskCreateOptions {
+  autoScenario?: AutoScenario | null;
+  targetAddress?: string;
+  reportSeverities?: ReportSeverity[];
   /** Host creation entrypoints enroll new tasks; low-level graph imports remain inert. */
   initializeGoals?: boolean;
   goalOperator?: GoalOperator;
@@ -115,7 +121,7 @@ export interface TaskAdmissionCommit {
 
 const TASK_COLS = `id, COALESCE(name,'') AS name, category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),'') AS category_name,
-description, goal, goal_operator, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,'') AS queue_mode, llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,'') AS parent_ref, pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0) AS timeout_seconds, COALESCE(plan_heartbeat_seconds,300) AS plan_heartbeat_seconds, COALESCE(coverage_enabled,true) AS coverage_enabled, first_run_at, deadline_at, execution_mode, command_gate_mode`;
+description, goal, goal_operator, auto_scenario, target_address, report_severities, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,'') AS queue_mode, llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,'') AS parent_ref, pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0) AS timeout_seconds, COALESCE(plan_heartbeat_seconds,300) AS plan_heartbeat_seconds, COALESCE(coverage_enabled,true) AS coverage_enabled, first_run_at, deadline_at, execution_mode, command_gate_mode`;
 
 function iso(v: unknown): string | null {
   if (v === null || v === undefined) return null;
@@ -124,6 +130,9 @@ function iso(v: unknown): string | null {
 
 function mapTask(row: Record<string, unknown>, sourceTaskIDs: number[] = []): Task {
   return {
+    auto_scenario: parseAutoScenario(row.auto_scenario),
+    target_address: String(row.target_address ?? ''),
+    report_severities: parseReportSeverities(row.report_severities),
     id: Number(row["id"]),
     name: String(row["name"] ?? ""),
     category_id: row["category_id"] === null || row["category_id"] === undefined ? null : Number(row["category_id"]),
@@ -202,6 +211,9 @@ export class TaskStore {
   }
 
   async createTaskWithOptions(description: string, goal: string, opts: TaskCreateOptions): Promise<Task> {
+    const autoScenario=parseAutoScenario(opts.autoScenario);
+    const autoScope=autoScenario?autoTargetScope(opts.targetAddress??''):null;
+    const reportSeverities=parseReportSeverities(opts.reportSeverities);
     const commandGateMode=parseTaskGateMode(opts.commandGateMode);
     const sourceTaskIDs = opts.sourceTaskIDs ?? [];
     if (sourceTaskIDs.length > MAX_TASK_SOURCE_COUNT) {
@@ -228,9 +240,9 @@ export class TaskStore {
       // 目标/意图/发现都从它延伸；种子目标资产以 lineage 锚到它（资产图全局共享）。
       const originPayload = jsonbClean(
         JSON.stringify({
-          summary: `任务起点：${description}；目标：${goal}`,
+          summary: autoScenario ? `自动场景起点：${description}` : `任务起点：${description}；目标：${goal}`,
           description,
-          goal,
+          ...(autoScenario?{}:{goal}),
         }),
       );
       await tx.query(
@@ -250,8 +262,8 @@ export class TaskStore {
       const active = llmProfileIDs.length > 0 ? llmProfileIDs[0]! : null;
       const ins = await tx.query<{ id: string; status: string; paused: boolean; created_at: Date }>(
         `INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id,
-                          timeout_seconds, plan_heartbeat_seconds, coverage_enabled, goal_operator)
-        VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10)
+                          timeout_seconds, plan_heartbeat_seconds, coverage_enabled, goal_operator, auto_scenario, target_address, report_severities)
+        VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13)
         RETURNING id, status, paused, created_at`,
         [
           opts.name ?? "",
@@ -264,11 +276,18 @@ export class TaskStore {
           planHeartbeatSeconds,
           coverageEnabled,
           parseGoalOperator(opts.goalOperator ?? "AND"),
+          autoScenario,
+          opts.targetAddress ?? '',
+          reportSeverities,
         ],
       );
       const row = ins.rows[0]!;
       const taskID = Number(row.id);
-      if(opts.initializeGoals)await tx.query("INSERT INTO goals_bootstrap(task_id,goal,description,policy) VALUES($1,$2,$3,$4)",[taskID,goal,description,COMBINED_GOALS_POLICY]);
+      if(autoScope){
+        if(autoScope.kind==='ip')await tx.query("INSERT INTO task_scope(task_id,kind,net,source,reason) VALUES($1,'ip',$2::cidr,'manual','自动场景目标地址') ON CONFLICT DO NOTHING",[taskID,`${autoScope.value}/${autoScope.value.includes(':')?128:32}`]);
+        else await tx.query("INSERT INTO task_scope(task_id,kind,domain,source,reason) VALUES($1,'subdomain',$2,'manual','自动场景目标地址') ON CONFLICT DO NOTHING",[taskID,autoScope.value]);
+      }
+      if(opts.initializeGoals&&!autoScenario)await tx.query("INSERT INTO goals_bootstrap(task_id,goal,description,policy) VALUES($1,$2,$3,$4)",[taskID,goal,description,COMBINED_GOALS_POLICY]);
       await insertTaskRelations(tx, taskID, sourceTaskIDs);
       await insertTaskLLMProfiles(tx, taskID, llmProfileIDs);
       const scoped = new Database(this.db.pool, client);
@@ -305,8 +324,8 @@ export class TaskStore {
         SELECT n.id,l.asset_id FROM exploration_nodes n CROSS JOIN task_asset_links l
         WHERE n.exploration_id=$1 AND n.state='origin' AND l.task_id=$2 ON CONFLICT DO NOTHING`,[expID,taskID]);
       await tx.query('UPDATE tasks SET command_gate_mode=$2 WHERE id=$1',[taskID,commandGateMode]);
-      if(opts.executionMode==='manual')await tx.query("UPDATE tasks SET execution_mode='manual' WHERE id=$1",[taskID]);
-      if(opts.seedFirstIntent){
+      if(opts.executionMode==='manual'&&!autoScenario)await tx.query("UPDATE tasks SET execution_mode='manual' WHERE id=$1",[taskID]);
+      if(opts.seedFirstIntent&&!autoScenario){
         const origin=await scoped.exploration(expID).originFactID();
         const anchors=(await tx.query('SELECT asset_id FROM task_asset_links WHERE task_id=$1',[taskID])).rows.map(r=>Number(r.asset_id));
         const intent=await scoped.exploration(expID).addNode('intent',{summary:description,goal,dispatch_requested:true},0,'open','user',anchors);
@@ -314,7 +333,8 @@ export class TaskStore {
       }
       await tx.commit();
       return {
-        execution_mode: opts.executionMode ?? EXECUTION_MANAGED,
+        auto_scenario:autoScenario,target_address:opts.targetAddress??'',report_severities:reportSeverities,
+        execution_mode: autoScenario ? EXECUTION_MANAGED : opts.executionMode ?? EXECUTION_MANAGED,
         command_gate_mode:commandGateMode,
         id: taskID,
         name: opts.name ?? "",
@@ -452,7 +472,7 @@ export class TaskStore {
              completed_at = CASE WHEN $1 IN ('done','failed','timeout') THEN COALESCE(completed_at, now()) ELSE NULL END,
              status_reason=CASE WHEN $1='needs_attention' THEN '目标完成条件尚未满足，等待处理' ELSE '' END
        WHERE id = $2 AND deleted_at IS NULL AND status NOT IN ('done','failed','timeout')
-         AND ($1<>'done' OR task_goals_satisfied(tasks.exploration_id))`,
+         AND ($1<>'done' OR (tasks.auto_scenario IS NOT NULL AND tasks.auto_finish_requested_at IS NOT NULL) OR task_goals_satisfied(tasks.exploration_id))`,
       [status, id],
     );
     return (res.rowCount ?? 0) > 0;

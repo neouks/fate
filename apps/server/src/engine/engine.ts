@@ -7,7 +7,8 @@ import {streamChanges} from './stream-changes.js';
 import {ActivityOutbox,type ActivityJournal} from './activity-outbox.js';
 import {NativeActivityRecovery} from './native-activity-recovery.js';
 import {taskChainExhausted} from '../db/task-model-chain.js';
-import {pendingPlannerWakeups,plannerWakeupReady,plannerHeartbeatDue,newPriorityHints} from './planner-wakeup.js';
+import {ContextLimitError} from '../pi/diagnostic.js';
+import {MODEL_CHAIN_CHANGED,pendingPlannerWakeups,plannerWakeupReady,plannerHeartbeatDue,newPriorityHints} from './planner-wakeup.js';
 import {goalsBootstrap} from '../db/goals-bootstrap.js';
 import {blackboardRevision,markWorkerReleased,recoverWorkerSettlements} from '../db/worker-drafts.js';
 import {WorkerReleaseQueue} from './worker-release-queue.js';
@@ -58,7 +59,7 @@ export function defaultEngineConfig(): EngineConfig {
     debounceMs: 800,
     heartbeatMs: 600_000,
     workerMaxTurns: 30,
-    workerMaxDurationMs: 40 * 60_000,
+    workerMaxDurationMs: 20 * 60_000,
     plannerMaxTurns: 4,
     mainMaxTurns: 15,
   };
@@ -288,7 +289,7 @@ export class Engine {
   private async startTask(taskID: number, opts: { decompose?: { description: string } }): Promise<void> {
     const rt = await this.loadRuntime(taskID);
     let persisted = await this.db.tasks().getTask(taskID);
-    if(persisted?.status==='created'){await this.db.transaction(tx=>this.coordinator.admit(tx,taskID,!!opts.decompose));persisted=await this.db.tasks().getTask(taskID);}
+    if(persisted?.status==='created'){await this.db.transaction(tx=>this.coordinator.admit(tx,taskID,opts.decompose?'bootstrap':'start'));persisted=await this.db.tasks().getTask(taskID);}
     if (!persisted || persisted.paused || persisted.queued || persisted.status !== 'running') return;
     if(!opts.decompose && persisted.execution_mode!=='manual' && (persisted.queue_mode==='bootstrap'||['constraints','objectives'].includes((await goalsBootstrap(this.db,taskID))?.phase??'')))opts={decompose:{description:persisted.description}};
     if (rt.started && !rt.stopped) { this.notify(taskID); return; }
@@ -527,6 +528,7 @@ export class Engine {
 
   private async plannerLoop(rt: TaskRuntime): Promise<void> {
     let retryAfter=0,lastPlannedAt=0,lastRevision=-1;
+    let contextBlocked=false;
     const attemptedPriorityHints=new Set<number>();
     while (!rt.stopped) {
       // Poll the durable inbox without invoking an LLM on each poll. Cross-instance
@@ -544,19 +546,25 @@ export class Engine {
 
       const s = this.db.exploration(rt.expID);
       if (await this.db.tasks().executionMode(rt.expID) === 'manual') continue;
+      if(priority.some(event=>event.kind===MODEL_CHAIN_CHANGED))contextBlocked=false;
       const counts = await s.executionCounts();
+      if(settings?.auto_scenario && (await this.db.query('SELECT auto_finish_requested_at FROM tasks WHERE id=$1',[rt.taskID])).rows[0]?.auto_finish_requested_at){
+        if(await this.finishTask(rt,'done','Planner 已完成自动场景并提交收尾决定'))break;
+        continue;
+      }
 
       // Proofs are durable. A crash after prove_goal must not require another
       // model response (or an available model profile) just to commit task done.
-      if (counts.goalsSatisfied) {
+      if (!settings?.auto_scenario && counts.goalsSatisfied) {
         if (await this.finishTask(rt, 'done', GOALS_SATISFIED)) break;
         continue;
       }
 
-      // No goals is not success. Preserve the idle task for human review.
-      if (counts.goals === 0) {
+      // Keep the inbox intact and let existing work settle. A heartbeat or
+      // another fact cannot make an oversized prompt fit the same model.
+      if ((!settings?.auto_scenario && counts.goals === 0) || contextBlocked) {
         if (!(await s.hasActiveIntent())) {
-          if (await this.holdUnfinishedTask(rt)) break;
+          if (await this.holdUnfinishedTask(rt,contextBlocked?{attemptedPriorityHints}:'no_goals')) break;
         }
         continue;
       }
@@ -567,7 +575,7 @@ export class Engine {
       const revision=await blackboardRevision(this.db,rt.expID);
       const heartbeat=Math.max(1,settings?.plan_heartbeat_seconds?settings.plan_heartbeat_seconds*1000:this.cfg.heartbeatMs);
       const inspect=plannerHeartbeatDue({now:Date.now(),lastPlannedAt,heartbeatMs:heartbeat,running:counts.running,
-        revisionChanged:revision!==lastRevision,unfinished:counts.met<counts.goals,hasActiveIntent:await s.hasActiveIntent()});
+        revisionChanged:revision!==lastRevision,unfinished:!!settings?.auto_scenario||counts.met<counts.goals,hasActiveIntent:await s.hasActiveIntent()});
       if(!plannerWakeupReady(wakeups,{now:Date.now(),running:counts.running,hasControl:rt.triggers.length>0,heartbeatDue:inspect}))continue;
       // Leave the inbox unacknowledged until a route is available again.
       if(await taskChainExhausted(this.db,rt.taskID))continue;
@@ -592,7 +600,7 @@ export class Engine {
       const task = await this.db.tasks().getTask(rt.taskID);
       if(!task||task.status!=='running'||task.paused||task.queued||task.execution_mode==='manual'||
         (task.deadline_at&&Date.now()>=new Date(task.deadline_at).getTime()))continue;
-      if((await s.executionCounts()).goalsSatisfied)continue;
+      if(!settings?.auto_scenario&&(await s.executionCounts()).goalsSatisfied)continue;
       const goal = task?.goal ?? task?.description ?? "";
 
       await this.db.query('UPDATE explorations SET round_no=round_no+1 WHERE id=$1',[rt.expID]);
@@ -639,8 +647,10 @@ export class Engine {
         }else retryAfter=plannerController.signal.aborted?0:Date.now()+60_000;
       }).catch((err) => {
         const reason=executionControlReason(err,plannerController.signal),detail=err instanceof Error?err.message:String(err);
-        retryAfter=reason?0:Date.now()+60_000;
-        this.emitActivity(rt.taskID, { kind: "result", worker: "planner", metadata:{...turn.metadata,event_type:"lifecycle",status:reason?'stopped':'failed',...(reason?{stop_reason:reason}:{})},
+        contextBlocked=!reason&&err instanceof ContextLimitError;
+        retryAfter=reason||contextBlocked?0:Date.now()+60_000;
+        const stopReason=reason||(contextBlocked?'model_context_limit':undefined);
+        this.emitActivity(rt.taskID, { kind: "result", worker: "planner", metadata:{...turn.metadata,event_type:"lifecycle",status:reason?'stopped':'failed',...(stopReason?{stop_reason:stopReason}:{})},
           isError:!reason,summary:reason?'规划轮已停止；未确认的变化保留待恢复':`规划轮失败：${detail}`,detail });
       });
       if(planningSucceeded){
@@ -663,7 +673,7 @@ export class Engine {
       if (rt.stopped || rt.paused || rt.settling) continue;
       // 收官检查：按任务 AND/OR 规则验收，已有工作完成写回后结束。
       const after = await s.executionCounts();
-      if (after.goalsSatisfied && await this.db.tasks().executionMode(rt.expID)!=='manual') {
+      if (!settings?.auto_scenario && after.goalsSatisfied && await this.db.tasks().executionMode(rt.expID)!=='manual') {
         if (await this.finishTask(rt, 'done', GOALS_SATISFIED)) break;
       }
     }
@@ -911,8 +921,9 @@ export class Engine {
   // ─── 控制面 ───────────────────────────────────────────────────────────────
 
   /** All explicit starts/resumes/dispatches share admission and task-clock semantics. */
-  async admitTask(taskID: number, opts: { decompose?: { description: string } } = {}): Promise<boolean> {
-    const admitted=await this.db.transaction(tx=>this.coordinator.admit(tx,taskID,!!opts.decompose));
+  async admitTask(taskID: number, opts: { decompose?: { description: string }; resumePausedWorkers?: boolean } = {}): Promise<boolean> {
+    const mode=opts.decompose?'bootstrap':opts.resumePausedWorkers?'resume':'start';
+    const admitted=await this.db.transaction(tx=>this.coordinator.admit(tx,taskID,mode));
     if(!admitted)return false;
     const rt = this.rt(taskID);
     if (rt?.started && !rt.stopped) { rt.paused = false; this.notify(taskID); this.wakeWorkers(rt); }
@@ -1023,7 +1034,7 @@ export class Engine {
     return {status:'waiting_for_executor',command_id:commandID};
   }
 
-  async resume(taskID: number): Promise<void> { await this.admitTask(taskID); }
+  async resume(taskID: number): Promise<void> { await this.admitTask(taskID,{resumePausedWorkers:true}); }
 
   async changeTaskStatus(taskID:number,status:string):Promise<void>{
     if(!['running','paused','needs_attention','done','failed','timeout'].includes(status))
@@ -1046,7 +1057,7 @@ export class Engine {
       return;
     }
     if(status==='running'){
-      await this.admitTask(taskID);
+      await this.resume(taskID);
       await this.db.exploration(task.exploration_id).appendActivity({worker:'system',kind:'status',summary:'用户恢复任务运行',metadata:{event_type:'lifecycle',source:'user',status:'running'}});
       return;
     }
@@ -1348,25 +1359,34 @@ export class Engine {
     await Promise.allSettled(rt.executions);
   }
 
-  private async holdUnfinishedTask(rt:TaskRuntime):Promise<boolean>{
+  private async holdUnfinishedTask(rt:TaskRuntime,cause:'no_goals'|{attemptedPriorityHints:Set<number>}):Promise<boolean>{
+    const message=cause!=='no_goals'
+      ?'Planner 输入达到模型上限，已停止自动重试。请检查请求大小、切换更大窗口的模型或允许压缩后恢复任务。'
+      :'当前没有可验收目标，需要补充目标';
     const changed=await this.db.transaction(async db=>{
       await this.coordinator.assert(rt.taskID,rt.lease!,db);
-      const task=(await db.query('SELECT status,paused,queued FROM tasks WHERE id=$1 FOR UPDATE',[rt.taskID])).rows[0];
-      if(!task||task.status!=='running'||task.paused||task.queued)return false;
+      const task=await db.query(`SELECT id FROM tasks WHERE id=$1 AND status='running' AND execution_mode='managed'
+        AND NOT paused AND NOT queued AND deleted_at IS NULL AND archived_at IS NULL
+        AND (deadline_at IS NULL OR deadline_at>now())
+        AND NOT EXISTS(SELECT 1 FROM runtime_task_commands WHERE task_id=$1 AND command='pause' AND status='pending')
+        FOR UPDATE`,[rt.taskID]);
+      if(!task.rowCount)return false;
       await db.query('SELECT pg_advisory_xact_lock($1)',[-rt.expID]);
-      // Only a task without acceptance goals needs human setup. Zero dispatch
-      // with unfinished goals is an idle review, never a terminal scheduler state.
-      if((await db.exploration(rt.expID).executionCounts()).goals>0)return false;
+      const counts=await db.exploration(rt.expID).executionCounts();
+      if(counts.goalsSatisfied||cause==='no_goals'&&counts.goals>0)return false;
+      // A model selection can commit between the inbox poll and this task lock.
+      if(cause!=='no_goals'){
+        const fresh=newPriorityHints(await pendingPlannerWakeups(db,rt.expID),cause.attemptedPriorityHints);
+        if(fresh.some(event=>event.kind===MODEL_CHAIN_CHANGED))return false;
+      }
       if(rt.work.size||rt.executions.size||await db.exploration(rt.expID).hasActiveIntent())return false;
       if((await db.query("SELECT 1 FROM engine_worker_slots WHERE task_id=$1 UNION ALL SELECT 1 FROM runtime_worker_resumes WHERE task_id=$1 AND status='pending' LIMIT 1",[rt.taskID])).rowCount)return false;
-      // Bootstrap notifications do not create an acceptance goal. Keep the
-      // inbox for explicit recovery, but do not leave a goalless task spinning.
-      const row=await db.query("UPDATE tasks SET status='needs_attention',status_reason=$2,completed_at=NULL WHERE id=$1 AND status='running' AND NOT paused AND NOT queued RETURNING id",[rt.taskID,'当前没有可验收目标，需要补充目标']);
+      const row=await db.query("UPDATE tasks SET status='needs_attention',status_reason=$2,completed_at=NULL WHERE id=$1 AND status='running' AND NOT paused AND NOT queued RETURNING id",[rt.taskID,message]);
       return !!row.rowCount;
     });
     if(!changed)return false;
     rt.stopped=true;rt.started=false;this.graphMaintenance.cancel(rt.taskID);
-    this.emitActivity(rt.taskID,{kind:'status',worker:'system',summary:'任务待处理：当前没有可验收目标，需要补充目标'});
+    this.emitActivity(rt.taskID,{kind:'status',worker:'system',summary:'任务待处理：'+message});
     this.notify(rt.taskID);this.wakeWorkers(rt);
     if(rt.lease)await this.coordinator.release(rt.taskID,rt.lease);
     return true;
@@ -1378,7 +1398,7 @@ export class Engine {
     // owner cannot be overwritten by a stale Planner finishing its last turn.
     const committed = await this.db.transaction(async db => {
       await this.coordinator.assert(rt.taskID, rt.lease!, db);
-      const task = (await db.query('SELECT status,paused,queued,deleted_at,execution_mode FROM tasks WHERE id=$1 FOR UPDATE', [rt.taskID])).rows[0];
+      const task = (await db.query('SELECT status,paused,queued,deleted_at,execution_mode,auto_scenario,auto_finish_requested_at FROM tasks WHERE id=$1 FOR UPDATE', [rt.taskID])).rows[0];
       if (!task || task.deleted_at || task.paused || task.queued) return null;
       if(status==='done'&&task.execution_mode==='manual')return null;
       if (['done','failed','timeout'].includes(String(task.status))) return {won:false};
@@ -1386,14 +1406,18 @@ export class Engine {
         await db.query('SELECT pg_advisory_xact_lock($1)', [-rt.expID]);
         const graph = db.exploration(rt.expID);
         const counts = await graph.executionCounts();
-        if (!counts.goalsSatisfied) return null;
-        if(counts.goalOperator==='AND'){
+        if(task.auto_scenario){
+          if(!task.auto_finish_requested_at)return null;
+          if(rt.work.size || (await db.query("SELECT 1 FROM engine_worker_slots WHERE task_id=$1 AND phase='running'",[rt.taskID])).rowCount)return null;
+          if((await db.query("SELECT 1 FROM exploration_nodes WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running') LIMIT 1",[rt.expID])).rowCount)return null;
+        }else if (!counts.goalsSatisfied) return null;
+        if(!task.auto_scenario&&counts.goalOperator==='AND'){
           if(rt.work.size || (await db.query("SELECT 1 FROM engine_worker_slots WHERE task_id=$1 AND phase='running'",[rt.taskID])).rowCount)return null;
           if((await db.query("SELECT 1 FROM exploration_nodes WHERE exploration_id=$1 AND kind='intent' AND state='open' AND payload->>'dispatch_requested'='true' AND origin<>'planner'",[rt.expID])).rowCount)return null;
         }else{
-          await db.query("UPDATE runtime_worker_resumes SET status='superseded',settled_at=now(),detail='goal_satisfied' WHERE task_id=$1 AND status='pending'",[rt.taskID]);
+          await db.query("UPDATE runtime_worker_resumes SET status='superseded',settled_at=now(),detail=$2 WHERE task_id=$1 AND status='pending'",[rt.taskID,task.auto_scenario?'auto_completed':'goal_satisfied']);
         }
-        await db.query("UPDATE exploration_nodes SET state='stopped',completed_at=now(),payload=payload||'{\"close_reason\":\"goal_satisfied\"}'::jsonb WHERE exploration_id=$1 AND kind='intent' AND state='open'",[rt.expID]);
+        if(!task.auto_scenario)await db.query("UPDATE exploration_nodes SET state='stopped',completed_at=now(),payload=payload||'{\"close_reason\":\"goal_satisfied\"}'::jsonb WHERE exploration_id=$1 AND kind='intent' AND state='open'",[rt.expID]);
       }
       const won = await db.tasks().setTaskStatusGuarded(rt.taskID, status);
       return won ? {won} : null;

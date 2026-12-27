@@ -196,7 +196,7 @@ CREATE TRIGGER task_goal_operator_change BEFORE UPDATE OF goal_operator ON tasks
 CREATE OR REPLACE FUNCTION guard_task_success() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF NEW.status<>'done' THEN NEW.manual_completed:=false; END IF;
- IF NEW.status='done' AND NOT NEW.manual_completed AND NOT EXISTS(
+ IF NEW.status='done' AND NOT NEW.manual_completed AND NOT (NEW.auto_scenario IS NOT NULL AND NEW.auto_finish_requested_at IS NOT NULL) AND NOT EXISTS(
   SELECT 1 FROM task_goal_progress(NEW.exploration_id) WHERE goal_rule_satisfied(total,met,ready,NEW.goal_operator))
  THEN RAISE EXCEPTION '目标完成条件尚未满足，请按实际证据调用 prove_goal' USING ERRCODE='23514'; END IF;
  RETURN NEW;
@@ -211,7 +211,7 @@ BEGIN
  IF (CASE WHEN TG_OP='DELETE' THEN OLD.kind ELSE NEW.kind END)<>'goal' THEN RETURN NULL; END IF;
  WITH previous AS (SELECT id,status FROM tasks WHERE exploration_id=eid AND status IN ('done','failed','timeout')), changed AS (
   UPDATE tasks SET status='needs_attention',status_reason='目标已变更，旧完成结论失效；等待重新核验',paused=false,queued=false,completed_at=NULL
-  WHERE exploration_id=eid AND status IN ('done','failed','timeout') AND NOT manual_completed AND deleted_at IS NULL RETURNING id
+  WHERE exploration_id=eid AND status IN ('done','failed','timeout') AND NOT manual_completed AND auto_scenario IS NULL AND deleted_at IS NULL RETURNING id
  ) INSERT INTO task_state_corrections(task_id,old_status,new_status,reason)
  SELECT changed.id,previous.status,'needs_attention','目标变更，不自动恢复执行' FROM changed JOIN previous USING(id);
  RETURN NULL;
@@ -222,6 +222,7 @@ CREATE TRIGGER goal_change_invalidates_success AFTER INSERT OR UPDATE OF payload
 CREATE OR REPLACE FUNCTION task_display_status(p_task BIGINT) RETURNS TEXT LANGUAGE sql STABLE AS $$
  SELECT CASE
  WHEN t.status='done' AND t.manual_completed THEN 'done'
+ WHEN t.status='done' AND t.auto_scenario IS NOT NULL AND t.auto_finish_requested_at IS NOT NULL THEN 'done'
  WHEN EXISTS(SELECT 1 FROM runtime_task_commands c WHERE c.task_id=t.id AND c.command='pause' AND c.status='pending') THEN 'pausing'
  WHEN t.paused THEN 'paused'
  WHEN t.status='done' AND NOT task_goals_satisfied(t.exploration_id) THEN 'needs_attention'
@@ -233,6 +234,7 @@ CREATE OR REPLACE FUNCTION task_display_status(p_task BIGINT) RETURNS TEXT LANGU
 $$;
 CREATE OR REPLACE FUNCTION task_display_reason(p_task BIGINT) RETURNS TEXT LANGUAGE sql STABLE AS $$
  SELECT CASE WHEN t.status='done' AND t.manual_completed THEN '用户手工标记完成'
+ WHEN t.status='done' AND t.auto_scenario IS NOT NULL AND t.auto_finish_requested_at IS NOT NULL THEN '自动场景已完成'
  WHEN t.status='done' AND NOT task_goals_satisfied(t.exploration_id) THEN '目标证明已失效，请按实际证据重新验收'
  WHEN t.status='running' AND task_display_status(t.id)='needs_attention' AND task_chain_exhausted(t.id)
   THEN '任务模型候补链已耗尽，请切换模型，或在恢复额度后点击“恢复”重试'

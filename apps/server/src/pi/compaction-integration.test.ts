@@ -18,6 +18,41 @@ const profile={id:1,name:'fixture',model:'fixture',baseURL:'http://127.0.0.1:1/v
 const options={systemPrompt:'Fixture',toolAllowlist:[],customTools:[],maxTurns:10,maxDurationMs:7000,
   platform:{role:'worker',taskID:1,policy:{version:'domain-v1',compaction:'native'}},contextLayout:'stable-prefix-v8'} satisfies Partial<AgentRunnerOptions>;
 
+test('Planner requests append state changes without repeating complete state every eight rounds',async t=>{
+  const dir=mkdtempSync(path.join(tmpdir(),'fate-planner-state-'));
+  const requests:unknown[][]=[];
+  let revision=0;
+  const server=createServer(async(req,res)=>{
+    const chunks:Buffer[]=[];
+    for await(const chunk of req)chunks.push(chunk);
+    const {messages}=JSON.parse(Buffer.concat(chunks).toString());
+    requests.push(messages);
+    res.writeHead(200,{'Content-Type':'application/json'});
+    res.end(JSON.stringify({id:'fixture',object:'chat.completion',created:0,model:'fixture',
+      choices:[{index:0,message:{role:'assistant',content:'OK'},finish_reason:'stop'}],
+      usage:{prompt_tokens:1000,completion_tokens:1,total_tokens:1001}}));
+  });
+  t.after(()=>{server.closeAllConnections();server.close();rmSync(dir,{recursive:true,force:true});});
+  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const address=server.address();
+  assert.ok(address&&typeof address!=='string');
+  const source=await buildModelSource({...profile,baseURL:'http://127.0.0.1:'+address.port+'/v1',maxTokens:8192});
+  const runner=await AgentRunner.create({...options,...source,cwd:dir,agentDir:dir,
+    platform:{...options.platform,role:'planner'},nativeMinimal:true,persistBoundaryContext:true,maxTurns:20,
+    boundaryContext:async()=>JSON.stringify({revision,goal:'Preserve library inventory',
+      pending:['Verify shelf A'],references:['record:17'],entries:Array.from({length:250},(_,id)=>({id,title:'Book '+id}))})});
+  try{
+    for(revision=0;revision<12;revision++)await runner.prompt('Review '+revision);
+    assert.equal(requests.length,12);
+    for(let i=1;i<requests.length;i++)
+      assert.deepEqual(requests[i]!.slice(0,requests[i-1]!.length),requests[i-1]);
+    const body=JSON.stringify(requests.at(-1));
+    assert.equal(body.split('Preserve library inventory').length-1,1);
+    assert.ok(body.includes('Verify shelf A')&&body.includes('record:17'));
+    assert.equal(runner.sessionEntries.filter(entry=>entry.type==='compaction').length,0);
+  }finally{await runner.dispose();}
+});
+
 test('a large fixed prefix and a 24k threshold leave room for append-only turns after one checkpoint',async t=>{
   const dir=mkdtempSync(path.join(tmpdir(),'fate-prefix-'));
   const systemPrompt='Inert library '+'rose '.repeat(7000);
@@ -74,22 +109,23 @@ test('real PI settings track live windows without losing the requested threshold
       ...profile,id,contextWindowK:id===1?128:id===2?64:256,maxTokens:id===4?40000:0,
     })}),
   } as unknown as Database;
-  for(const requested of [0,90000]){
+  for(const rolePolicy of [true,false])for(const disabled of [false,true])for(const requested of rolePolicy?[0,90000]:[0]){
     active=1;
     const source=await makeModelResolver(db)(41,'worker');
-    const contextPolicy=roleContextPolicy('worker',source.model.contextWindow,String(requested));
+    const contextPolicy=roleContextPolicy('worker',source.model.contextWindow,String(requested),0,disabled);
     assert.equal(contextPolicy.mode,'working_set');
     const runner=await AgentRunner.create({...options,...source,cwd:dir,agentDir:dir,inMemory:true,
-      contextPolicy,compactionSettings:contextPolicy.compactionSettings});
+      contextPolicy:rolePolicy?contextPolicy:undefined,compactionSettings:rolePolicy?contextPolicy.compactionSettings:{enabled:!disabled}});
     try{
       const {session}=runner as unknown as {session:AgentSession};
       for(const id of [1,2,3,4]){
         active=id;
         const {model}=await source.modelRuntime.resolveModel(source.model,[],{reason:'continuation',thinkingLevel:'off'});
         const settings=session.settingsManager.getCompactionSettings(source.model);
+        assert.equal(settings.enabled,!disabled);
         const threshold=Math.min(requested||Infinity,model.contextWindow-(id===4?40000:16384));
         assert.equal(model.contextWindow-settings.reserveTokens,threshold);
-        assert.equal(runner.contextPolicy?.thresholdTokens,threshold);
+        if(rolePolicy)assert.equal(runner.contextPolicy?.thresholdTokens,threshold);
       }
     }finally{await runner.dispose();}
   }
@@ -99,7 +135,8 @@ for(const mode of ['disk','archive','length','success','manual','retry','budget'
   'automatic-overload','manual-overload','overflow-overload','automatic-quota','automatic-gateway',
   'tight-overload','final-answer','automatic-auth','length-recovery','length-budget','reasoning-default',
   'tight-length-recovery','tight-map-reduce','map-partial-failure','map-merge-failure','map-empty-merge','map-cancel','map-budget',
-  'source-tampered','empty-summary','receipt-full','receipt-prefix','receipt-segments','receipt-rewrite','receipt-budget','receipt-partial','receipt-oversized'] as const){
+  'source-tampered','empty-summary','receipt-full','receipt-prefix','receipt-segments','receipt-rewrite','receipt-budget','receipt-partial','receipt-oversized',
+  'metered-whole','metered-overflow','metered-switch','metered-unknown','metered-auth','metered-rewrite'] as const){
   test('PI native compaction through the runner — '+mode,{timeout:15000},async t=>{
     const dir=mkdtempSync(path.join(tmpdir(),'fate-checkpoint-'));
     const limits:number[]=[],purposes:string[]=[],sizes:string[]=[],bodies:string[]=[];
@@ -136,7 +173,12 @@ for(const mode of ['disk','archive','length','success','manual','retry','budget'
           :{type:'server_error',message:'The inference service is overloaded. Please try again later.'}}));
         return;
       }
-      if(mode.startsWith('overflow')&&limits.length===1){
+      if(mode==='metered-auth'&&limits.length===1){
+        res.writeHead(401,{'Content-Type':'application/json'});
+        res.end(JSON.stringify({error:{message:'Invalid API key'}}));
+        return;
+      }
+      if((mode.startsWith('overflow')||mode==='metered-overflow')&&limits.length===1){
         res.writeHead(400,{'Content-Type':'application/json'});
         res.end(JSON.stringify({error:{message:'This model\'s maximum context length is 128000 tokens. Your messages resulted in 130000 tokens.',code:'context_length_exceeded'}}));
         return;
@@ -151,7 +193,8 @@ for(const mode of ['disk','archive','length','success','manual','retry','budget'
       const mapped=mode==='tight-map-reduce'||mode.startsWith('map-');
       const truncated=mode.endsWith('length')||((mode==='length-recovery'||mode==='length-budget'||mode==='tight-length-recovery')&&summaryIndex===1)
         ||(mapped&&summaryIndex<=2)||(mode==='map-partial-failure'&&summaryIndex===4)||(mode==='map-merge-failure'&&summaryIndex===5);
-      const fragmentLimit=mode==='receipt-partial'&&summaryIndex>=2||mode==='receipt-rewrite'&&summaryIndex===2;
+      const fragmentLimit=mode==='receipt-partial'&&summaryIndex>=2||mode==='receipt-rewrite'&&summaryIndex===2
+        ||mode==='metered-rewrite'&&summaryIndex===1;
       const finish=(truncated||fragmentLimit)&&purposes.at(-1)==='compaction'?'length':'stop';
       const input=mode==='final-answer'||(mode==='automatic-overload'&&!recovered)?114000:15;
       res.writeHead(200,{'Content-Type':'application/json'});
@@ -189,6 +232,19 @@ for(const mode of ['disk','archive','length','success','manual','retry','budget'
     const resolve=makeModelResolver(db);
     const source=await resolve(1,role);
     const manager=SessionManager.create(dir,dir);
+    const metered=mode.startsWith('metered-');
+    const history=metered?'START-'+ 'art book '.repeat(16000)+'-END':'';
+    const prefix=metered?'NEW-'+ '书目📚'.repeat(4500)+'-PENDING':'';
+    if(metered){
+      manager.appendMessage({role:'user',content:'Superseded',timestamp:0});
+      const keep=manager.appendMessage({role:'user',content:'Old request',timestamp:1});
+      manager.appendCompaction('Prior checkpoint',keep,97000,{policy:'native'},true);
+      manager.appendMessage({role:'toolResult',toolCallId:'history',toolName:'fixture',isError:false,
+        content:[{type:'text',text:history}],timestamp:2});
+      manager.appendMessage({role:'user',content:'Latest request',timestamp:3});
+      manager.appendMessage({role:'toolResult',toolCallId:'prefix',toolName:'fixture',isError:false,
+        content:[{type:'text',text:prefix}],timestamp:4});
+    }
     if(mode==='legacy'){
       manager.appendMessage({role:'user',content:'Old request',timestamp:0});
       const keep=manager.appendMessage({role:'user',content:'Keep this',timestamp:1});
@@ -203,10 +259,13 @@ for(const mode of ['disk','archive','length','success','manual','retry','budget'
       manager.appendMessage({role:'toolResult',toolCallId:'fixture',toolName:'fixture',isError:false,
         content:[{type:'text',text:receipt}],timestamp:1});
     }
-    for(let i=0;i<(mode==='receipt-prefix'?0:receipts?3:10);i++)manager.appendMessage({role:'user',content:'sample '.repeat(5000),timestamp:1+i});
-    const used=mode.startsWith('overflow')||mode==='final-answer'?70000:mode.startsWith('tight-')||mode.startsWith('map-')?124000:114000;
-    manager.appendMessage({role:'assistant',timestamp:Date.now()-1000,content:[{type:'text',text:mode==='split'||mode==='receipt-prefix'?'x'.repeat(85000):'previous reply'}],
-      provider:'fate-p1',api:'openai-completions',model:profile.model,stopReason:'stop',
+    const sampleCount=metered||mode==='receipt-prefix'?0:receipts?3:10;
+    for(let i=0;i<sampleCount;i++)manager.appendMessage({role:'user',content:'sample '.repeat(5000),timestamp:1+i});
+    const used=metered?(mode==='metered-unknown'?0:98000)
+      :mode.startsWith('overflow')||mode==='final-answer'?70000:mode.startsWith('tight-')||mode.startsWith('map-')?124000:114000;
+    const reply=metered?'RAW-TAIL'+'x'.repeat(85000):mode==='split'||mode==='receipt-prefix'?'x'.repeat(85000):'previous reply';
+    const tail=manager.appendMessage({role:'assistant',timestamp:Date.now()-1000,content:[{type:'text',text:reply}],
+      provider:'fate-p1',api:'openai-completions',model:mode==='metered-switch'?'different-model':profile.model,stopReason:'stop',
       usage:{input:used,output:6,cacheRead:0,cacheWrite:0,totalTokens:used+6,
         cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}}});
     const contextPolicy=roleContextPolicy(role,128000);
@@ -219,6 +278,42 @@ for(const mode of ['disk','archive','length','success','manual','retry','budget'
     try{
       if(mode==='disk')t.mock.method(SessionManager.prototype,'appendCompaction',()=>{throw new Error('fixture ENOSPC');});
       const entries=()=>SessionManager.open(manager.getSessionFile()!).getBranch().filter(entry=>entry.type==='compaction');
+      if(metered){
+        if(mode==='metered-auth'){
+          await assert.rejects(runner.compact());
+          assert.equal(bodies.length,1);
+          assert.equal(entries().length,1);
+          return;
+        }
+        await runner.compact();
+        const saved=entries().at(-1)!;
+        assert.equal(entries().length,2);
+        assert.equal(saved.firstKeptEntryId,tail);
+        assert.ok(bodies.every(body=>!body.includes('RAW-TAIL')&&!body.includes('Superseded')));
+        assert.ok(limits.every(limit=>limit===8192));
+        if(mode==='metered-whole'||mode==='metered-overflow'||mode==='metered-rewrite'){
+          for(const marker of ['Prior checkpoint','Old request',history,'Latest request',prefix,'separately retained','single current checkpoint'])
+            assert.ok(bodies[0]!.includes(marker),marker.slice(0,30));
+          if(mode==='metered-whole')assert.equal(bodies.length,1);
+          else if(mode==='metered-rewrite'){
+            assert.equal(bodies.length,2);
+            assert.match(bodies[1]!,/previous summary was truncated/);
+            assert.ok(bodies[1]!.includes(history)&&bodies[1]!.includes(prefix));
+          }
+          else{
+            assert.equal(bodies.length,4);
+            assert.match(bodies[1]!,/source fragment 1\/2/);
+            assert.match(bodies[2]!,/source fragment 2\/2/);
+            assert.match(bodies[3]!,/fragment-summaries/);
+            assert.ok(bodies[3]!.includes('Prior checkpoint'));
+          }
+        }else{
+          assert.match(bodies[0]!,/source fragment 1\/2/);
+          assert.ok(bodies.at(-1)!.includes(prefix));
+        }
+        assert.equal(saved.usage?.output,bodies.length-(mode==='metered-overflow'?1:0));
+        return;
+      }
       if(receipts){
         if(single||mode==='receipt-segments'||mode==='receipt-rewrite'){
           if(mode==='receipt-full')await runner.prompt('fixture');

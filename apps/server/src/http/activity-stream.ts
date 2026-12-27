@@ -113,7 +113,11 @@ class ActivityHub {
      if(this.recentRevision!==revision||available.some(c=>c.initial)){
        this.recent=[...new Set((await this.db.query(`SELECT metadata->>'turn_id' turn_id FROM ${table} WHERE ${column}=$1 AND metadata ? 'turn_id' ${allowed} ORDER BY id DESC LIMIT 500`,[id])).rows.map(r=>String(r.turn_id)))].slice(0,100);this.recentRevision=revision;
      }
-     const status=scope==='conversation'?JSON.stringify((await this.db.query(`SELECT status,left(error,4000) error FROM (SELECT status,error,created_at FROM conversation_runs WHERE conversation_id=$1 UNION ALL SELECT status,error,created_at FROM finding_retests WHERE conversation_id=$1) r ORDER BY created_at DESC LIMIT 1`,[id])).rows[0]??{status:'idle'}):'';
+     const status=scope==='conversation'?JSON.stringify((await this.db.query(`SELECT status,left(error,4000) error,interactive_run_id FROM (
+       SELECT status,error,created_at,CASE WHEN trigger_id IS NULL AND status IN ('queued','running') THEN id::text END AS interactive_run_id
+       FROM conversation_runs WHERE conversation_id=$1
+       UNION ALL SELECT status,error,created_at,NULL FROM finding_retests WHERE conversation_id=$1
+     ) r ORDER BY created_at DESC LIMIT 1`,[id])).rows[0]??{status:'idle'}):'';
      // Group equal cursors so 20 readers of one task issue one history query.
      const groups=new Map<number,StreamClient[]>();for(const c of available){const group=groups.get(c.cursor)??[];group.push(c);groups.set(c.cursor,group);}
      let batches=0;

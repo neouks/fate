@@ -1,4 +1,5 @@
 import {assertMcpAccess} from '../agent/mcp-access.js';
+import {compactionDisabled} from '../agent/context-policy.js';
 import {checkCommandGate,completeGateCalls,finishGateRuntime,withGateScope} from '../safety/command-gate.js';
 import {customToolUsageCatalog} from '../db/custom-tool-usage.js';
 import {seriesRuntimeToolPrompt} from '../agent/series-exact-prompts.js';
@@ -20,7 +21,14 @@ import { trackWorkspaceFileWrites } from '../pi/workspace-file-changes.js';
 import { lockTaskWorkspace } from '../db/task-workspace-lock.js';
 
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
-export async function configuredRole(db:Database,taskID:number,role:string,conversationID?:number,sessionKey?:string){
+export async function configuredRole(db:Database,taskID:number,role:string,conversationID?:number,sessionKey?:string,native=false){
+ if(native&&conversationID&&role==='pi'&&!taskID){
+  const row=(await db.query('SELECT pi_options,llm_profile_id,thinking_level FROM conversations WHERE id=$1',[conversationID])).rows[0]!;
+  const settings=row.pi_options as {mode:string}|null??await resolveRolePrompt(db,role);
+  const resolved=await resolveModelProfiles(db,0,role,{conversationID,profileID:Number(row.llm_profile_id)||undefined});
+  return {platform_policy:await platformPolicy(db,role),model:resolved.resolution,model_hash:digest(resolved.profiles),
+   prompt_source:'mode' in settings?settings.mode:settings.source,prompt_version:digest(settings),thinking_level:row.thinking_level};
+ }
  const agent=await db.platform().getAgentByKey(role);
  const prompt=await resolveRolePrompt(db,role);
  const tools=(await db.query('SELECT key,enabled,description,exec FROM tools WHERE agents ? $1 ORDER BY key',[role])).rows;
@@ -50,7 +58,15 @@ export async function createTrackedRunner(db:Database,taskID:number,role:string,
 async function createAdmittedRunner(db:Database,taskID:number,role:string,options:AgentRunnerOptions&{resourceLease:RuntimeResourceLease},conversationID:number|undefined,ownsResource:boolean){
  await options.resourceLease.beginInitialization(options.signal);
  options.signal?.throwIfAborted();
- const configured=await configuredRole(db,taskID,role,conversationID,options.intentID?`intent:${options.intentID}`:options.mainSegment!==undefined?`main:${options.mainSegment}`:undefined),id=randomUUID();
+ // Every role, including pooled independent sessions, shares the system switch.
+ const compactionEnabled=!await compactionDisabled(db);
+ options={...options,compactionSettings:{...options.compactionSettings,enabled:compactionEnabled},
+  allowCompaction:async()=>!await compactionDisabled(db)};
+ const policy=options.contextPolicy;
+ if(policy?.mode==='working_set')options={...options,contextPolicy:{...policy,
+  compactionSettings:{...policy.compactionSettings,enabled:compactionEnabled}}};
+ else if(policy)options={...options,contextPolicy:{...policy,compactionSettings:{enabled:compactionEnabled}}};
+ const configured=await configuredRole(db,taskID,role,conversationID,options.intentID?`intent:${options.intentID}`:options.mainSegment!==undefined?`main:${options.mainSegment}`:undefined,!!options.independent),id=randomUUID();
  if(options.nativeActivity&&!options.inMemory)options={...options,nativeActivityRuntime:id};
  if(options.mcpEntries?.length){
   const servers=await db.query('SELECT id,name FROM mcp_servers WHERE name=ANY($1::text[])',[options.mcpEntries.map(e=>e.name)]);
@@ -64,9 +80,9 @@ async function createAdmittedRunner(db:Database,taskID:number,role:string,option
    taskID, intentID: options.intentID, cwd: options.cwd, dataDir: path.dirname(options.agentDir),
   }) };
  }
- options={...options,...await prepareToolDeclarations(db,role,options)};
+ if(!options.independent)options={...options,...await prepareToolDeclarations(db,role,options)};
  const registrations = new Map(options.customTools?.map(tool => [tool.name, customToolRegistration(tool)]));
- const usageCatalog=await customToolUsageCatalog(db);
+ const usageCatalog=options.independent?[]:await customToolUsageCatalog(db);
  // A declaration may outlive a rename/delete-and-recreate. Attribute a direct
  // request to the registration that was loaded into this runner.
  for(const [key,registration_id] of registrations){
@@ -78,7 +94,7 @@ async function createAdmittedRunner(db:Database,taskID:number,role:string,option
  options.modelPolicy?.setScope?.({intentID:options.intentID,mainSegment:options.mainSegment,turnID:options.turnID});
  const controller=new AbortController();
  const signal=options.signal?AbortSignal.any([options.signal,controller.signal]):controller.signal;
- const effective={run_kind:options.runtimeKind??'agent',resource_reservation:{id:options.resourceLease.id,bytes:options.resourceLease.bytes,lane:options.resourceLease.lane},usage_scope:{intentID:options.intentID,mainSegment:options.mainSegment,turnID:options.turnID},goals_phase:options.goalsPhase,tool_declarations:'all_authorized',context_layout:options.contextLayout??'legacy',collaboration_policy:'blackboard-v1',platform_policy:configured.platform_policy,max_turns:options.maxTurns??null,max_duration_ms:options.maxDurationMs??null,wrapup_max_turns:options.maxWrapupTurns??null,
+ const effective={run_kind:options.runtimeKind??'agent',resource_reservation:{id:options.resourceLease.id,bytes:options.resourceLease.bytes,lane:options.resourceLease.lane},usage_scope:{intentID:options.intentID,mainSegment:options.mainSegment,turnID:options.turnID},goals_phase:options.goalsPhase,tool_declarations:'all_authorized',context_layout:options.independent?'pi-native':options.contextLayout??'legacy',collaboration_policy:options.independent?undefined:'blackboard-v1',platform_policy:configured.platform_policy,max_turns:options.maxTurns??null,max_duration_ms:options.maxDurationMs??null,wrapup_max_turns:options.maxWrapupTurns??null,
   model:configured.model,model_route:{provider:options.model.provider,id:options.model.id},streaming:options.streaming!==false,
   prompt_hash:digest(options.systemPrompt??''),tools:options.toolAllowlist??[],skills:options.allowedSkills??[],mcp:(options.mcpEntries??[]).map(e=>e.name)};
  const guard=options.guard;
@@ -209,7 +225,7 @@ export async function runtimeConfiguration(db:Database,scope:{taskID?:number;con
  for(const row of rows){
   const usage=(row.effective as {usage_scope?:{intentID?:number;mainSegment?:number}})?.usage_scope;
   const sessionKey=usage?.intentID?`intent:${usage.intentID}`:usage?.mainSegment!==undefined?`main:${usage.mainSegment}`:undefined;
-  const current=await configuredRole(db,Number(row.task_id)||0,String(row.role),Number(row.conversation_id)||undefined,sessionKey),before=row.configured as Record<string,unknown>;
+  const current=await configuredRole(db,Number(row.task_id)||0,String(row.role),Number(row.conversation_id)||undefined,sessionKey,(row.effective as {context_layout?:string}).context_layout==='pi-native'),before=row.configured as Record<string,unknown>;
   const changed=Object.keys(current).filter(key=>!['model','model_hash'].includes(key)&&JSON.stringify(current[key as keyof typeof current])!==JSON.stringify(before[key]));
   active.push({id:row.id,role:row.role,started_at:row.started_at,effective:row.effective,pending:changed.length?{changed_fields:changed,configuration:current,applies:'next_session'}:null});
  }

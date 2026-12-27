@@ -8,16 +8,13 @@ import { makeModelResolver } from "./pi/modelResolver.js";
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { buildModelSource } from "./pi/providerFromProfile.js";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { buildApp } from "./http/app.js";
 import { loadOrCreateJWTKey } from "./http/auth.js";
-import { openDatabase, type Database } from "./db/index.js";
+import { openDatabase } from "./db/index.js";
 import { startEgressGateway, type EgressGateway } from "./egress/index.js";
 import { configureAgentEnv } from "./agent/roles.js";
 import { postgresDSN, skillDir, redactDSN } from "./config/index.js";
-import { Engine, defaultEngineConfig, type ModelResolver } from "./engine/engine.js";
-import type { ModelSource } from "./agent/roles.js";
+import { Engine, defaultEngineConfig } from "./engine/engine.js";
 
 // Source and compiled entry points both sit one level below the package manifest.
 // Keep the product version separate from deployment dates and Git commit IDs.

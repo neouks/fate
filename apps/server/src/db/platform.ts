@@ -1,3 +1,4 @@
+import {readWindow,WINDOW_SETTING_PREFIX,windowSetting,type WindowReading} from '../pi/context-window.js';
 import {HINT_DESCRIPTION} from '../agent/priority-hints.js';
 import {prepareInitialDefaults,applyInitialDefaults} from './initial-defaults.js';
 import {applyBundledDefaults} from './bundled-defaults.js';
@@ -5,13 +6,12 @@ import {migrateFactToolDescription} from '../agent/series-incremental-migration.
 import {migrateWebAccess} from './web-access-migration.js';
 import { cleanupToolCatalog } from '../agent/tool-catalog-cleanup.js';
 import {migrateMergedTools} from '../agent/tool-merge-migration.js';
-import { toolIdentity } from '../agent/tool-registry.js';
+import { toolIdentity, TOOL_POLICY_VERSION } from '../agent/tool-registry.js';
 import {NATIVE_TOOL_CATALOG} from '../agent/native-tools.js';
 import {migrateGoalConstraintToolDescription} from '../agent/goals-series-migration.js';
 import {migrateDirectionToolDescriptions} from '../agent/direction-migration.js';
 import {migrateRetiredExplorationPolicy} from '../agent/retired-exploration-policy.js';
 import {migrateConvergenceToolDescriptions} from '../agent/planner-convergence-migration.js';
-import {TOOL_POLICY_VERSION,ACTIVE_ROLES} from '../agent/tool-registry.js';
 import {migrateConstraintProvenance} from './constraint-provenance.js';
 import {migrateGoalToolDescription} from '../agent/goals-migration.js';
 import {migrateConstraintToolDescriptions} from '../agent/constraint-migration.js';
@@ -58,6 +58,7 @@ export interface LLMProfile {
   ratePerSecond: number;
   ratePerMinute: number;
   contextWindowK: number;
+  detectedContextWindow?: WindowReading;
   thinkingType: string;
   reasoningEffort: string;
   isDefault: boolean;
@@ -239,6 +240,7 @@ const PROFILE_RETRY_COLS =
   `COALESCE(retry_stream_attempts,0) AS retry_stream_attempts,` +
   `COALESCE(retry_stream_interval_ms,0) AS retry_stream_interval_ms`;
 const PROFILE_COLS = "supports_images," +
+  `(SELECT value FROM settings WHERE key='${WINDOW_SETTING_PREFIX}'||llm_profiles.id::text) AS window_reading,` +
   `id,name,format,COALESCE(base_url,'') AS base_url,COALESCE(proxy,'') AS proxy,model,` +
   `COALESCE(api_key_hint,'') AS api_key_hint,` +
   `rate_per_second,rate_per_minute,context_window_k,COALESCE(reasoning_effort,'') AS reasoning_effort,is_default,` +
@@ -631,6 +633,7 @@ export class PlatformStore {
       ratePerSecond: Number(row["rate_per_second"] ?? 0),
       ratePerMinute: Number(row["rate_per_minute"] ?? 0),
       contextWindowK: Number(row["context_window_k"] ?? 0),
+      detectedContextWindow: readWindow(row.window_reading),
       supportsImages: row["supports_images"]===true,
       reasoningEffort: String(row["reasoning_effort"] ?? ""),
       isDefault: row["is_default"] === true,
@@ -700,7 +703,7 @@ export class PlatformStore {
     return this.db.transaction(async tx=>{
       // Blank keys retain the saved credential. Rename, priority and default
       // changes must not retry a known bad account.
-      const before=p.id?(await tx.query(`SELECT
+      const before=p.id?(await tx.query(`SELECT context_window_k,
         (format,model,base_url,proxy,api_key,session_header_key) IS DISTINCT FROM
         ($2::text,$3::text,NULLIF($4,''),NULLIF($5,''),COALESCE(NULLIF($6,''),api_key),$7::text) changed
         FROM llm_profiles WHERE id=$1 FOR NO KEY UPDATE`,
@@ -708,7 +711,11 @@ export class PlatformStore {
       if(p.id&&!before)throw new LLMProfileNotFoundError(p.id);
       // Acquire task locks before a profile rename takes a key-changing lock.
       // Concurrent task switches and failover can still check their foreign keys.
-      if(before?.changed)await profileRouteChanged(tx,p.id!);
+      if(before?.changed){
+        await profileRouteChanged(tx,p.id!);
+        await tx.query('DELETE FROM settings WHERE key=$1',[windowSetting(p.id!)]);
+      }
+      if(before&&p.contextWindowK===undefined)p.contextWindowK=Number(before.context_window_k);
       const id=await tx.platform().saveProfileBase(p);
       if(p.supportsImages!==undefined)await tx.query("UPDATE llm_profiles SET supports_images=$2 WHERE id=$1",[id,p.supportsImages]);
       return id;
@@ -778,27 +785,25 @@ export class PlatformStore {
 
   /** 设为全局默认（单默认不变式；事务内两步）。 */
   async setActiveProfile(id: number): Promise<void> {
-    const client = await this.db.pool.connect();
-    try {
-      await client.query("BEGIN");
-      await client.query(`UPDATE llm_profiles SET is_default=false WHERE is_default`);
-      const res = await client.query(`UPDATE llm_profiles SET is_default=true WHERE id=$1`, [id]);
-      if ((res.rowCount ?? 0) !== 1) throw new LLMProfileNotFoundError(id);
-      await client.query("COMMIT");
-    } catch (err) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      throw err;
-    } finally {
-      client.release();
-    }
+    await this.db.transaction(async tx=>{
+      await tx.query('UPDATE llm_profiles SET is_default=false WHERE is_default');
+      const res=await tx.query('UPDATE llm_profiles SET is_default=true WHERE id=$1',[id]);
+      if((res.rowCount??0)!==1)throw new LLMProfileNotFoundError(id);
+    });
   }
 
   /** 删除非激活 profile；激活中的拒绝（先激活别的）。 */
   async deleteProfile(id: number): Promise<void> {
-    const cur = await this.db.query<{ is_default: boolean }>(`SELECT is_default FROM llm_profiles WHERE id=$1`, [id]);
-    if (cur.rows.length === 0) throw new LLMProfileNotFoundError(id);
-    if (cur.rows[0]!.is_default) throw new ActiveLLMProfileDeleteError();
-    await this.db.query(`DELETE FROM llm_profiles WHERE id=$1`, [id]);
+    await this.db.transaction(async tx => {
+      // Serialize with activation so the default cannot change between check and delete.
+      const { rows } = await tx.query<{ is_default: boolean }>(
+        'SELECT is_default FROM llm_profiles WHERE id=$1 FOR UPDATE', [id],
+      );
+      if (!rows[0]) throw new LLMProfileNotFoundError(id);
+      if (rows[0].is_default) throw new ActiveLLMProfileDeleteError();
+      await tx.query('DELETE FROM llm_profiles WHERE id=$1', [id]);
+      await tx.query('DELETE FROM settings WHERE key=$1', [windowSetting(id)]);
+    });
   }
 }
 
@@ -819,7 +824,7 @@ interface BuiltinAgent {
 const BUILTIN_AGENTS: BuiltinAgent[] = [
   {
     key: "pi", role: "assistant",
-    desc: "极简 PI 原生助手：默认无系统提示词，仅授权 read、bash、write、edit、grep、find、ls 基础工具。",
+    desc: "独立 PI 对话默认使用原生提示词和获授权的基础工具，支持项目目录与对话分支。",
     vars: [], interactiveShell: false, runSeconds: null,
   },
   {
@@ -858,7 +863,7 @@ const BUILTIN_AGENTS: BuiltinAgent[] = [
       { name: "ProxyAddr", description: "记录代理地址(驱动 if 双文案)", example: "127.0.0.1:8080", source: "runtime" },
       { name: "WorkerName", description: "worker 自我标识(可选)", example: "worker-1", source: "runtime" },
     ],
-    interactiveShell: false, runSeconds: 2400,
+    interactiveShell: false, runSeconds: null,
   },
   // Auto:内置「平台操作」agent。不参与渗透编排循环,经对话页驱动,用工具操作平台。
   {
@@ -936,6 +941,7 @@ export async function seedBuiltins(db: Database): Promise<void> {
    ['get_search_content','pi-web-access 内容续读',['worker','planner','mainagent']],
    ...['shell_open','shell_send','shell_read','shell_close','shell_list'].map(key=>[key,'当前 PI 执行会话的交互终端',['worker','planner','mainagent']] as [string,string,string[]]),
    ['add_hint',HINT_DESCRIPTION,['mainagent','planner','auto']],
+   ['complete_auto_task','自动场景由 Planner 提交完成决定',['planner']],
    ['context_search','检索授权探索节点、执行结果与冷图原文',['worker','planner','mainagent','pentest','auto','goals','reporter']],
    ['context_get','按稳定引用分页读取节点详情与血缘',['worker','planner','mainagent','pentest','auto','goals','reporter']],
    ['dictionary_lookup','按分类分页查询用户维护的测试字典',['worker','planner']],

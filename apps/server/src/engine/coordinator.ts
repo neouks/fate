@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {retryExhaustedChain} from '../db/task-model-chain.js';
 import type {Database} from '../db/index.js';
 import {globalWorkerLimit,parseGlobalWorkerLimit} from './worker-capacity.js';
+import {reconcileTaskPause} from './pause-control.js';
 const ADMISSION_LOCK=4_200_000_001, WORKER_LOCK=4_200_000_002;
 export async function executionSnapshots(db:Database){
   const [workerSetting,global_limit,rows]=await Promise.all([
@@ -43,12 +44,15 @@ export class Coordinator {
   constructor(private db:Database,private defaultWorkers:number){}
   async workers(db=this.db){const value=await db.platform().getSetting('workers');return Math.min(128,Math.max(1,Number(value)||this.defaultWorkers));}
   /** Caller holds the global admission lock before task/node locks. */
-  async admit(tx:Database,taskID:number,bootstrap=false){
+  async admit(tx:Database,taskID:number,mode:'start'|'bootstrap'|'resume'='start'){
+    const bootstrap=mode==='bootstrap';
     await tx.query('SELECT pg_advisory_xact_lock($1)',[ADMISSION_LOCK]);
     const task=(await tx.query('SELECT * FROM tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL FOR UPDATE',[taskID])).rows[0];
     if(!task)throw Object.assign(new Error('task not found'),{statusCode:404});
     if(task.paused&&(await tx.query("SELECT 1 FROM runtime_task_commands WHERE task_id=$1 AND command='pause' AND status='pending'",[taskID])).rowCount)
       throw Object.assign(new Error('暂停尚未确认，暂不能恢复任务'),{statusCode:409});
+    if(task.paused && task.status==='running')
+      await reconcileTaskPause(tx,taskID,Number(task.exploration_id),mode==='resume');
     const reopening=['done','failed','timeout'].includes(String(task.status));
     // Reopening is an explicit user action. Old accepted goals must not cancel
     // the new work (especially OR), nor restart autonomous exploration.

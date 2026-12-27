@@ -1,8 +1,9 @@
+import {automaticWindow,MAX_CONTEXT_K,type WindowReading} from './context-window.js';
 /** Shared save/preview/request policy. No credentials or model calls. */
 export interface ProfilePolicyInput {
   model: string; format?: string; thinkingType?: string; reasoningEffort?: string;
   contextWindowK: number; maxTokens: number; maxTokensField?: string;
-  detectedMaxTokens?: number;
+  detectedMaxTokens?: number; detectedContextWindow?: WindowReading;
   ratePerSecond?: number; ratePerMinute?: number; sessionHeaderKey?: string; proxy?: string;
 }
 export const isDeepSeekHybrid = (model: string) => /^deepseek-(?:flash|v4(?:\.1)?-(?:flash|pro))$/i.test(model.trim());
@@ -38,12 +39,13 @@ export function profilePolicy(p: ProfilePolicyInput) {
   const capability=(p.detectedMaxTokens??0)>0?p.detectedMaxTokens!:null;
   const outputCeiling=p.maxTokens>0?Math.min(p.maxTokens,capability??p.maxTokens):capability;
   // A catalogue capability is a ceiling, never a business output budget.
-  const contextWindow=p.contextWindowK > 0 ? p.contextWindowK * 1000 : 128_000;
+  const automatic=automaticWindow(p.model,p.detectedContextWindow);
+  const contextWindow=p.contextWindowK>0?p.contextWindowK*1000:automatic.tokens;
   // Reasoning and visible output share the provider's completion allowance.
   // An automatic reasoning profile needs room for both; explicit caps still win.
   const defaultBudget=p.maxTokens>0?p.maxTokens:level==='off'?8192:Math.min(32768,Math.floor(contextWindow/4));
   return {version:'profile-v3', deepseek, mode, effort, level:level as 'off'|'minimal'|'low'|'medium'|'high'|'xhigh',
-    contextWindow,
+    contextWindow,contextWindowSource:p.contextWindowK>0?'custom':automatic.source,automaticWindow:automatic,
     outputLimit:Math.min(defaultBudget,outputCeiling??defaultBudget),outputCeiling,
     application:'next_session', rateScope:'profile', legacyThinking:legacy};
 }
@@ -53,7 +55,7 @@ export function validateProfilePolicy(p: ProfilePolicyInput) {
   if (!['','enabled','disabled',...efforts].includes(p.thinkingType ?? '')) bad('无效的思考开关');
   if (!efforts.includes(p.reasoningEffort ?? '')) bad('无效的思考强度');
   if (!isDeepSeekHybrid(p.model) && ['max','ultra'].includes(p.reasoningEffort ?? '')) bad('此通用模型适配不支持 max/ultra，请使用 xhigh 或供应商支持的档位');
-  for (const [key,value,max] of [['上下文窗口',p.contextWindowK,1000],['输出上限',p.maxTokens,isDeepSeekHybrid(p.model)?131072:1_000_000],['每秒请求数',p.ratePerSecond??0,1_000_000],['每分钟请求数',p.ratePerMinute??0,1_000_000]] as const) {
+  for (const [key,value,max] of [['上下文窗口',p.contextWindowK,MAX_CONTEXT_K],['输出上限',p.maxTokens,isDeepSeekHybrid(p.model)?131072:1_000_000],['每秒请求数',p.ratePerSecond??0,1_000_000],['每分钟请求数',p.ratePerMinute??0,1_000_000]] as const) {
     if (!Number.isFinite(value) || value < 0 || value > max || (key !== '每秒请求数' && key !== '每分钟请求数' && !Number.isInteger(value))) bad(`${key} 必须在 0–${max} 范围内`);
   }
   if (p.contextWindowK > 0 && p.maxTokens > p.contextWindowK*1000) bad('输出上限不能超过上下文窗口');

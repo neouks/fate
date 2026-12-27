@@ -10,6 +10,7 @@ test('classify worker stops by stage, separately from normal lifecycle decisions
     ['HTTP 429 insufficient_quota','model_quota'],['余额不足','model_quota'],
     ['Worker 模型配置不可用','model_config'],['invalid_api_key','model_auth'],
     ['HTTP 429 Too many requests','model_rate_limit'],['模型响应达到输出上限，返回内容可能不完整','model_output_limit'],
+    ['模型输入超出上下文窗口或请求大小限制。Please reduce the output token limit','model_context_limit'],
     ['maximum context length exceeded','model_context_limit'],['ETIMEDOUT','model_timeout'],
     ['ECONNRESET','model_connection_error'],['EPERM: open','host_error'],['用量保存暂不可用：失败','usage_storage_error'],
     ['会话压缩失败：摘要模型请求失败。timed out','compaction_timeout'],

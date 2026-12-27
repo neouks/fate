@@ -1,3 +1,5 @@
+import {isContextOverflow,type AssistantMessage} from '@earendil-works/pi-ai';
+
 /** Keep provider diagnostics bounded and safe for durable activity previews. */
 export function diagnosticText(value:unknown){
   return (value instanceof Error?value.message:String(value??''))
@@ -15,4 +17,25 @@ export function outputLimitDiagnostic(message:{usage:{output:number;reasoning?:n
 }
 
 export class ModelResponseError extends Error {}
+export class ContextLimitError extends ModelResponseError {}
+
+/** A successful reply is usable even if the configured window underestimates the provider. */
+export function contextLimitReached(message:AssistantMessage,window:number){
+  if(message.stopReason==='length'){
+    if(message.content.some(part=>part.type==='toolCall'||part.type==='text'&&part.text.trim()))return false;
+    const {input,cacheRead,cacheWrite,output}=message.usage;
+    return isContextOverflow(message,window)||
+      (window>0&&output===0&&cacheWrite>0&&input+cacheRead+cacheWrite>=window*0.99);
+  }
+  if(message.stopReason!=='error')return false;
+  const detail=message.errorMessage??'';
+  if(/(?:^|\bHTTP(?:\/[\d.]+)?\s*|\bstatus(?:Code)?[\s"':=]*)429\b|rate[_ -]?limit|too many requests|insufficient_quota|额度不足|限流/i.test(detail))return false;
+  return isContextOverflow(message)||/context_length_exceeded|maximum context length exceeded|超出上下文窗口|上下文长度超限/i.test(detail);
+}
+
+export function contextLimitDiagnostic(message:AssistantMessage,window:number){
+  const input=message.usage.input+message.usage.cacheRead+message.usage.cacheWrite;
+  const usage=input>0?'，本次输入 '+input+' token（含缓存）':'';
+  return '模型输入超出上下文窗口或请求大小限制（配置窗口 '+window+' token'+usage+'）。请核对请求大小，切换到更大窗口的模型，或允许压缩后再试。';
+}
 export const isRequestTimeout=(message:string)=>/\b(?:ETIMEDOUT|ESOCKETTIMEDOUT|UND_ERR_\w*TIMEOUT|TimeoutError|time(?:d\s*)?out)\b|请求超时|连接超时|响应超时/i.test(message);
