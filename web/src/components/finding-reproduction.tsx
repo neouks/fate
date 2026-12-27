@@ -34,13 +34,13 @@ export function FindingReproductionPanel({finding,contextTask,readOnly,onChanged
   const value=sections?.discovery?.[key];
   return value?.trim()?<section className="task-finding-section" key={key}><h2>{label}</h2><p>{value}</p></section>:null;
  });
- const actions=!readOnly&&<Button variant="outline" disabled={busy||running} onClick={()=>void act(()=>http(base+"/analyze"+q,{method:"POST"}))}>{finding.report?.trim() || sections ? "重新生成报告" : "生成报告"}</Button>;
+ const actions=!readOnly&&<Button variant="outline" disabled={busy||running} onClick={()=>void act(()=>http(base+"/analyze"+q,{method:"POST"}))}>{finding.report?.trim() ? "重新生成报告" : "生成报告"}</Button>;
  const sectionList=(values: string[]) => <ul className="list-inside list-disc">{values.map((value,i)=><li key={i}>{value}</li>)}</ul>;
  const contents=<>
 
  {error&&<Alert><AlertDescription>{error}<Button variant="ghost" onClick={()=>void act(load)}>重试</Button></AlertDescription></Alert>}
  {data?.job&&jobStatus!=="incomplete"&&<Alert><AlertDescription>{({queued:"排队等待 Reporter",running:"Reporter 正在读取证据、整理报告并保存",completed:"完整报告已保存",stale:"报告依据已更新",failed:"报告整理失败，请查看原因后重新生成",stopped:"报告整理已停止"} as Record<string,string>)[jobStatus??""]??"正在准备报告"}{data.job.error&&`：${data.job.error}`}</AlertDescription></Alert>}
- {stepIssues.has(null)&&<Alert><AlertDescription>{stepIssues.get(null)}</AlertDescription></Alert>}
+ {Boolean(repro?.steps.length)&&stepIssues.has(null)&&<Alert><AlertDescription>{stepIssues.get(null)}</AlertDescription></Alert>}
  {data&&<FindingTraffic key={base+q} base={base} contextTask={contextTask} task={finding.source_task_id??finding.task_id??contextTask} bindings={traffic}
   used={new Set(repro?.steps.flatMap(step=>step.traffic_id?[step.traffic_id]:[])??[])}
   version={data.evidence_version} readOnly={readOnly} busy={busy||running} mutate={act}/>}
@@ -53,7 +53,7 @@ export function FindingReproductionPanel({finding,contextTask,readOnly,onChanged
  <Packet label="请求 / 命令" value={step.request} partial={step.truncated||stepIssues.has(step.id)||(step.request_excerpted??step.packet_download)} task={packetTask} trafficId={step.verified?step.traffic_id:undefined} side="request" complete={captures.get(step.traffic_id??"")?.request==="complete"||step.packet_state==="complete"}/>
  <Packet label="响应 / 输出" value={step.response} partial={step.response_excerpted||step.truncated||stepIssues.has(step.id)||step.packet_download} task={packetTask} trafficId={step.verified?step.traffic_id:undefined} side="response" complete={captures.get(step.traffic_id??"")?.response==="complete"||step.packet_state==="complete"}/>
  <Images images={data?.images.filter(im=>im.step_id===step.id)??[]} base={base} q={q} disabled={busy||readOnly} mutate={fn=>act(fn)}/>
- </React.Fragment>)}{!sections?.discovery&&repro.provenance&&<p>发现来源：{repro.provenance}</p>}</>:<Alert><AlertDescription>尚未整理复现过程。{readOnly ? "" : "可按需调用 Reporter 整理已保存的证据。"}</AlertDescription></Alert>}
+ </React.Fragment>)}{!sections?.discovery&&repro.provenance&&<p>发现来源：{repro.provenance}</p>}</>:null}
  <Images images={data?.images.filter(im=>!im.step_id||!repro?.steps.some(s=>s.id===im.step_id))??[]} base={base} q={q} disabled={busy||readOnly} mutate={fn=>act(fn)}/>
  {!workspace&&sections?.impact.length ? <><h3>具体影响</h3>{sectionList(sections.impact)}</> : null}
  {!workspace&&sections?.remediation.length ? <><h3>修复建议</h3>{sectionList(sections.remediation)}</> : null}

@@ -1,11 +1,37 @@
 "use client";
-import { createContext, type ReactNode, useState } from "react";
+import { ArrowUp } from "lucide-react";
+import { createContext, type ComponentProps, type ReactNode, useState } from "react";
 
-import { InputGroup, InputGroupAddon } from "@/components/ui/input-group";
+import { InputGroup, InputGroupAddon, InputGroupButton } from "@/components/ui/input-group";
+import { Spinner } from "@/components/ui/spinner";
 
 export const ComposerBusyContext = createContext<((busy: boolean) => void) | null>(null);
 
-/** Shared input surface for task roles; each role retains its delivery semantics. */
+export function ComposerSendButton({
+  label,
+  sending,
+  steer = false,
+  ...props
+}: Pick<ComponentProps<typeof InputGroupButton>, "type" | "onClick" | "disabled"> & {
+  label: string;
+  sending: boolean;
+  steer?: boolean;
+}) {
+  return (
+    <InputGroupButton
+      {...props}
+      className="composer-send"
+      size={steer ? "sm" : "icon-sm"}
+      title={label}
+      aria-label={label}
+      aria-busy={sending}
+    >
+      {sending ? <Spinner /> : <ArrowUp aria-hidden="true" />}
+      {steer && "纠偏"}
+    </InputGroupButton>
+  );
+}
+
 export function ConversationComposer({
   editor,
   actions,
@@ -22,20 +48,31 @@ export function ConversationComposer({
   leading?: ReactNode;
 }) {
   const [compacting, setCompacting] = useState(false);
+  const controls = (leading != null || footer != null) && (
+    <div className="conversation-composer-footer">
+      {leading}
+      {footer}
+    </div>
+  );
   return (
     <ComposerBusyContext value={setCompacting}>
-      <div className="conversation-composer task-composer" data-compacting={compacting}>
-        {attachments}
-        <InputGroup className="h-auto min-h-14 has-disabled:opacity-100" inert={compacting}>
-          {editor}
-          {actions && <InputGroupAddon align="inline-end">{actions}</InputGroupAddon>}
-        </InputGroup>
-        {footer && (
-          <div className="conversation-composer-footer">
-            {leading}
-            {footer}
-          </div>
-        )}
+      <div className="conversation-composer" data-compacting={compacting}>
+        {editor ? (
+          <InputGroup className="composer-surface h-auto has-disabled:opacity-100">
+            {attachments}
+            <div className="composer-editor" inert={compacting}>
+              {editor}
+            </div>
+            <InputGroupAddon align="block-end" className="composer-toolbar">
+              {controls}
+              {actions && (
+                <div className="composer-actions" inert={compacting}>
+                  {actions}
+                </div>
+              )}
+            </InputGroupAddon>
+          </InputGroup>
+        ) : controls}
         {notice && <div className="conversation-composer-notice">{notice}</div>}
       </div>
     </ComposerBusyContext>

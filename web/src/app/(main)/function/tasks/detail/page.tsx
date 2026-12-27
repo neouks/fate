@@ -149,7 +149,7 @@ function TaskHeaderModel({task,profiles,onUpdated}:{task:Task;profiles:LLMProfil
   }
   return <div className="task-header-model min-w-0" title={error||"本任务的模型配置；对 Planner、Worker 和 Main Agent 生效"}>
     <ModelPicker profiles={profiles} value={selected||"default"} resolved={resolved} ariaLabel="任务模型"
-      placeholder={error?"模型暂不可用":"选择模型"} showProfileName taskHeader side="bottom"
+      placeholder={error?"模型暂不可用":"选择模型"} showProfileName side="bottom"
       disabled={busy} onChange={value=>void change(value)} />
   </div>;
 }
@@ -159,7 +159,6 @@ function TaskDetailInner() {
   const searchParams = useSearchParams();
   const id = searchParams.get("id") ?? "";
   const [task, setTask] = React.useState<Task | null>(null);
-  const [paused, setPaused] = React.useState(false);
   const [loaded, setLoaded] = React.useState(false);
   const { view: tab, explore, panel, section } = taskNavigation(searchParams);
   const tabNav = React.useRef<HTMLElement>(null);
@@ -233,7 +232,6 @@ function TaskDetailInner() {
         if (taskLoadInFlight.current !== request) return;
         const merged = mergeTaskStats(value, latestStats.current);
         setTask(merged);
-        setPaused(merged.paused ?? false);
         setLoaded(true);
       })
       .catch(() => {
@@ -345,7 +343,6 @@ function TaskDetailInner() {
   if (archiveLifecycleEligible && task.archive_blocked_by_task_id) {
     archiveDisabledReason = `任务被未归档任务 #${task.archive_blocked_by_task_id} 直接继承，请先归档依赖任务`;
   }
-  const engineMode = paused ? "paused" : (task.engine_mode ?? "idle");
   let controlVariant: "default" | "secondary" | "outline" = "outline";
   let controlIcon = <PauseIcon data-icon="inline-start" />;
   let controlLabel = "暂停";

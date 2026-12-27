@@ -47,7 +47,7 @@ export const sidebarItems: NavGroup[] = [
   {
     label: "会话与运行",
     items: [
-      { title: "独立会话", url: "/chat", icon: MessageSquare },
+      { title: "独立对话", url: "/chat", icon: MessageSquare },
       { title: "服务器交互", url: "/function/servers", icon: Terminal },
       { title: "LLM 录制", url: "/function/llm-records", icon: Radio },
     ],

@@ -1,7 +1,7 @@
 "use client";
 import {memo} from 'react';
 import {Bar,BarChart,CartesianGrid,XAxis,YAxis} from 'recharts';
-import {ChartContainer,ChartTooltip,ChartTooltipContent,type ChartConfig} from '@/components/ui/chart';
+import {ChartContainer,ChartTooltip,ChartTooltipContent} from '@/components/ui/chart';
 import {formatTokenCount} from '@/lib/token-usage';
 import {dailyTrendConfig} from './token-chart-config';
 export default memo(function TokenTrend({data}:{data:Array<{date:string;input:number;cacheRead:number;output:number;incomplete:boolean}>}){

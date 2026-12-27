@@ -4,7 +4,7 @@ import * as React from "react";
 import { AgentPromptTemplateLibrary } from "@/components/agent-prompt-template-library";
 import { useSettingsPanelActive } from "@/components/system-settings/panel-scope";
 import { toast } from "sonner";
-import { EyeIcon, GitCompareIcon, InfoIcon, PencilIcon, RotateCcwIcon, SaveIcon, Trash2Icon, XIcon } from "lucide-react";
+import { EyeIcon, GitCompareIcon, PencilIcon, RotateCcwIcon, SaveIcon, Trash2Icon, XIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -44,7 +44,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
 
   const [prompt, setPrompt] = React.useState("");
   const [maxTurns, setMaxTurns] = React.useState("0");
-  const [runSecs, setRunSecs] = React.useState(agentKey === "worker" ? "2400" : "600");
+  const [runSecs, setRunSecs] = React.useState(agentKey === "worker" ? "1200" : "600");
   // "" = 跟随(未绑定)；否则为 profile id 字符串
   const [llmProfileId, setLlmProfileId] = React.useState("");
   const [llmProfiles, setLlmProfiles] = React.useState<NonNullable<AgentDetail["llm_profiles"]>>([]);
@@ -70,7 +70,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
         setVariables(d.variables ?? []);
         setVersions(d.versions ?? []);
         setMaxTurns(String(d.agent?.max_turns ?? 0));
-        setRunSecs(String(d.agent?.run_seconds ?? (agentKey === "worker" ? 2400 : 600)));
+        setRunSecs(String(d.agent?.run_seconds ?? (agentKey === "worker" ? 1200 : 600)));
         setLlmProfileId(d.agent?.llm_profile_id != null ? String(d.agent.llm_profile_id) : "");
         setLlmProfiles(d.llm_profiles ?? []);
         setWrapup(d.wrapup_prompt ?? "");

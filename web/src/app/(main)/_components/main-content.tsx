@@ -23,7 +23,7 @@ function isFullBleed(pathname: string) {
     }
   })();
   const normalized = p.length > 1 ? p.replace(/\/+$/, "") : p;
-  return normalized === "/function/tasks/detail" || normalized === "/chat";
+  return normalized === "/function/tasks/detail";
 }
 
 export function MainContent({ children }: { children: ReactNode }) {

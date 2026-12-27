@@ -1,4 +1,4 @@
-export type MessageSearchScope = { task: string; session: string } | { conversation: string } | Record<string, never>;
+export type MessageSearchScope = { task: string; session: string } | { conversation: string } | { scope: "independent" } | Record<string, never>;
 export interface MessageSearchHit {
   key: string;
   source: "task" | "conversation";

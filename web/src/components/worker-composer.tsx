@@ -2,11 +2,10 @@
 
 import * as React from "react";
 
-import { ArrowRightIcon } from "lucide-react";
+import { CheckCircle2, CircleAlert, Info, LockKeyhole } from "lucide-react";
 
-import { ConversationComposer } from "@/components/conversation-composer";
-import { InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
-import { Spinner } from "@/components/ui/spinner";
+import { ComposerSendButton, ConversationComposer } from "@/components/conversation-composer";
+import { InputGroupTextarea } from "@/components/ui/input-group";
 import { useWorkspaceState } from "@/hooks/use-workspace-state";
 import { api } from "@/lib/api";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
@@ -32,6 +31,12 @@ export function WorkerComposer({
   const sendMode = useChatSendMode(),
     id = React.useId();
   const tooLong = Array.from(text).length > 4000;
+  const compact = Boolean(disabledReason && !text);
+  const warning = tooLong ? "消息最多 4000 字符。" : error;
+  const message = disabledReason ?? (warning || receipt || "发送后将中断当前调用，待停止后按新消息继续。");
+  const feedback = (warning && CircleAlert) || (receipt && CheckCircle2) || Info;
+  const StatusIcon = disabledReason ? LockKeyhole : feedback;
+
   async function send() {
     if (disabledReason || pending.current || !text.trim() || tooLong) return;
     pending.current = true;
@@ -54,7 +59,8 @@ export function WorkerComposer({
   }
   return (
     <form
-      className="shrink-0"
+      className="worker-composer min-w-0 shrink-0"
+      data-compact={compact || undefined}
       onSubmit={(e) => {
         e.preventDefault();
         void send();
@@ -63,51 +69,50 @@ export function WorkerComposer({
     >
       <ConversationComposer
         editor={
-          <InputGroupTextarea
-            id={id}
-            value={text}
-            rows={2}
-            className="max-h-36"
-            disabled={!!disabledReason || sending}
-            aria-label={`对话 Worker #${intentId}`}
-            aria-describedby={`${id}-help`}
-            aria-invalid={!!error || tooLong}
-            placeholder="补充信息或调整当前意图的执行方式…"
-            onChange={(e) => {
-              setText(e.target.value);
-              setError("");
-              setReceipt("");
-            }}
-            onKeyDown={(e) => {
-              if (shouldSubmitOnKey(e, sendMode)) {
-                e.preventDefault();
-                void send();
-              }
-            }}
-          />
+          !compact && (
+            <InputGroupTextarea
+              id={id}
+              value={text}
+              rows={1}
+              disabled={!!disabledReason || sending}
+              aria-label={`对话 Worker #${intentId}`}
+              aria-describedby={`${id}-help`}
+              aria-invalid={!!error || tooLong}
+              placeholder="补充信息或调整当前意图的执行方式…"
+              onChange={(e) => {
+                setText(e.target.value);
+                setError("");
+                setReceipt("");
+              }}
+              onKeyDown={(e) => {
+                if (shouldSubmitOnKey(e, sendMode)) {
+                  e.preventDefault();
+                  void send();
+                }
+              }}
+            />
+          )
         }
         actions={
-          <InputGroupButton
+          <ComposerSendButton
             type="submit"
-            className="composer-send ml-auto"
+            label="发送给 Worker"
+            sending={sending}
             disabled={!!disabledReason || sending || !text.trim() || tooLong}
-            aria-label="发送给 Worker"
+          />
+        }
+        leading={
+          <p
+            id={`${id}-help`}
+            className="worker-composer-status"
+            data-error={(!disabledReason && !!warning) || undefined}
+            role={!disabledReason && warning ? "alert" : "status"}
           >
-            {sending ? <Spinner data-icon="inline-start" /> : <ArrowRightIcon data-icon="inline-start" />}发送
-          </InputGroupButton>
+            <StatusIcon aria-hidden="true" />
+            <span>{message}</span>
+          </p>
         }
         footer={footer?.(text)}
-        notice={
-          <>
-            <p id={`${id}-help`}>{disabledReason ?? "发送后立即中断当前调用，确认停止后按消息继续。"}</p>
-            {(error || tooLong) && (
-              <p role="alert" className="text-destructive">
-                {tooLong ? "消息最多 4000 字符。" : error}
-              </p>
-            )}
-            {receipt && <p role="status">{receipt}</p>}
-          </>
-        }
       />
     </form>
   );

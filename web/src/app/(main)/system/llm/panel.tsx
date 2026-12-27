@@ -29,7 +29,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
-import type { LLMPoolStatus, LLMProfile, LLMRetryOverride } from "@/lib/types";
+import type { AutomaticWindow, LLMPoolStatus, LLMProfile, LLMRetryOverride } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { ProfileRetryFields, RetryPolicyPanel, ZERO_OVERRIDE } from "./_components/retry";
@@ -38,6 +38,7 @@ import { ProfileRetryFields, RetryPolicyPanel, ZERO_OVERRIDE } from "./_componen
 // 各自单独设置——有些接口没有 thinking 字段、只靠强度参数就能激活思考，故需解耦。
 // 存库空字符串 = 该字段【不发送】；Radix Select 不接受空 value，故 UI 用 "none"
 // 哨兵表示不发送，存取时与 "" 互转（NONE / fromStore / toStore）。
+const WINDOW_SOURCES = { custom: "自定义", provider: "服务商回执", metadata: "模型元数据", catalog: "PI 目录估值", default: "平台默认" };
 const NONE = "none";
 const fromStore = (v?: string) => (v ? v : NONE);
 const toStore = (v: string) => (v === NONE ? "" : v);
@@ -316,7 +317,7 @@ function ProfileSheet({
   const [keyHint, setKeyHint] = React.useState("");
   const [rps, setRps] = React.useState("0");
   const [rpm, setRpm] = React.useState("0");
-  const [cw, setCw] = React.useState("0"); // 0=128K
+  const [cw, setCw] = React.useState("0"); // 0 自动识别
   const [thinkingType, setThinkingType] = React.useState(NONE);
   const [effort, setEffort] = React.useState(NONE);
   const [priority, setPriority] = React.useState("0"); // 候补顺位;越大越先
@@ -325,7 +326,7 @@ function ProfileSheet({
   const [streaming, setStreaming] = React.useState(true); // true=流式(默认);false=非流式
   const [maxTokens, setMaxTokens] = React.useState("0"); // 0 使用平台默认预算，检测值仅作能力上限。
   const [tokenMode, setTokenMode] = React.useState<'default' | 'custom'>('default');
-  const [detection, setDetection] = React.useState<{key: string; value: number | null; source?: string; error?: string} | null>(null);
+  const [detection, setDetection] = React.useState<{key: string; value: number | null; window?: AutomaticWindow; source?: string; error?: string} | null>(null);
   const [detecting, setDetecting] = React.useState(false);
   const [detectNonce, setDetectNonce] = React.useState(0);
   const [maxTokensField, setMaxTokensField] = React.useState(NONE); // 上限用哪个字段名;NONE=max_tokens
@@ -361,6 +362,7 @@ function ProfileSheet({
     setMaxTokens(String(profile?.max_tokens ?? 0));
     setTokenMode((profile?.max_tokens ?? 0) > 0 ? 'custom' : 'default');
     setDetection(null);
+    setDetectNonce(0);
     setMaxTokensField(fromStore(profile?.max_tokens_field));
     setSessionHeaderKey(profile?.session_header_key ?? "");
     setRetry(profile?.retry ?? ZERO_OVERRIDE);
@@ -380,10 +382,15 @@ function ProfileSheet({
   const profileId = profile ? Number(profile.id) : undefined;
   const detectionKey = JSON.stringify([format, model.trim(), baseUrl, proxy.trim(), apiKey.trim(), profileId]);
   const activeDetection = detection?.key === detectionKey ? detection : null;
-  const cachedMaxTokens = (profile && profile.model === model.trim() && profile.format === format &&
-    (profile.base_url ?? '') === baseUrl && (profile.proxy ?? '') === proxy.trim() && !apiKey.trim()
-    ? profile.detected_max_tokens || 0 : 0);
-  const detectedMaxTokens = activeDetection ? activeDetection.error ? cachedMaxTokens : activeDetection.value ?? 0 : cachedMaxTokens;
+  const sameProfile = profile && profile.model === model.trim() && profile.format === format &&
+    (profile.base_url ?? '') === baseUrl && (profile.proxy ?? '') === proxy.trim() && !apiKey.trim();
+  const cachedMaxTokens = sameProfile ? profile.detected_max_tokens || 0 : 0;
+  const detectedMaxTokens = activeDetection?.value ?? cachedMaxTokens;
+  const automatic = activeDetection?.window ?? (sameProfile ? profile.effective?.automaticWindow : undefined);
+  const previewReading = automatic && (automatic.source === 'provider' || automatic.source === 'metadata')
+    ? automatic.tokens : undefined;
+  const customWindow = Number(cw) > 0;
+  const invalidWindow = !Number.isSafeInteger(Number(cw)) || Number(cw) < 0 || Number(cw) > 16777;
 
   React.useEffect(() => {
     if (!open || !model.trim() || !baseUrl.trim()) { setDetecting(false); return; }
@@ -392,8 +399,8 @@ function ProfileSheet({
       setDetecting(true);
       try {
         const result = await api.detectLLMOutputLimit({format, model: model.trim(), base_url: baseUrl,
-          api_key: apiKey.trim(), proxy: proxy.trim(), profile_id: profileId});
-        if (!cancelled) setDetection({key: detectionKey, value: result.max_tokens, source: result.source,
+          api_key: apiKey.trim(), proxy: proxy.trim(), profile_id: profileId, refresh: detectNonce > 0});
+        if (!cancelled) setDetection({key: detectionKey, value: result.max_tokens, window: result.automatic_window, source: result.source,
           error: result.ok ? undefined : result.error});
       } catch (error) {
         if (!cancelled) setDetection({key: detectionKey, value: null, error: (error as Error).message});
@@ -426,9 +433,9 @@ function ProfileSheet({
 
   async function previewConfiguration() {
     try {
-      const r=await api.previewLLM({model,format,thinking_type:toStore(thinkingType),reasoning_effort:toStore(effort),context_window_k:Number(cw),max_tokens:tokenMode === 'custom' ? Number(maxTokens) : 0,detected_max_tokens:detectedMaxTokens,
+      const r=await api.previewLLM({model,format,thinking_type:toStore(thinkingType),reasoning_effort:toStore(effort),context_window_k:Number(cw),detected_context_window:previewReading,max_tokens:tokenMode === 'custom' ? Number(maxTokens) : 0,detected_max_tokens:detectedMaxTokens,
         max_tokens_field:format==='openai'?toStore(maxTokensField):'',streaming,supports_images:supportsImages,rate_per_second:Number(rps),rate_per_minute:Number(rpm),session_header_key:sessionHeaderKey.trim(),proxy:proxy.trim()});
-      toast.info('实际配置 · 下次会话装配生效', {description:`思考：${r.mode==='disabled'?'关闭':r.mode==='default'?'供应商默认':r.effort}；窗口 ${r.contextWindow/1000}K；输出上限 ${r.outputLimit??'供应商默认'}；字段 ${r.outputField}；${r.streaming?'流式':'非流式'}；请求间隔至少 ${Math.ceil(r.minRequestIntervalMs)}ms。窗口是本地容量声明，未验证供应商容量。`});
+      toast.info('实际配置 · 下次会话装配生效', {description:`思考：${r.mode==='disabled'?'关闭':r.mode==='default'?'供应商默认':r.effort}；窗口 ${r.contextWindow.toLocaleString()} Token；输出上限 ${r.outputLimit??'供应商默认'}；字段 ${r.outputField}；${r.streaming?'流式':'非流式'}；请求间隔至少 ${Math.ceil(r.minRequestIntervalMs)}ms。`});
     } catch(e) {toast.error(`配置无效：${(e as Error).message}`);}
   }
 
@@ -449,7 +456,7 @@ function ProfileSheet({
         profileId,
         streaming,
         sessionHeaderKey.trim(),
-        {context_window_k:Number(cw),max_tokens:tokenMode === 'custom' ? Number(maxTokens) : 0,detected_max_tokens:detectedMaxTokens,max_tokens_field:format==='openai'?toStore(maxTokensField):'',supports_images:supportsImages},
+        {context_window_k:Number(cw),detected_context_window:previewReading,max_tokens:tokenMode === 'custom' ? Number(maxTokens) : 0,detected_max_tokens:detectedMaxTokens,max_tokens_field:format==='openai'?toStore(maxTokensField):'',supports_images:supportsImages},
       );
       // 回复内容一并展示：看得见模型确实说了话，才算和会话里跑通是一回事。
       if (r.ok)
@@ -468,6 +475,10 @@ function ProfileSheet({
   async function save() {
     if (!name.trim() || !model.trim()) {
       toast.error("请填写名称与模型");
+      return;
+    }
+    if (invalidWindow) {
+      toast.error('上下文窗口请输入 0 到 16,777 之间的整数');
       return;
     }
     if (tokenMode === 'custom' && (!Number.isSafeInteger(Number(maxTokens)) || Number(maxTokens) <= 0)) {
@@ -671,22 +682,33 @@ function ProfileSheet({
               <Input id="p-rpm" type="number" min={0} value={rpm} onChange={(e) => setRpm(e.target.value)} />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="p-cw">上下文窗口(K)</Label>
+              <Label htmlFor="p-cw">上下文窗口（K）</Label>
               <Input
                 id="p-cw"
                 type="number"
                 min={0}
-                max={1000}
+                max={16777}
+                aria-invalid={invalidWindow}
+                aria-describedby="p-cw-description"
                 value={cw}
                 onChange={(e) => setCw(e.target.value)}
-                placeholder="128"
+                placeholder="0 自动识别"
               />
             </div>
           </div>
-          <p className="-mt-2 text-muted-foreground text-xs">
-            限速 0 = 不限，同一模型配置跨 Agent 共享，非 Token 或并发限制。上下文窗口单位 K（千 token），0 = 默认 128K，上限 1000（即
-            1M）；仅声明本地容量，不会扩大供应商窗口；设得过大会导致压缩过晚。
-          </p>
+          <div id="p-cw-description" className="flex flex-col gap-1 text-muted-foreground text-xs">
+            <div className="flex flex-wrap items-center gap-2" aria-live="polite">
+              {invalidWindow ? <span className="text-destructive">请输入 0 到 16,777 之间的整数</span> : <>
+                {customWindow && <Badge variant="secondary">自定义 {(Number(cw) * 1000).toLocaleString()} Token</Badge>}
+                {automatic
+                  ? <span>{customWindow ? "自动识别参考" : "生效窗口"} {automatic.tokens.toLocaleString()} Token · {WINDOW_SOURCES[automatic.source]}</span>
+                  : <span>{detecting ? "正在识别上下文窗口…" : "填写模型和服务地址后自动识别"}</span>}
+              </>}
+              {(customWindow || invalidWindow) && <Button type="button" size="sm" variant="link" onClick={() => setCw("0")}>恢复自动</Button>}
+            </div>
+            <span>填 0 自动识别，正整数优先使用自定义值。1 K 等于 1,000 Token。自定义值无法扩大服务商的实际窗口。</span>
+            <span>限速填 0 表示不限，同一配置由各 Agent 共享。</span>
+          </div>
 
           <div className="grid gap-3 rounded-lg border p-3">
             <div className="flex flex-col items-stretch gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -741,7 +763,7 @@ function ProfileSheet({
                   ? `检测到 ${detectedMaxTokens.toLocaleString()} tokens${activeDetection?.source ? ` · ${activeDetection.source}` : ' · 已保存结果'}`
                   : '供应商未提供输出上限，当前值未知'}</p>
               </div>
-              <Button type="button" variant="ghost" size="icon" title="重新检测输出上限" aria-label="重新检测输出上限"
+              <Button type="button" variant="ghost" size="icon" title="重新检测上下文窗口和输出上限" aria-label="重新检测上下文窗口和输出上限"
                 disabled={detecting || !model.trim() || !baseUrl.trim()} onClick={() => setDetectNonce(value => value + 1)}>
                 <RefreshCwIcon className={cn('size-4', detecting && 'animate-spin')} />
               </Button>
@@ -849,6 +871,7 @@ function ProfileSheet({
 
 export default function LLMPage() {
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
+  const [deleting, setDeleting] = React.useState<Set<string>>(new Set());
   const { checks, running, checkAll, invalidate, available, unavailable, total } = useModelChecks();
   const [pool, setPool] = React.useState<LLMPoolStatus | null>(null);
   const [poolOpen, setPoolOpen] = React.useState(false);
@@ -893,17 +916,27 @@ export default function LLMPage() {
   }
 
   async function remove(p: LLMProfile) {
+    if (deleting.has(p.id)) return;
     if (p.is_default) {
       toast.error("无法删除当前激活的配置");
       return;
     }
+    setDeleting(current => new Set(current).add(p.id));
     try {
       await api.deleteLLMProfile(p.id);
       invalidate(p.id);
+      setProfiles(current => current.filter(profile => profile.id !== p.id));
       toast.success(`已删除：${p.name}`);
-      await load();
+      await loadPool();
     } catch (e) {
       toast.error(`删除失败：${(e as Error).message}`);
+      await load();
+    } finally {
+      setDeleting(current => {
+        const next = new Set(current);
+        next.delete(p.id);
+        return next;
+      });
     }
   }
 
@@ -952,6 +985,7 @@ export default function LLMPage() {
         <TabsContent value="profiles" className="mt-4">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
             {profiles.map((p) => {
+              const removing = deleting.has(p.id);
               const check = checks[p.id];
               const failed = check?.state === "unavailable";
               return (
@@ -959,9 +993,11 @@ export default function LLMPage() {
                 <Card
                   key={p.id}
                   role="button"
-                  tabIndex={0}
-                  onClick={() => openEditor(p)}
+                  tabIndex={removing ? -1 : 0}
+                  aria-busy={removing}
+                  onClick={() => !removing && openEditor(p)}
                   onKeyDown={(e) => {
+                    if (removing || e.target !== e.currentTarget) return;
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
                       openEditor(p);
@@ -996,6 +1032,9 @@ export default function LLMPage() {
                     </div>
 
                     <div className="flex flex-wrap gap-x-3 gap-y-0.5 pl-6 text-muted-foreground text-xs">
+                      {p.effective?.contextWindowSource && (
+                        <span>窗口 {p.effective.contextWindow.toLocaleString()} Token · {WINDOW_SOURCES[p.effective.contextWindowSource]}</span>
+                      )}
                       {p.api_key_hint && <span>{p.api_key_hint}</span>}
                       <span>
                         {p.rate_per_second}/s · {p.rate_per_minute}/min
@@ -1025,7 +1064,7 @@ export default function LLMPage() {
                         size="sm"
                         variant="outline"
                         className="flex-1"
-                        disabled={p.is_default}
+                        disabled={p.is_default || removing}
                         onClick={(e) => {
                           e.stopPropagation();
                           void activate(p.id, p.name);
@@ -1036,13 +1075,15 @@ export default function LLMPage() {
                       <Button
                         size="icon"
                         variant="outline"
-                        aria-label="删除配置"
+                        disabled={p.is_default || removing}
+                        aria-label={removing ? "正在删除配置" : "删除配置"}
+                        title={p.is_default ? "请先激活其他模型配置" : removing ? "正在删除配置" : "删除配置"}
                         onClick={(e) => {
                           e.stopPropagation();
                           void remove(p);
                         }}
                       >
-                        <Trash2Icon className="text-destructive" />
+                        {removing ? <Spinner aria-hidden /> : <Trash2Icon className="text-destructive" />}
                       </Button>
                     </div>
                   </CardContent>

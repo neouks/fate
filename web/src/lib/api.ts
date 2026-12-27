@@ -1,3 +1,4 @@
+import type { PiChatOptions } from "./types";
 import { auth } from "@/lib/auth";
 import type { GoalOperator } from "./types";
 import type {HumanInputRequest} from './human-input';
@@ -17,7 +18,6 @@ import {
   parseToolCallPage,
   type ToolCallFilter,
   type ToolCallPage,
-  type ToolCallText,
   toolCallURL,
 } from "@/lib/tool-calls";
 import type {
@@ -57,6 +57,7 @@ import type {
   IntentAsset,
   LLMPoolStatus,
   LLMProfile,
+  AutomaticWindow,
   LLMRecordDetail,
   LLMRecordItem,
   LLMRecordUsage,
@@ -105,8 +106,6 @@ import type {
   TrafficResp,
   UpdateCheck,
   UsageStats,
-  WorkspaceFile,
-  WorkspaceListing,
 } from "@/lib/types";
 
 function getToken(): string | null {
@@ -230,6 +229,9 @@ export const api = {
   taskSummary:()=>get<{total:number;by_status:Record<string,number>}>("/tasks/summary"),
   task: (id: string) => get<Task>(`/tasks/${encodeURIComponent(id)}`),
   createTask: (input: {
+    autoScenario?: 'breadth'|'depth'|'default';
+    targetAddress?: string;
+    reportSeverities?: ('critical'|'high'|'medium'|'low')[];
     name?: string;
     categoryId?: number;
     description: string;
@@ -246,6 +248,9 @@ export const api = {
     commandGateMode?: import("./task-gate-policy").TaskGateMode;
   }) =>
     post<Task>("/tasks", {
+      auto_scenario: input.autoScenario ?? null,
+      target_address: input.targetAddress ?? '',
+      report_severities: input.reportSeverities ?? ['critical','high','medium','low'],
       name: input.name ?? "",
       category_id: input.categoryId ?? null,
       description: input.description,
@@ -627,9 +632,9 @@ export const api = {
   intents: (task?: string) =>
     get<{ items?: TaskNode[] | null } | TaskNode[] | null>(`/exploration/intents${tq(task)}`)
       .then(listItems),
-  tokenStats: (task?: string) =>
+  tokenStats: (task?: string, signal?: AbortSignal) =>
     get<{ workers: TokenUsage[]; sessions: SessionTokenUsage[]; total: TokenTotal }>(
-      `/exploration/tokens${tq(task)}`,
+      `/exploration/tokens${tq(task)}`, { signal },
     ).then((r) => ({
       workers: arr(r.workers),
       sessions: arr(r.sessions),
@@ -750,12 +755,12 @@ export const api = {
   },
   // Paged worker (intent) session list — reaches past the legacy fixed 300 cap.
   // before=0 → newest page; before=<id> → older page. has_more = older intents exist.
-  intentsPage: (task: string, before = 0, limit = 300) => {
+  intentsPage: (task: string, before = 0, limit = 300, signal?: AbortSignal) => {
     const q = new URLSearchParams({ limit: String(limit) });
     if (task) q.set("task", task);
     q.set("before", String(before > 0 ? before : 0));
     q.set("page", "1"); // marker so the backend returns the paged {items,has_more} shape
-    return get<{ items: TaskNode[]; has_more: boolean; completed_count?: number }>(`/exploration/intents?${q.toString()}`).then((r) => ({
+    return get<{ items: TaskNode[]; has_more: boolean; completed_count?: number }>(`/exploration/intents?${q.toString()}`, { signal }).then((r) => ({
       items: arr(r.items),
       hasMore: !!r.has_more,
       completedCount: typeof r.completed_count === "number" ? r.completed_count : null,
@@ -804,7 +809,6 @@ export const api = {
         (opts.order ? `&order=${encodeURIComponent(opts.order)}` : ""),
     ),
   trafficForTask: (task:string) => get<TrafficResp>(`/traffic?task=${encodeURIComponent(task)}&size=200`),
-  stopRetestConversation: (id:number) => post<{status:string}>(`/conversations/${id}/stop`,{}),
   trafficExchange: (id: string, task?:string) => get<TrafficDetail>(`/traffic/exchange?id=${encodeURIComponent(id)}${task?`&task=${encodeURIComponent(task)}`:""}`),
   trafficHosts: (task?:string) => get<{ hosts: TrafficHost[] }>(`/traffic/hosts${task?`?task=${encodeURIComponent(task)}`:""}`),
   trafficPaths: (task:string,host:string,page=0) => get<{paths:{path:string;count:number}[];total:number;page:number;size:number}>(`/traffic/paths?${new URLSearchParams({task,host,page:String(page)})}`),
@@ -834,7 +838,7 @@ export const api = {
     post<{ reply: string; mode: string }>(`/chat${tq(task)}`, { message, attachments, seg, request_id }),
   inputRequests:(taskId:string,id?:string)=>get<{items:HumanInputRequest[]}>(`/tasks/${taskId}/input-requests${id?`?request_id=${encodeURIComponent(id)}`:''}`),
   respondInput:(taskId:string,id:string,body:{action:'answer'|'cancel';answer?:string|boolean})=>post<HumanInputRequest>(`/tasks/${taskId}/input-requests/${id}/respond`,body),
-  chatStatus: (taskId: string) => get<{ running: boolean }>(`/tasks/${taskId}/chat/status`),
+  chatStatus: (taskId: string, signal?: AbortSignal) => get<{ running: boolean }>(`/tasks/${taskId}/chat/status`, { signal }),
   steerMainChat: (taskId:string,seg:number,message:string) => post<{status:'queued'|'handled'}>(`/tasks/${taskId}/chat/steer`,{seg,message}),
   // 方式1 文件上传:落到会话/任务工作目录 uploads/，返回可供 agent Read 的相对路径。
   chatUpload: async (scope: "task" | "session" | "staging", id: string, files: File[]) => {
@@ -894,7 +898,7 @@ export const api = {
     profile_id?: number,
     streaming = true, // 用该配置真实的收发模式来测，别让"流式能通、非流式不通"漏到会话里
     session_header_key = "", // 非空=测试请求也带该自定义会话头
-    options: {context_window_k?:number;max_tokens?:number;detected_max_tokens?:number;max_tokens_field?:string;supports_images?:boolean} = {},
+    options: {context_window_k?:number;detected_context_window?:number;max_tokens?:number;detected_max_tokens?:number;max_tokens_field?:string;supports_images?:boolean} = {},
   ) =>
     // reply = 模型实际回复(已截断);一个字都不回的配置后端直接判失败
     post<{ ok: boolean; error?: string; latency_ms?: number; model?: string; reply?: string; diagnostic?:string; tool_constraints?:{status:string;diagnostic:string} }>("/llm/test", {
@@ -950,8 +954,8 @@ export const api = {
       proxy,
       profile_id,
     }),
-  detectLLMOutputLimit: (input: {format: string; model: string; base_url: string; api_key: string; proxy: string; profile_id?: number}) =>
-    post<{ok: boolean; max_tokens: number | null; source?: string; error?: string}>("/llm/model-output-limit", input),
+  detectLLMOutputLimit: (input: {refresh?:boolean;format: string; model: string; base_url: string; api_key: string; proxy: string; profile_id?: number}) =>
+    post<{ok: boolean; max_tokens: number | null; automatic_window?: AutomaticWindow; source?: string; error?: string}>("/llm/model-output-limit", input),
 
   // ---- agents ----
   agents: () => get<{ agents: Agent[] }>("/agents").then((r) => arr(r.agents)),
@@ -982,9 +986,26 @@ export const api = {
   sessionTools: (url: string, signal?: AbortSignal) => get<import('./session-controls').SessionTools>(url,{signal}),
   setSessionControls: (url: string, value: import('./session-controls').SessionControlPatch) => patch<import('./session-controls').SessionControlSettings>(url,value),
   compactSession: (url: string) => post<{status:string}>(url,{}),
+  stopConversation: (id: number) => post<{status: string}>(`/conversations/${id}/stop`, {}),
+  chatWorkspace: () => get<{
+    conversations: Conversation[];
+    agents: Pick<Agent, "key" | "name" | "llm_profile_id">[];
+  }>("/conversations?scope=independent"),
   conversations: (task?: string) => get<{ conversations: Conversation[] }>(`/conversations${task ? `?${new URLSearchParams({task})}` : ""}`).then((r) => arr(r.conversations)),
-  createConversation: (agent_key: string, title = "", llm_profile_id?: number | null, task_id?: number | null) =>
-    post<Conversation>("/conversations", { agent_key, title, llm_profile_id: llm_profile_id ?? null, task_id: task_id ?? null }),
+  createConversation: (agent_key: string, title = "", llm_profile_id?: number | null, task_id?: number | null, pi_options?: PiChatOptions) =>
+    post<Conversation>("/conversations", { agent_key, title, pi_options, llm_profile_id: llm_profile_id ?? null, task_id: task_id ?? null }),
+  piWorkspaceRoots: () => get<{ roots: string[] }>("/conversations/pi/workspaces"),
+  piSystemPrompt: (id: number, signal: AbortSignal) =>
+    get<{ prompt: string; mode: PiChatOptions["mode"]; source: "live" | "preview" }>(
+      `/conversations/${id}/pi/system-prompt`, { signal, cache: "no-store" },
+    ),
+  piQueue: (id: number, run: string, signal?: AbortSignal) => get<{ steering: string[]; followUp: string[] }>(`/conversations/${id}/pi/queue?run_id=${encodeURIComponent(run)}`,{signal,cache:"no-store"}),
+  clearPiQueue: (id: number, run: string) => del<{ steering: string[]; followUp: string[] }>(`/conversations/${id}/pi/queue?run_id=${encodeURIComponent(run)}`),
+  queuePiMessage: (id: number, run: string, mode: "steer" | "followUp", message: string) =>
+    post<{status: string}>(`/conversations/${id}/pi/queue`, { mode, message, run_id: run }),
+  piBranchPoints: (id: number) => get<{points: {id: string; text: string}[]}>(`/conversations/${id}/pi/branches`),
+  forkPi: (id: number, entry_id: string) =>
+    post<{conversation: Conversation; draft: string}>(`/conversations/${id}/pi/branches`, {entry_id}),
   updateConversation: (id: number, input: { title?: string; pinned?: boolean }) =>
     patch<Conversation>(`/conversations/${id}`, input),
   renameConversation: (id: number, title: string) => patch<Conversation>(`/conversations/${id}`, { title }),
@@ -1004,9 +1025,9 @@ export const api = {
   conversationHistory: (id: number, before = 0, limit = 200) => {
     const q = new URLSearchParams({ limit: String(limit) });
     if (before > 0) q.set("before", String(before));
-    return get<{ items: Activity[]; cursor: number; running: boolean; hasMore: boolean }>(
+    return get<{ items: Activity[]; cursor: number; running: boolean; status: string; interactive_run_id: string | null; hasMore: boolean }>(
       `/conversations/${id}/messages?${q.toString()}`,
-    ).then((r) => ({ items: arr(r.items), cursor: r.cursor ?? 0, running: !!r.running, hasMore: !!r.hasMore }));
+    ).then((r) => ({ ...r, items: arr(r.items), cursor: r.cursor ?? 0, running: !!r.running, hasMore: !!r.hasMore }));
   },
   conversationMsgDetail: (id: number, seq: number) =>
     get<{ detail: string }>(`/conversations/${id}/messages/${seq}`).then((r) => r.detail ?? ""),

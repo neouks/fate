@@ -54,6 +54,7 @@ async function nextMatches(query: string, scope: MessageSearchScope, cursor: str
 export function MessageSearch({
   current,
   defaultScope = "current",
+  independent = false,
   trigger,
   onNavigate,
 }: {
@@ -61,6 +62,7 @@ export function MessageSearch({
   onNavigate?: () => void;
   current?: MessageSearchScope;
   defaultScope?: "current" | "all";
+  independent?: boolean;
 }) {
   const [open, setOpen] = React.useState(false),
     [scope, setScope] = React.useState(defaultScope),
@@ -75,7 +77,7 @@ export function MessageSearch({
     paging = React.useRef(false),
     pageController = React.useRef<AbortController | null>(null);
   const needle = query.trim(),
-    scopeKey = JSON.stringify(scope === "current" && current ? current : {});
+    scopeKey = JSON.stringify(scope === "current" && current ? current : independent ? { scope: "independent" } : {});
   // biome-ignore lint/correctness/useExhaustiveDependencies: retry explicitly reissues the same search.
   React.useEffect(() => {
     pageController.current?.abort();
@@ -164,7 +166,7 @@ export function MessageSearch({
                 <SelectItem value="current" disabled={!current}>
                   当前会话
                 </SelectItem>
-                <SelectItem value="all">全部会话</SelectItem>
+                <SelectItem value="all">{independent ? "全部独立对话" : "全部会话"}</SelectItem>
               </SelectGroup>
             </SelectContent>
           </Select>

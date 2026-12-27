@@ -31,7 +31,7 @@ interface DashboardOverview {
 
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
 
 import { Progress } from "@/components/ui/progress";
 
@@ -225,12 +225,6 @@ export default function DashboardPage() {
     if (a.kind === "tool_use") return a.tool ?? "tool_use";
     if (a.kind === "tool_result") return "tool_result";
     return a.kind;
-  }
-
-  function workerColor(w: string): string {
-    if (w === "planner") return "text-violet-400";
-    if (w === "mainagent") return "text-cyan-400";
-    return "text-blue-400";
   }
 
   function workerBg(w: string): string {

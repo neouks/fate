@@ -14,6 +14,7 @@ import { preserveTranscriptPosition } from "@/lib/transcript-scroll";
 import { openActivityStream } from "@/lib/activity-event-source";
 import { withLiveStreams, mergeConversationActivities, type StreamSnapshot } from "@/lib/conversation-turns";
 import * as React from "react";
+import { useVisiblePoll } from "@/hooks/use-visible-poll";
 import {useWorkspaceState} from "@/hooks/use-workspace-state";
 import { lastMainActivity } from "@/lib/worker-feedback";
 import { executionControl } from "@/lib/execution-control";
@@ -24,7 +25,6 @@ import { messageSearchPosition } from "@/lib/message-search";
 import { SourceTranscript } from "@/components/source-transcript";
 
 import {
-  ArrowRightIcon,
   BrainIcon,
   CheckIcon,
   CircleSlashIcon,
@@ -35,12 +35,10 @@ import {
   LoaderCircleIcon,
   Loader2Icon,
   PaperclipIcon,
-  PauseIcon,
   PlayIcon,
   PlusIcon,
   RadioIcon,
   RotateCwIcon,
-  ShieldAlertIcon,
   SquareIcon,
   Trash2Icon,
   UserIcon,
@@ -89,7 +87,7 @@ import { cn } from "@/lib/utils";
 
 import { RelatedSessions, RelatedSessionDetail } from "./related-sessions";
 import { TaskSessionFooter } from "@/components/task-session-footer";
-import { ConversationComposer, ConversationPane } from "@/components/conversation-composer";
+import { ComposerSendButton, ConversationComposer, ConversationPane } from "@/components/conversation-composer";
 import { InputGroupTextarea } from "@/components/ui/input-group";
 import { SessionTranscript, SessionWorkspace, type TranscriptPositions } from "./session-workspace";
 import { WorkerQueue } from "./worker-queue";
@@ -302,7 +300,6 @@ function SessionItem({
   unread,
   onClick,
   onCancel,
-  onResume,
   onDelete,
   selected,
   onSelect,
@@ -317,7 +314,6 @@ function SessionItem({
   unread?: number;
   onClick: () => void;
   onCancel?: () => void;
-  onResume?: () => void;
   onDelete?: () => void;
   selected?: boolean;
   onSelect?: (selected: boolean) => void;
@@ -785,59 +781,26 @@ export function SessionsTab({
   );
 
   // ── task token total (whole task, all agents) ───────────────────────────────────
-  React.useEffect(() => {
-    if (!visible) return;
-    let alive = true;
-    const load = () =>
-      api
-        .tokenStats(taskId)
-        .then((r) => {
-          if (!alive) return;
-          setTaskTokens(r.total);
-          setSessionTokens(Object.fromEntries(r.sessions.map((item) => [item.session, item])));
-        })
-        .catch(() => {
-          // Polling is best-effort; the next interval retries automatically.
-        });
-    void load();
-    const t = setInterval(load, 5000);
-    return () => {
-      alive = false;
-      clearInterval(t);
-    };
-  }, [taskId, visible]);
+  const readTokens = React.useCallback(async (signal: AbortSignal) => {
+    const result = await api.tokenStats(taskId, signal);
+    if (signal.aborted) return;
+    setTaskTokens(result.total);
+    setSessionTokens(Object.fromEntries(result.sessions.map(item => [item.session, item])));
+  }, [taskId]);
+  useVisiblePoll(readTokens, 5000, visible);
 
-  React.useEffect(() => {
-    if (!visible) return;
-    let alive = true;
-    setMainChatRunning(null);
-    const load = () => {
-      const request = ++chatStatusRequestRef.current;
-      return api
-        .chatStatus(taskId)
-        .then(({ running }) => {
-          if (alive && chatStatusRequestRef.current === request) setMainChatRunning(running);
-        })
-        .catch(() => {
-          // Keep the last authoritative value. Before the first success, recent
-          // activity remains a conservative fallback.
-        });
-    };
-    void load();
-    const timer = setInterval(load, 2000);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
-  }, [taskId, visible]);
+  React.useEffect(() => { setMainChatRunning(null); }, [taskId, visible]);
+  const readChatStatus = React.useCallback(async (signal: AbortSignal) => {
+    const request = ++chatStatusRequestRef.current;
+    const { running } = await api.chatStatus(taskId, signal);
+    if (!signal.aborted && chatStatusRequestRef.current === request) setMainChatRunning(running);
+  }, [taskId]);
+  useVisiblePoll(readChatStatus, 2000, visible);
 
-  // Re-render on a timer so "streaming" liveness recomputes as activity goes stale.
+  // Update the liveness indicator only while this pane is visible.
   const [tick, setTick] = React.useState(() => Date.now());
-  React.useEffect(() => {
-    if (!visible) return;
-    const id = setInterval(() => setTick(Date.now()), 1500);
-    return () => clearInterval(id);
-  }, [visible]);
+  const updateClock = React.useCallback(async () => setTick(Date.now()), []);
+  useVisiblePoll(updateClock, 1500, visible);
 
   // ── first load + single task SSE ────────────────────────────────────────────────
   // On task open: load Main's latest page, take the task-level snapshot cursor from
@@ -1041,80 +1004,38 @@ export function SessionsTab({
     };
   }, [taskId, visible, patchStore, transcriptPositions]);
 
-  React.useEffect(() => {
-    if (!visible) return;
-    let active = true;
-    let inFlight = false;
-    const controller = new AbortController();
-    const load = () => {
-      if (inFlight) return;
-      inFlight = true;
-      return api
-        .taskIntentAssets(taskId, 0, 300, controller.signal)
-        .then((assets) => {
-          if (active) setIntentAssets(assets);
-        })
-        .catch(() => {
-          // The next poll retries; Worker controls and transcripts remain available.
-        })
-        .finally(() => {
-          inFlight = false;
-        });
-    };
-    void load();
-    const timer = setInterval(load, 5000);
-    return () => {
-      active = false;
-      controller.abort();
-      clearInterval(timer);
-    };
-  }, [taskId, visible]);
+  const readIntentAssets = React.useCallback(async (signal: AbortSignal) => {
+    const assets = await api.taskIntentAssets(taskId, 0, 300, signal);
+    if (!signal.aborted) setIntentAssets(assets);
+  }, [taskId]);
+  useVisiblePoll(readIntentAssets, 5000, visible);
 
-  // ── worker (intent) session list — paged, poll first page lightly ───────────────
-  React.useEffect(() => {
-    if (!visible) return;
-    let active = true;
-    let inFlight = false;
-    const load = () => {
-      if (inFlight) return;
-      inFlight = true;
-      return api
-        .intentsPage(taskId, 0, 300)
-        .then((r) => {
-          if (!active) return;
-          r.items = r.items.filter((item) => !deletedWorkerIds.current.has(item.id));
-          const freshIds = new Set(r.items.map((item) => item.id));
-          const oldestFreshId = r.items.reduce((minimum, item) => Math.min(minimum, Number(item.id)), Infinity);
-          const displaced = r.hasMore
-            ? firstIntentsRef.current.filter((item) => !freshIds.has(item.id) && Number(item.id) < oldestFreshId)
-            : [];
-          if (displaced.length > 0) {
-            setOlderIntents((previous) => {
-              const byId = new Map(previous.map((item) => [item.id, item]));
-              for (const item of displaced) byId.set(item.id, item);
-              return [...byId.values()];
-            });
-          }
-          firstIntentsRef.current = r.items;
-          setIntents(r.items);
-          setFirstIntentsHasMore(r.hasMore);
-          setCompletedCount(r.completedCount);
-        })
-        .catch(() => {
-          if (active) setCompletedCount(null);
-          // Polling is best-effort; the next interval retries automatically.
-        })
-        .finally(() => {
-          inFlight = false;
+  const readIntents = React.useCallback(async (signal: AbortSignal) => {
+    try {
+      const r = await api.intentsPage(taskId, 0, 300, signal);
+      if (signal.aborted) return;
+      r.items = r.items.filter((item) => !deletedWorkerIds.current.has(item.id));
+      const freshIds = new Set(r.items.map((item) => item.id));
+      const oldestFreshId = r.items.reduce((minimum, item) => Math.min(minimum, Number(item.id)), Infinity);
+      const displaced = r.hasMore
+        ? firstIntentsRef.current.filter((item) => !freshIds.has(item.id) && Number(item.id) < oldestFreshId)
+        : [];
+      if (displaced.length > 0) {
+        setOlderIntents((previous) => {
+          const byId = new Map(previous.map((item) => [item.id, item]));
+          for (const item of displaced) byId.set(item.id, item);
+          return [...byId.values()];
         });
-    };
-    void load();
-    const t = setInterval(load, 5000);
-    return () => {
-      active = false;
-      clearInterval(t);
-    };
-  }, [taskId, visible]);
+      }
+      firstIntentsRef.current = r.items;
+      setIntents(r.items);
+      setFirstIntentsHasMore(r.hasMore);
+      setCompletedCount(r.completedCount);
+    } catch {
+      if (!signal.aborted) setCompletedCount(null);
+    }
+  }, [taskId]);
+  useVisiblePoll(readIntents, 5000, visible);
 
   const loadOlderIntents = React.useCallback(() => {
     if (loadingOlderIntents) return;
@@ -1421,6 +1342,7 @@ export function SessionsTab({
       ts: active.last_activity || "",
       kind: "intent", // LLM-generated objective — rendered as a distinct (non-human) bubble
       summary: intentTitle,
+      detail: intentTitle, // The stored intent summary is the complete objective, not a body preview.
       source_task_id: active.source_task_id,
       inherited: active.inherited,
     };
@@ -1526,102 +1448,100 @@ export function SessionsTab({
     active.role === "worker" && active.intent_id ? intentAssetsByID.get(active.intent_id) : undefined;
 
   React.useEffect(()=>{onPlannerStateChange?.({taskId,todos:plannerTodos,connected:sseLive});},[taskId,plannerTodos,sseLive,onPlannerStateChange]);
-  const composer=(
+  const composer = (
     <ConversationComposer
-      attachments={<>
-                {attachments.length > 0 && (
-                  <div className="mb-2 flex flex-wrap gap-1.5">
-                    {attachments.map((a) => (
-                      <div
-                        key={a.path}
-                        className="flex items-center gap-1.5 rounded-md border bg-muted/50 px-2 py-1 text-xs"
-                        title={a.path}
-                      >
-                        <PaperclipIcon className="size-3 shrink-0 text-primary" />
-                        <span className="max-w-[160px] truncate">{a.name}</span>
-                        <span className="text-muted-foreground">{fmtBytes(a.size)}</span>
-                        <Button variant="ghost"
-                          type="button"
-                          size="icon-xs"
-                          className="ml-0.5"
-                          aria-label={`移除附件 ${a.name}`}
-                          onClick={() => setAttachments((p) => p.filter((x) => x.path !== a.path))}
-                          title="移除"
-                        >
-                          <XIcon className="size-3" />
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  className="hidden"
-                  onChange={(e) => void pickFiles(e.target.files)}
-                />
-      </>}
-      editor={
-                  <MentionTextarea
-                    taskId={taskId}
-                    inputGroup
-                    rows={1}
-                    aria-label="给 Main Agent 当前会话发消息"
-                    placeholder={
-                      mainBusy ? "补充纠偏，直接调整当前回复…" : "给 Main Agent 当前会话发消息，@ 引用漏洞、资产等…"
-                    }
-                    value={input}
-                    disabled={steering}
-                    onValueChange={setInput}
-                    onKeyDown={(e) => {
-                      if (!shouldSubmitOnKey(e, sendMode)) return;
-                      e.preventDefault();
-                      send();
-                    }}
-                    className="max-h-36 min-h-9 overflow-y-auto"
-                  />
+      attachments={
+        <>
+          {attachments.length > 0 && (
+            <div className="pi-composer-attachments flex flex-wrap gap-1.5">
+              {attachments.map((a) => (
+                <div
+                  key={a.path}
+                  className="flex min-w-0 items-center gap-1.5 rounded-md border bg-muted/50 px-2 py-1 text-xs"
+                  title={a.path}
+                >
+                  <PaperclipIcon className="size-3 shrink-0 text-primary" />
+                  <span className="max-w-[160px] truncate">{a.name}</span>
+                  <span className="text-muted-foreground">{fmtBytes(a.size)}</span>
+                  <Button variant="ghost"
+                    type="button"
+                    size="icon-xs"
+                    className="ml-0.5"
+                    aria-label={`移除附件 ${a.name}`}
+                    onClick={() => setAttachments((p) => p.filter((x) => x.path !== a.path))}
+                    title="移除"
+                  >
+                    <XIcon className="size-3" />
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={(e) => void pickFiles(e.target.files)}
+          />
+        </>
       }
-      leading={<>
-
-
-                    <InputGroupButton
-                      size="icon-xs"
-                      variant="ghost"
-                      onClick={() => fileInputRef.current?.click()}
-                      disabled={mainBusy || uploading}
-                      title="上传文件"
-                      aria-label="上传文件"
-                    >
-                      {uploading ? <Loader2Icon className="animate-spin" /> : <PaperclipIcon />}
-                    </InputGroupButton>
-      </>}
-      actions={<>
-                    {mainBusy && (
-                      <InputGroupButton
-                        className="ml-auto"
-                        size="icon-sm"
-                        variant="destructive"
-                        onClick={stop}
-                        disabled={stopping}
-                        title="停止当前执行"
-                        aria-label="停止当前执行"
-                      >
-                        {stopping ? <Loader2Icon className="animate-spin" /> : <SquareIcon />}
-                      </InputGroupButton>
-                    )}
-                      <InputGroupButton
-                        className="composer-send"
-                        size="sm"
-                        variant="secondary"
-                        onClick={send}
-                        disabled={mainBusy?steering||!input.trim()||attachments.length>0||Array.from(input.trim()).length>4000:(!input.trim()&&attachments.length===0)||!mainLoaded||sending}
-                        title={mainBusy?"纠偏当前回复":"发送消息"}
-                        aria-label={mainBusy?"纠偏当前回复":"发送消息"}
-                      >
-                        {steering||!mainBusy&&sending ? <Loader2Icon className="animate-spin" /> : <ArrowRightIcon />}{mainBusy?"纠偏":"发送"}
-                      </InputGroupButton>
-      </>}
+      editor={
+        <MentionTextarea
+          taskId={taskId}
+          inputGroup
+          rows={1}
+          aria-label="给 Main Agent 当前会话发消息"
+          placeholder={
+            mainBusy ? "补充纠偏，直接调整当前回复…" : "输入消息，@ 引用漏洞、资产等…"
+          }
+          value={input}
+          disabled={steering}
+          onValueChange={setInput}
+          onKeyDown={(e) => {
+            if (!shouldSubmitOnKey(e, sendMode)) return;
+            e.preventDefault();
+            send();
+          }}
+        />
+      }
+      leading={
+        <InputGroupButton
+          size="icon-sm"
+          className="pi-composer-control"
+          onClick={() => fileInputRef.current?.click()}
+          disabled={mainBusy || uploading}
+          title="上传文件"
+          aria-label="上传文件"
+        >
+          {uploading ? <Loader2Icon className="animate-spin" /> : <PaperclipIcon />}
+        </InputGroupButton>
+      }
+      actions={
+        <>
+          {mainBusy && (
+            <InputGroupButton
+              size="icon-sm"
+              variant="destructive"
+              onClick={stop}
+              disabled={stopping}
+              title="停止当前执行"
+              aria-label="停止当前执行"
+            >
+              {stopping ? <Loader2Icon className="animate-spin" /> : <SquareIcon />}
+            </InputGroupButton>
+          )}
+          <ComposerSendButton
+            label={mainBusy ? "纠偏当前回复" : "发送消息"}
+            steer={!!mainBusy}
+            sending={steering || (!mainBusy && sending)}
+            onClick={send}
+            disabled={mainBusy
+              ? steering || !input.trim() || attachments.length > 0 || Array.from(input.trim()).length > 4000
+              : (!input.trim() && attachments.length === 0) || !mainLoaded || sending}
+          />
+        </>
+      }
       footer={<TaskSessionFooter key={`${taskId}:${mainKey}`} taskId={taskId} session={mainKey}
         running={mainSeg===currentSeg && !!mainBusy} readOnly={mainSeg!==currentSeg} />}
     />
@@ -1832,7 +1752,6 @@ export function SessionsTab({
                               ? () => setDeleteWorkers([{ ...s, title: meta?.title ?? s.title }])
                               : undefined
                           }
-                          onResume={() => void controlWorker(s, "resume")}
                           onCancel={() => {
                             setCancelIntent(s);
                           }}

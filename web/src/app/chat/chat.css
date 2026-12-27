@@ -1,0 +1,107 @@
+/* Only the independent conversation workspace owns these layout rules. */
+.pi-shell {
+  display: flex;
+  height: 100dvh;
+  width: 100%;
+  overflow: hidden;
+  background: var(--conversation-bg);
+  font-family: var(--font-sans), "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.pi-sessions, .pi-dialogue, .pi-inspector {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.pi-sessions {
+  flex: 0 0 clamp(264px, 21vw, 310px);
+  gap: 12px;
+  padding: 0 14px;
+  background: color-mix(in oklab, var(--muted) 55%, var(--background));
+  border-right: 1px solid var(--border);
+}
+.pi-brand, .pi-heading, .pi-topbar, .pi-actions, .pi-inspector-head {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+}
+.pi-brand {
+  gap: 10px;
+  height: 56px;
+  flex-shrink: 0;
+  padding-inline: 3px;
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -.035em;
+}
+.pi-history { flex: 1; overflow-y: auto; margin: 0 -6px; padding: 0 5px; scrollbar-width: thin; }
+.pi-history > p { padding: 18px 4px; color: var(--muted-foreground); font-size: 13px; text-align: center; }
+.pi-history [data-slot="collapsible"] { padding-bottom: 9px; }
+.pi-history .pi-group {
+  width: 100%;
+  padding-inline: 5px 9px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 600;
+}
+.pi-history .pi-group[aria-expanded="true"]:not(:hover) { background: transparent; }
+.pi-group[data-state="closed"] .pi-disclosure { transform: rotate(-90deg); }
+.pi-session {
+  display: flex;
+  align-items: center;
+  border-radius: 9px;
+  margin-block: 2px;
+  padding: 1px 4px 1px 17px;
+  color: var(--foreground);
+}
+.pi-session:hover, .pi-session:focus-within { background: var(--muted); }
+.pi-session[data-current] {
+  color: var(--primary);
+  background: color-mix(in oklab, var(--primary) 10%, var(--background));
+}
+.pi-session [aria-current], .pi-session button:hover { color: inherit; background: transparent; }
+.pi-session button:first-child { font-size: 13px; font-weight: 450; }
+.pi-session [aria-current]:first-child { font-weight: 600; }
+.pi-session time { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted-foreground); }
+.pi-session button[aria-haspopup], .pi-brand button, .pi-library-footer a { color: var(--muted-foreground); }
+.pi-library-footer { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--border); padding: 12px 0 max(10px, env(safe-area-inset-bottom)); }
+.pi-library-footer a { padding-inline: 6px; font-size: 12px; }
+.pi-library-footer [data-slot="select-value"] { flex: 1; }
+.pi-dialogue { flex: 1; container-type: inline-size; }
+.pi-topbar {
+  flex-shrink: 0;
+  height: 56px;
+  gap: 6px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted-foreground);
+}
+.pi-heading { flex: 1; gap: 4px; }
+.pi-heading h1 { font-size: 15px; font-weight: 600; color: var(--foreground); }
+.pi-heading button svg { width: 13px; height: 13px; }
+.pi-actions { gap: 1px; padding-inline-end: 10px; margin-inline-end: 4px; border-inline-end: 1px solid var(--border); }
+.pi-actions > :is(button,a) { font-size: 13px; padding-inline: 9px; }
+.pi-dialogue [data-slot="message-scroller"] { flex: 1; height: auto; min-height: 0; }
+.pi-message-content, .pi-dialogue > .conversation-composer {
+  width: 100%;
+  max-width: 880px;
+  margin-inline: auto;
+  padding: 22px clamp(16px, 4cqi, 32px);
+}
+.pi-message-content { gap: 0; }
+.pi-dialogue > .conversation-composer { background: var(--conversation-bg); padding-block: 10px max(18px, env(safe-area-inset-bottom)); }
+.pi-welcome { margin: auto; display: flex; flex-direction: column; gap: 12px; align-items: center; text-align: center; max-width: 100%; }
+.pi-welcome > img { margin-bottom: 10px; }
+.pi-welcome h2 { font-size: clamp(22px, 3.4cqi, 30px); font-weight: 600; letter-spacing: -.035em; }
+.pi-welcome p { font-size: 14px; color: var(--muted-foreground); overflow-wrap: anywhere; }
+.pi-inspector { flex: 0 0 300px; overflow: hidden; border-left: 1px solid var(--border); }
+.pi-inspector-head { gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+.pi-outline-row { display: grid; grid-template-columns: 24px minmax(0,1fr); width: 100%; padding: 12px; text-align: left; }
+@container (max-width: 780px) {
+  .pi-actions > :is(button,a) { font-size: 0; padding: 0; gap: 0; width: 32px; }
+  .pi-topbar { padding-inline: 12px; gap: 3px; }
+}
+@media (max-width: 767px) {
+  .pi-sessions { flex: 1; border-right: 0; }
+  .pi-topbar { height: 50px; }
+}

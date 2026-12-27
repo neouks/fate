@@ -4,33 +4,31 @@ import * as React from "react";
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
+import { toast } from "sonner";
 
 import {
-  Activity,
-  ArrowRight,
+  ArrowLeft,
   Bot,
-  ChevronDown,
   Ellipsis,
-  FileText,
-  History,
-  ImageIcon,
   Loader2,
-  PanelLeft,
-  Pin,
-  PinOff,
-  Plus,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRight,
+  Paperclip,
+  Pencil,
   Search,
   Settings2,
-  Sparkles,
   Square,
-  Trash2,
-  Wrench,
+  SquarePen,
   X,
 } from "lucide-react";
 
+import { SessionLibrary, isPinned } from "./session-library";
+import { PiSettings, PiBranches, PiQueue, PiSystemPrompt } from "./pi-controls";
+import { FateMark } from "@/components/fate-brand";
 import { ConversationPromptFollow } from "@/components/conversation-prompt-follow";
-import { FateBrand } from "@/components/fate-brand";
-import { ConversationComposer } from "@/components/conversation-composer";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { ComposerSendButton, ConversationComposer } from "@/components/conversation-composer";
 import { ConversationToolCalls } from "@/components/conversation-tool-calls";
 import { toolCallRevision } from "@/lib/tool-calls";
 import { ModelPicker } from "@/components/model-picker";
@@ -57,23 +55,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupInput,
-  InputGroupTextarea,
-} from "@/components/ui/input-group";
+import { InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 import {
   MessageScroller,
   MessageScrollerButton,
@@ -87,21 +72,10 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useConversationActivity } from "@/hooks/use-conversation-activity";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { api } from "@/lib/api";
-import { openSystemSettings, SYSTEM_PAGE_PATHS } from "@/lib/system-settings";
 import type { Agent, ChatAttachment, Conversation, LLMProfile } from "@/lib/types";
-import { cn } from "@/lib/utils";
 
-const CHAT_ROLES = new Set(["pi", "auto", "pentest", "reporter"]);
-const TASK_ROLES = new Set(["goals", "planner", "main", "mainagent", "worker"]);
-const isIndependent = (row: Conversation) => row.task_id == null && !TASK_ROLES.has(row.agent_key);
-const isPinned = (row: Conversation) => row.pinned ?? Boolean(row.pinned_at);
+type ChatAgent = Pick<Agent, "key" | "name" | "llm_profile_id">;
 const emptyDraft: { text: string; attachments: ChatAttachment[] } = { text: "", attachments: [] };
-const conversationDate = new Intl.DateTimeFormat("zh-CN", {
-  month: "numeric",
-  day: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-});
 export default function ChatPage() {
   return (
     <React.Suspense
@@ -129,18 +103,18 @@ function ChatWorkspace() {
     url.searchParams.delete("message_offset");
     window.history.replaceState(null, "", url);
   };
-  const [agents, setAgents] = React.useState<Agent[]>([]);
+  const [agents, setAgents] = React.useState<ChatAgent[]>([]);
   const [conversations, setConversations] = React.useState<Conversation[]>([]);
   const [listOpen, setListOpen] = React.useState(false);
   const [inspectorOpen, setInspectorOpen] = React.useState(false);
-  const [searchOpen, setSearchOpen] = React.useState(false);
+  const [linked, setLinked] = React.useState<Conversation>();
   const [sidebarHidden, setSidebarHidden] = React.useState(false);
   const [panel, setPanel] = React.useState<"outline" | "files">("outline");
   const [focusActivity, setFocusActivity] = React.useState<number>();
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [profileError, setProfileError] = React.useState("");
   const [changingProfile, setChangingProfile] = React.useState(false);
-  const [renameOpen, setRenameOpen] = React.useState(false);
+  const [renameTarget, setRenameTarget] = React.useState<number | null>(null);
   const [titleDraft, setTitleDraft] = React.useState("");
   const [renameBusy, setRenameBusy] = React.useState(false);
   const [creating, setCreating] = React.useState(false);
@@ -154,34 +128,47 @@ function ChatWorkspace() {
     return () => media.removeEventListener("change", update);
   }, []);
   React.useEffect(() => {
-    let active = true;
-    api
-      .llmProfiles()
-      .then((rows) => {
-        if (active) setProfiles(rows);
-      })
-      .catch(() => {
-        if (active) setProfileError("模型配置读取失败");
-      });
+    let generation = 0;
+    const load = async () => {
+      const key = ++generation;
+      try {
+        const rows = await api.llmProfiles();
+        if (generation !== key) return;
+        setProfiles(rows);
+        setProfileError("");
+      } catch {
+        if (generation === key) setProfileError("模型配置读取失败");
+      }
+    };
+    void load();
+    window.addEventListener("focus", load);
     return () => {
-      active = false;
+      generation++;
+      window.removeEventListener("focus", load);
     };
   }, []);
-  const [query, setQuery] = React.useState("");
   const [listLoading, setListLoading] = React.useState(true);
   const [listError, setListError] = React.useState("");
-  const [agentsError, setAgentsError] = React.useState("");
   const [deleteTarget, setDeleteTarget] = React.useState<Conversation | null>(null);
   const listRequest = React.useRef(0);
-  const independent = conversations.filter(isIndependent);
-  const current = requested === null ? independent[0] : conversations.find((row) => String(row.id) === requested);
+  // Preserve historical deep links without mixing task records into the library.
+  const listed = requested === null ? conversations[0] : conversations.find((row) => String(row.id) === requested);
+  const current = listed ?? (linked && String(linked.id) === requested ? linked : undefined);
   const selected = current?.id ?? null;
-  const readOnly = Boolean(current && (current.read_only || !isIndependent(current)));
+  const readOnly = Boolean(
+    current && (current.read_only || current.independent === false || current.task_id != null || current.retired),
+  );
   const selectedRef = React.useRef(selected);
   selectedRef.current = selected;
   const conversation = useConversationActivity(selected);
   const messages = conversation.items;
   const running = conversation.running;
+  const interactiveRun = readOnly ? null : conversation.interactiveRun;
+  const native = current?.agent_key === "pi" && current.task_id == null && !readOnly;
+  const [queueRevision, setQueueRevision] = React.useState(0);
+  const recent = [
+    ...new Set(conversations.flatMap((row) => (row.pi_options?.workspace ? [row.pi_options.workspace] : []))),
+  ].slice(0, 10);
   const [agentKey, setAgentKey] = React.useState("");
   const [drafts, setDrafts] = React.useState<Record<number, typeof emptyDraft>>({});
   const { text, attachments } = selected === null ? emptyDraft : (drafts[selected] ?? emptyDraft);
@@ -193,34 +180,30 @@ function ChatWorkspace() {
     const request = ++listRequest.current;
     setListError("");
     try {
-      const rows = await api.conversations();
-      if (requested && !rows.some(row => String(row.id) === requested)) rows.push(await api.conversationInfo(requested));
-      if (request === listRequest.current) setConversations(rows);
+      const { conversations: rows, agents: choices } = await api.chatWorkspace();
+      if (request !== listRequest.current) return;
+      setConversations(rows);
+      setAgents(choices);
+      setAgentKey((old) =>
+        choices.some((a) => a.key === old) ? old : (choices.find((a) => a.key === "pi")?.key ?? choices[0]?.key ?? ""),
+      );
+      if (requested && /^[1-9]\d*$/.test(requested) && !rows.some((row) => String(row.id) === requested)) {
+        const row = await api.conversationInfo(requested);
+        if (request === listRequest.current) setLinked(row);
+      } else setLinked(undefined);
     } catch (err) {
-      if (request === listRequest.current) setListError((err as Error).message);
+      if (request === listRequest.current) {
+        setLinked(undefined);
+        setListError((err as Error).message);
+      }
     } finally {
       if (request === listRequest.current) setListLoading(false);
     }
   }, [requested]);
 
   React.useEffect(() => {
-    let alive = true;
     void refreshConversations();
-    void api
-      .agents()
-      .then((agentRows) => {
-        if (!alive) return;
-        const available = agentRows.filter(
-          (agent) => agent.enabled && (CHAT_ROLES.has(agent.key) || (!agent.builtin && agent.role === "assistant")),
-        );
-        setAgents(available);
-        setAgentKey(available.find((agent) => agent.key === "pi")?.key ?? available[0]?.key ?? "");
-      })
-      .catch((err) => {
-        if (alive) setAgentsError((err as Error).message);
-      });
     return () => {
-      alive = false;
       listRequest.current++;
     };
   }, [refreshConversations]);
@@ -251,15 +234,19 @@ function ChatWorkspace() {
     setDrafts((current) => ({ ...current, [id]: update(current[id] ?? emptyDraft) }));
   }
 
+  function created(row: Conversation, draft?: string) {
+    setConversations((current) => [row, ...current.filter((item) => item.id !== row.id)]);
+    if (draft) updateDraft(row.id, () => ({ text: draft, attachments: [] }));
+    selectConversation(row.id);
+  }
+
   async function createConversation() {
     if (!agentKey || creating) return;
     setCreating(true);
     setError("");
     try {
       const row = await api.createConversation(agentKey, "新对话");
-      setConversations((current) => [row, ...current]);
-      selectConversation(row.id);
-      void refreshConversations();
+      created(row);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -280,6 +267,26 @@ function ChatWorkspace() {
       }));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSending(false);
+    }
+  }
+
+  const canQueue = !!interactiveRun && !sending && !!text.trim() && !attachments.length;
+  async function enqueue(mode: "steer" | "followUp") {
+    if (!canQueue || !selected || !interactiveRun) return;
+    setSending(true);
+    setError("");
+    try {
+      const { status } = await api.queuePiMessage(selected, interactiveRun, mode, text);
+      updateDraft(selected, (draft) => (draft.text === text ? { ...draft, text: "" } : draft));
+      if (selectedRef.current === selected) {
+        setQueueRevision((n) => n + 1);
+        const pending = mode === "steer" ? "已提交纠偏" : "已排队";
+        toast.success(status === "handled" ? "PI 已处理消息" : pending);
+      }
+    } catch (err) {
+      if (selectedRef.current === selected) setError((err as Error).message);
     } finally {
       setSending(false);
     }
@@ -331,7 +338,7 @@ function ChatWorkspace() {
     if (!selected || readOnly) return;
     conversation.setStatus("stopping");
     try {
-      const result = await api.stopRetestConversation(selected);
+      const result = await api.stopConversation(selected);
       conversation.setStatus(result.status);
       await refreshConversations();
     } catch (err) {
@@ -351,7 +358,13 @@ function ChatWorkspace() {
   async function remove(row: Conversation) {
     try {
       const result = await api.deleteConversation(row.id);
-      if (result.deleted && selectedRef.current === row.id) selectConversation(null, true);
+      if (result.deleted) {
+        setConversations((rows) => rows.filter((item) => item.id !== row.id));
+        if (selectedRef.current === row.id) {
+          selectConversation(conversations.find((item) => item.id !== row.id)?.id ?? null, true);
+          return;
+        }
+      }
       await refreshConversations();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -359,19 +372,6 @@ function ChatWorkspace() {
   }
 
   const currentAgent = agents.find((agent) => agent.key === (current?.agent_key ?? agentKey));
-  const needle = query.trim().toLowerCase();
-  const visible = independent.filter((row) =>
-    [row.title, row.agent_name, row.agent_key].some((value) => value?.toLowerCase().includes(needle)),
-  );
-  const groups = new Map<string, { name: string; rows: Conversation[] }>();
-  for (const row of visible) {
-    const key = isPinned(row) ? "" : row.agent_key;
-    const name = key ? row.agent_name || key : "已置顶";
-    const group = groups.get(key);
-    if (group) group.rows.push(row);
-    else groups.set(key, { name, rows: [row] });
-  }
-
   const configuredProfile = current?.llm_profile_id ?? currentAgent?.llm_profile_id;
   const profile = configuredProfile
     ? profiles.find((p) => String(p.id) === String(configuredProfile))
@@ -382,7 +382,7 @@ function ChatWorkspace() {
   const userMessages = messages.filter((m) => m.kind === "user");
   React.useEffect(() => {
     setFocusActivity(undefined);
-    setRenameOpen(false);
+    setRenameTarget(null);
     void selected;
   }, [selected]);
   async function changeProfile(value: string) {
@@ -399,94 +399,75 @@ function ChatWorkspace() {
     }
   }
   async function rename() {
-    if (!selected || !titleDraft.trim() || renameBusy) return;
+    if (!renameTarget || !titleDraft.trim() || renameBusy) return;
     setRenameBusy(true);
     try {
-      await api.renameConversation(selected, titleDraft.trim());
+      await api.renameConversation(renameTarget, titleDraft.trim());
       await refreshConversations();
-      setRenameOpen(false);
+      setRenameTarget(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "重命名失败");
     } finally {
       setRenameBusy(false);
     }
   }
-  function showPanel(next: typeof panel) {
-    setPanel(next);
-    setInspectorOpen(true);
-  }
   function locate(seq: number) {
     setFocusActivity(seq);
     if (!wide) setInspectorOpen(false);
   }
-  let emptyMessage = "选择或新建一个独立会话。";
+  const loading = listLoading || conversation.loading;
+  const welcome = current ? "今天想聊点什么？" : "开始一段新对话";
+  const steeringHint = mobile ? "输入纠偏消息…" : "Enter 纠偏，⌘/Ctrl + Enter 排队";
+  const messageHint = running ? "可先编辑，等待回复状态更新…" : "输入消息，Shift+Enter 换行…";
+  let emptyMessage = agents.length ? "直接开始，或为项目选择工作目录。" : "暂无已启用的对话 Agent。";
   if (listLoading || conversation.loading) emptyMessage = "正在加载对话…";
-  else if (current) emptyMessage = "此会话暂无消息，发送第一条消息开始工作。";
   else if (requested) emptyMessage = "找不到链接指向的会话，请从列表选择。";
 
+  function beginRename(row: Conversation) {
+    setTitleDraft(row.title || "");
+    setRenameTarget(row.id);
+  }
   const sidebar = (
     <>
-      <div className="fate-chat-brand-row">
-        <Link href="/dashboard" className="workbench-brand" aria-label="FATE 仪表盘">
-          <FateBrand />
-        </Link>
-        <div className="flex items-center gap-1">
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={!agentKey || creating}
-            onClick={() => void createConversation()}
-          >
-            <Plus />
-            新建
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="搜索会话"
-            aria-expanded={searchOpen}
-            onClick={() => setSearchOpen((v) => !v)}
-          >
-            <Search />
-          </Button>
-          {mobile && (
-            <Button variant="ghost" size="icon-sm" aria-label="关闭会话列表" onClick={() => setListOpen(false)}>
-              <X />
-            </Button>
-          )}
-        </div>
+      <div className="pi-brand">
+        <FateMark />
+        <span className="flex-1">Fate Chat</span>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          title="收起会话列表"
+          aria-label="收起会话列表"
+          onClick={() => (mobile ? setListOpen(false) : setSidebarHidden(true))}
+        >
+          {mobile ? <X /> : <PanelLeftClose />}
+        </Button>
       </div>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button variant="outline" className="w-full justify-between">
-            独立会话工作区
-            <ChevronDown />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent>
-          <DropdownMenuGroup>
-            {[
-              ["/dashboard", "仪表盘"],
-              ["/function/tasks", "任务工作区"],
-              ["/function/assets", "资产管理"],
-              ["/function/findings", "发现与报告"],
-            ].map(([url, label]) => (
-              <DropdownMenuItem asChild key={url}>
-                <Link href={url}>{label}</Link>
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuGroup>
-        </DropdownMenuContent>
-      </DropdownMenu>
-      <Field className="mt-2">
-        <FieldLabel htmlFor="new-session-agent" className="sr-only">
-          新会话 Agent
-        </FieldLabel>
+      <div className="flex gap-2">
+        <Button className="min-w-0 flex-1" disabled={!agentKey || creating} onClick={() => void createConversation()}>
+          {creating ? <Loader2 className="animate-spin" /> : <SquarePen />}新对话
+        </Button>
+        {agentKey === "pi" && <PiSettings recent={recent} created={created} />}
+      </div>
+      <SessionLibrary
+        rows={conversations}
+        loading={listLoading}
+        error={listError}
+        running={running}
+        selected={selected}
+        retry={refreshConversations}
+        select={selectConversation}
+        rename={beginRename}
+        pin={togglePin}
+        remove={setDeleteTarget}
+      />
+      <div className="pi-library-footer">
         <Select value={agentKey} onValueChange={setAgentKey} disabled={!agents.length}>
-          <SelectTrigger id="new-session-agent" className="w-full">
+          <SelectTrigger aria-label="新对话 Agent" title="新对话使用的 Agent" className="w-full">
+            <Bot />
+            <span className="text-muted-foreground text-xs">新对话使用</span>
             <SelectValue placeholder="暂无可用 Agent" />
           </SelectTrigger>
-          <SelectContent position="popper" align="start">
+          <SelectContent position="popper" side="top" align="start">
             <SelectGroup>
               {agents.map((a) => (
                 <SelectItem key={a.key} value={a.key}>
@@ -496,153 +477,66 @@ function ChatWorkspace() {
             </SelectGroup>
           </SelectContent>
         </Select>
-      </Field>
-      {agentsError && (
-        <p role="alert" className="mt-2 text-destructive text-xs">
-          Agent 列表加载失败
-        </p>
-      )}
-      {searchOpen && (
-        <InputGroup className="mt-2 h-8">
-          <InputGroupInput
-            type="search"
-            aria-label="搜索会话"
-            placeholder="搜索标题或 Agent"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          <InputGroupAddon>
-            <Search />
-          </InputGroupAddon>
-        </InputGroup>
-      )}
-      <div className="flex justify-between px-1 pt-4 pb-2">
-        <span className="fate-chat-overline">会话</span>
-        <span className="text-muted-foreground text-xs">{independent.length}</span>
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        {listLoading && (
-          <p role="status" className="p-3 text-muted-foreground text-xs">
-            正在加载会话…
-          </p>
-        )}
-        {listError && (
-          <p role="alert" className="p-3 text-destructive text-xs">
-            {listError}
-            <Button variant="link" size="sm" onClick={() => void refreshConversations()}>
-              重试
-            </Button>
-          </p>
-        )}
-        {[...groups].map(([key, { name, rows }]) => (
-          <section key={key}>
-            <h3 className="fate-chat-session-group">{name}</h3>
-            <ul>
-              {rows.map((row) => {
-                const active = selected === row.id,
-                  title = row.title || "新对话",
-                  date = new Date(row.updated_at || row.created_at);
-                return (
-                  <li key={row.id} className={cn("fate-chat-session-row", active && "is-active")}>
-                    <Button
-                      variant="ghost"
-                      type="button"
-                      aria-current={active ? "true" : undefined}
-                      title={title}
-                      onClick={() => selectConversation(row.id)}
-                      className="h-auto min-w-0 flex-1 flex-col items-start gap-0 whitespace-normal px-1 py-1 text-left"
-                    >
-                      <span className="block w-full truncate text-sm">
-                        {isPinned(row) && "⌖ "}
-                        {title}
-                      </span>
-                      <span className="mt-1 block text-muted-foreground text-xs">
-                        {Number.isFinite(date.valueOf()) ? conversationDate.format(date) : "时间未知"}
-                        {(active ? running : row.running) && " · 运行中"}
-                      </span>
-                    </Button>
-                    {!row.read_only && (
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
-                          <Button variant="ghost" size="icon-sm" aria-label={`${title}的更多操作`}>
-                            <Ellipsis />
-                          </Button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end">
-                          <DropdownMenuGroup>
-                            <DropdownMenuItem onSelect={() => void togglePin(row)}>
-                              {isPinned(row) ? <PinOff /> : <Pin />}
-                              {isPinned(row) ? "取消置顶" : "置顶"}
-                            </DropdownMenuItem>
-                            <DropdownMenuItem variant="destructive" onSelect={() => setDeleteTarget(row)}>
-                              <Trash2 />
-                              删除对话
-                            </DropdownMenuItem>
-                          </DropdownMenuGroup>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          </section>
-        ))}
-        {!listLoading && !listError && !visible.length && (
-          <p className="p-4 text-muted-foreground text-sm">{needle ? "没有匹配的会话" : "暂无独立会话"}</p>
-        )}
-      </div>
-      <section className="fate-chat-explorer">
-        <div className="flex items-center justify-between">
-          <h3 className="fate-chat-overline">会话附件</h3>
-          <Button variant="ghost" size="icon-sm" aria-label="查看附件记录" onClick={() => showPanel("files")}>
-            <FileText />
+        <div className="flex items-center justify-between gap-1">
+          <Button asChild variant="ghost" size="sm">
+            <Link href="/dashboard" prefetch={false}>
+              <ArrowLeft />
+              返回 Fate
+            </Link>
+          </Button>
+          <Button asChild variant="ghost" size="sm">
+            <a href="/dashboard/?settings=true&settingsTab=llm" target="_blank" rel="noopener noreferrer">
+              <Settings2 />
+              模型配置
+            </a>
           </Button>
         </div>
-        {fileRows.slice(-5).map((f) => (
-          <Button
-            variant="ghost"
-            type="button"
-            key={f.path}
-            title={f.path}
-            size="sm"
-            className="w-full justify-start"
-            onClick={() => showPanel("files")}
-          >
-            <FileText />
-            <span className="truncate">{f.name}</span>
-          </Button>
-        ))}
-        {!fileRows.length && <p className="py-2 text-muted-foreground text-xs">发送的附件会显示在这里</p>}
-      </section>
-      <div className="fate-chat-sidebar-footer">
-        <Button variant="ghost" size="xs" type="button" onClick={() => openSystemSettings("llm")}>
-          <Bot />
-          模型
-        </Button>
-        <Button asChild variant="ghost" size="xs">
-          <Link href={SYSTEM_PAGE_PATHS.skills}>
-            <Sparkles data-icon="inline-start" />
-            Skill
-          </Link>
-        </Button>
-        <Button variant="ghost" size="xs" type="button" onClick={() => openSystemSettings("settings")}>
-          <Settings2 />
-          设置
-        </Button>
       </div>
+    </>
+  );
+
+  const sessionActions = (
+    <>
+      <ConversationToolCalls conversationId={selected} revision={toolCallRevision(conversation.records, running)} />
+      {native && current && (
+        <>
+          <PiBranches
+            key={current.id}
+            current={current}
+            rows={conversations}
+            running={running}
+            select={selectConversation}
+            created={created}
+          />
+          <PiSystemPrompt key={`prompt-${current.id}`} id={current.id} />
+          <PiSettings key={`settings-${current.id}`} current={current} recent={recent} created={created} />
+        </>
+      )}
+      {current && !native && !readOnly && (
+        <Button variant="ghost" size="sm" asChild>
+          <a
+            href={`/dashboard/?settings=true&settingsTab=agents&settingsAgent=${encodeURIComponent(current.agent_key)}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Agent 配置"
+          >
+            <Bot />
+            Agent 配置
+          </a>
+        </Button>
+      )}
     </>
   );
   const inspector = (
     <>
-      <Tabs value={panel} onValueChange={(v) => setPanel(v as typeof panel)} className="shrink-0 border-b p-2">
-        <TabsList className="w-full">
-          <TabsTrigger value="outline">对话目录</TabsTrigger>
-          <TabsTrigger value="files">附件</TabsTrigger>
-        </TabsList>
-      </Tabs>
-      <header className="fate-chat-inspector-head">
-        <h2 className="font-medium">{panel === "outline" ? "对话目录" : "附件记录"}</h2>
+      <header className="pi-inspector-head">
+        <Tabs value={panel} onValueChange={(v) => setPanel(v as typeof panel)} className="min-w-0 flex-1">
+          <TabsList className="w-full">
+            <TabsTrigger value="outline">对话目录</TabsTrigger>
+            <TabsTrigger value="files">附件 {fileRows.length || ""}</TabsTrigger>
+          </TabsList>
+        </Tabs>
+
         <Button variant="ghost" size="icon-sm" aria-label="关闭侧栏" onClick={() => setInspectorOpen(false)}>
           <X />
         </Button>
@@ -670,7 +564,7 @@ function ChatWorkspace() {
               <Button
                 variant="ghost"
                 type="button"
-                className="fate-chat-outline-row h-auto whitespace-normal"
+                className="pi-outline-row h-auto whitespace-normal"
                 key={m.seq}
                 onClick={() => locate(m.seq)}
               >
@@ -703,16 +597,12 @@ function ChatWorkspace() {
           </Empty>
         )}
       </div>
-
     </>
   );
   return (
-    <main
-      className={cn("fate-chat-shell", !sidebarHidden && "has-session-list", inspectorOpen && wide && "has-inspector")}
-      aria-label="FATE 会话工作区"
-    >
+    <main className="pi-shell" aria-label="Fate Chat 独立对话">
       {!mobile && !sidebarHidden && (
-        <aside aria-label="会话列表" className="fate-chat-sessions">
+        <aside aria-label="会话列表" className="pi-sessions">
           {sidebar}
         </aside>
       )}
@@ -722,132 +612,173 @@ function ChatWorkspace() {
             <SheetTitle>会话列表</SheetTitle>
             <SheetDescription>选择会话或工作区</SheetDescription>
           </SheetHeader>
-          <aside className="fate-chat-sessions h-full">{sidebar}</aside>
+          <aside className="pi-sessions h-full">{sidebar}</aside>
         </SheetContent>
       </Sheet>
-      <section className="fate-chat-chat" aria-label="聊天内容">
-        <header className="fate-chat-topbar">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="切换会话列表"
-            onClick={() => (mobile ? setListOpen(true) : setSidebarHidden((v) => !v))}
-          >
-            <PanelLeft />
-          </Button>
-          <nav className="fate-chat-toolbar" aria-label="会话工具">
-            <ConversationToolCalls conversationId={selected} revision={toolCallRevision(conversation.records, running)} />
-            <Button variant="ghost" size="sm" onClick={() => showPanel("outline")}>
-              <History />
-              对话目录
-            </Button>
+      <section className="pi-dialogue" aria-label="聊天内容">
+        <header className="pi-topbar">
+          {(mobile || sidebarHidden) && (
             <Button
               variant="ghost"
-              size="sm"
-              disabled={!selected || readOnly}
-              onClick={() => {
-                setTitleDraft(current?.title ?? "");
-                setRenameOpen(true);
-              }}
+              size="icon-sm"
+              aria-label="打开会话列表"
+              title="打开会话列表"
+              onClick={() => (mobile ? setListOpen(true) : setSidebarHidden(false))}
             >
-              <FileText />
-              重命名
+              <PanelLeftOpen />
             </Button>
-            <Button variant="ghost" size="sm" onClick={() => openSystemSettings("agents", current?.agent_key)}>
-              <Bot />
-              系统提示
-            </Button>
-            <Button asChild variant="ghost" size="sm">
-              <Link href={SYSTEM_PAGE_PATHS.tools}>
-                <Wrench data-icon="inline-start" />
-                工具
-              </Link>
-            </Button>
-          </nav>
-          <div className="fate-chat-session-heading">
-            <h1 className="fate-chat-session-title" title={current?.title}>
-              {current?.title || "独立会话"}
+          )}
+          <div className="pi-heading">
+            <h1 className="truncate" title={current?.title}>
+              {current?.title || "Fate Chat"}
             </h1>
-            <MessageSearch current={selected ? {conversation: String(selected)} : undefined} />
+            {current && !readOnly && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                title="重命名对话"
+                aria-label="重命名对话"
+                onClick={() => beginRename(current)}
+              >
+                <Pencil />
+              </Button>
+            )}
           </div>
+          {!mobile && selected && (
+            <nav className="pi-actions" aria-label="会话工具">
+              {sessionActions}
+            </nav>
+          )}
+          <MessageSearch
+            independent
+            current={selected ? { conversation: String(selected) } : undefined}
+            trigger={
+              <Button variant="ghost" size="icon-sm" aria-label="搜索对话消息" title="搜索对话消息">
+                <Search />
+              </Button>
+            }
+          />
           <Button
             variant="ghost"
             size="icon-sm"
-            aria-label="切换右侧栏"
+            title="对话目录和附件"
+            aria-label="对话目录和附件"
             aria-expanded={inspectorOpen}
+            disabled={!selected}
             onClick={() => setInspectorOpen((v) => !v)}
           >
-            <Activity />
+            <PanelRight />
           </Button>
+          {mobile && selected && (
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button variant="ghost" size="icon-sm" aria-label="会话工具">
+                  <Ellipsis />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="flex w-48 flex-col p-1 [&>button]:justify-start">
+                {sessionActions}
+              </PopoverContent>
+            </Popover>
+          )}
         </header>
-        {searchingHistory && selected ? <SourceTranscript
-          key={`${selected}:${searchAnchor}`} conversationId={selected} session="conversation" anchor={searchAnchor}
-          searchQuery={searchParams.get("message_query") || ""} searchMode searchPosition={messageSearchPosition(searchParams, searchAnchor)} onLatest={returnLatest}
-        /> : <MessageScrollerProvider
-          key={selected}
-          autoScroll
-          scrollMargin={0}
-          scrollPreviousItemPeek={0}
-          scrollEdgeThreshold={60}
-        >
-          <MessageScroller>
-            <MessageScrollerViewport ref={messageViewport} preserveScrollOnPrepend aria-label="对话消息">
-              <MessageScrollerContent className="fate-chat-message-content">
-                {conversation.hasMore && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={conversation.loading}
-                    onClick={(e) =>
-                      void conversation.loadEarlier(
-                        e.currentTarget.closest<HTMLElement>('[data-slot="message-scroller-viewport"]'),
-                      )
+        {searchingHistory && selected ? (
+          <SourceTranscript
+            key={`${selected}:${searchAnchor}`}
+            conversationId={selected}
+            session="conversation"
+            anchor={searchAnchor}
+            searchQuery={searchParams.get("message_query") || ""}
+            searchMode
+            searchPosition={messageSearchPosition(searchParams, searchAnchor)}
+            onLatest={returnLatest}
+          />
+        ) : (
+          <MessageScrollerProvider
+            key={selected}
+            autoScroll
+            scrollMargin={0}
+            scrollPreviousItemPeek={0}
+            scrollEdgeThreshold={60}
+          >
+            <MessageScroller>
+              <MessageScrollerViewport ref={messageViewport} preserveScrollOnPrepend aria-label="对话消息">
+                <MessageScrollerContent className="pi-message-content">
+                  {conversation.hasMore && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={conversation.loading}
+                      onClick={(e) =>
+                        void conversation.loadEarlier(
+                          e.currentTarget.closest<HTMLElement>('[data-slot="message-scroller-viewport"]'),
+                        )
+                      }
+                    >
+                      {conversation.loading ? "加载中…" : "加载更早消息"}
+                    </Button>
+                  )}
+                  <Transcript
+                    conversationId={selected ?? undefined}
+                    activity={messages}
+                    live={running}
+                    pendingStatus={conversation.status === "stopping" ? "stopping" : undefined}
+                    chat
+                    model={profile?.model}
+                    scrollItems
+                    focusActivity={focusActivity}
+                    fetchDetail={(seq) =>
+                      selected === null ? Promise.resolve("") : api.conversationMsgDetail(selected, seq)
                     }
-                  >
-                    {conversation.loading ? "加载中…" : "加载更早消息"}
-                  </Button>
-                )}
-                <Transcript
-                  conversationId={selected ?? undefined}
-                  activity={messages}
-                  live={running}
-                  pendingStatus={conversation.status === "stopping" ? "stopping" : undefined}
-                  chat
-                  model={profile?.model}
-                  scrollItems
-                  focusActivity={focusActivity}
-                  fetchDetail={(seq) =>
-                    selected === null ? Promise.resolve("") : api.conversationMsgDetail(selected, seq)
-                  }
-                />
-                {!messages.length && !conversation.error && !listError && (
-                  <Empty>
-                    <EmptyHeader>
-                      <Sparkles className="mx-auto" />
-                      <EmptyTitle>开始一次对话</EmptyTitle>
-                      <EmptyDescription>{emptyMessage}</EmptyDescription>
-                    </EmptyHeader>
-                  </Empty>
-                )}
-              </MessageScrollerContent>
-            </MessageScrollerViewport>
-            <ConversationPromptFollow
-              viewport={messageViewport}
-              running={running}
-              messages={messages}
-              locating={focusActivity != null}
-            />
-            <MessageScrollerButton className="conversation-jump" aria-label="滚动到最新消息" title="滚动到最新消息" />
-          </MessageScroller>
-        </MessageScrollerProvider>}
+                  />
+                  {!messages.length && !conversation.error && !listError && (
+                    <div className="pi-welcome">
+                      <FateMark size={54} />
+                      <h2>{loading ? "正在加载…" : welcome}</h2>
+                      {current && !conversation.loading ? (
+                        <p>
+                          {current.agent_name || currentAgent?.name || current.agent_key}
+                          {current.pi_options?.workspace && <span> · {current.pi_options.workspace}</span>}
+                        </p>
+                      ) : (
+                        <p>{emptyMessage}</p>
+                      )}
+                      {!current && !listLoading && (
+                        <div className="flex flex-wrap justify-center gap-2">
+                          <Button disabled={!agentKey || creating} onClick={() => void createConversation()}>
+                            <SquarePen />
+                            新对话
+                          </Button>
+                          {agentKey === "pi" && <PiSettings recent={recent} created={created} expanded />}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </MessageScrollerContent>
+              </MessageScrollerViewport>
+              <ConversationPromptFollow
+                viewport={messageViewport}
+                running={running}
+                messages={messages}
+                locating={focusActivity != null}
+              />
+              <MessageScrollerButton className="conversation-jump" aria-label="滚动到最新消息" title="滚动到最新消息" />
+            </MessageScroller>
+          </MessageScrollerProvider>
+        )}
         {selected && !conversation.connected && !conversation.loading && !conversation.error && (
           <p role="status" className="px-4 text-muted-foreground text-xs">
             实时连接恢复中，已有内容已保留
           </p>
         )}
-        {(error || conversation.error || profileError) && (
+        {(error || conversation.error || profileError || (listError && (mobile || sidebarHidden))) && (
           <div role="alert" className="border-t p-3 text-destructive text-sm">
-            {error || conversation.error || profileError}
+            {error || conversation.error || profileError || listError}
+            {listError && (
+              <Button variant="link" size="sm" onClick={() => void refreshConversations()}>
+                重试
+              </Button>
+            )}
             {conversation.historyFailed && (
               <Button
                 variant="link"
@@ -873,6 +804,11 @@ function ChatWorkspace() {
         ) : (
           selected !== null && (
             <ConversationComposer
+              notice={
+                interactiveRun && (
+                  <PiQueue key={`${selected}-${interactiveRun}-${queueRevision}`} id={selected} run={interactiveRun} />
+                )
+              }
               attachments={
                 !!attachments.length && (
                   <div className="pi-composer-attachments">
@@ -904,10 +840,10 @@ function ChatWorkspace() {
               editor={
                 <InputGroupTextarea
                   aria-label="会话消息"
-                  placeholder="输入消息，Shift+Enter 换行…"
+                  placeholder={interactiveRun ? steeringHint : messageHint}
                   value={text}
                   disabled={sending}
-                  className="max-h-40"
+                  rows={1}
                   onChange={(e) => {
                     const value = e.currentTarget.value;
                     updateDraft(selected, (d) => ({ ...d, text: value }));
@@ -915,41 +851,62 @@ function ChatWorkspace() {
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                       e.preventDefault();
-                      void send();
+                      if (interactiveRun) void enqueue(e.ctrlKey || e.metaKey ? "followUp" : "steer");
+                      else if (!running) void send();
                     }
                   }}
                 />
               }
               actions={
                 running ? (
-                  <InputGroupButton variant="destructive" size="sm" aria-label="停止生成" onClick={() => void stop()}>
-                    <Square />
-                    停止
-                  </InputGroupButton>
+                  <>
+                    {interactiveRun && (
+                      <>
+                        <InputGroupButton
+                          size="sm"
+                          title="本轮工具执行完后，优先处理这条消息"
+                          disabled={!canQueue}
+                          onClick={() => void enqueue("steer")}
+                        >
+                          纠偏
+                        </InputGroupButton>
+                        <InputGroupButton
+                          size="sm"
+                          title="当前工作完成后再处理"
+                          disabled={!canQueue}
+                          onClick={() => void enqueue("followUp")}
+                        >
+                          排队
+                        </InputGroupButton>
+                      </>
+                    )}
+                    <InputGroupButton variant="destructive" size="sm" aria-label="停止生成" onClick={() => void stop()}>
+                      <Square />
+                      停止
+                    </InputGroupButton>
+                  </>
                 ) : (
-                  <InputGroupButton
-                    variant="secondary"
-                    size="sm"
-                    aria-label="发送"
+                  <ComposerSendButton
+                    label="发送"
+                    sending={sending}
                     disabled={sending || (!text.trim() && !attachments.length)}
                     onClick={() => void send()}
-                  >
-                    {sending ? <Loader2 className="animate-spin" /> : <ArrowRight data-icon="inline-start" />}发送
-                  </InputGroupButton>
+                  />
                 )
               }
               footer={
                 <>
-                  <div className="flex min-w-0 flex-wrap items-center gap-1">
+                  <div className="flex min-w-0 items-center gap-1">
                     <Button
                       variant="ghost"
                       size="icon-sm"
                       className="pi-composer-control"
                       aria-label="上传附件"
-                      disabled={sending}
+                      title="上传附件"
+                      disabled={sending || !!interactiveRun}
                       onClick={() => fileInput.current?.click()}
                     >
-                      <ImageIcon />
+                      <Paperclip />
                     </Button>
                     <input
                       ref={fileInput}
@@ -983,7 +940,7 @@ function ChatWorkspace() {
         )}
       </section>
       {inspectorOpen && wide && (
-        <aside aria-label="会话详情侧栏" className="fate-chat-inspector">
+        <aside aria-label="会话详情侧栏" className="pi-inspector">
           {inspector}
         </aside>
       )}
@@ -991,12 +948,17 @@ function ChatWorkspace() {
         <SheetContent showCloseButton={false} className="gap-0 p-0">
           <SheetHeader className="sr-only">
             <SheetTitle>会话详情</SheetTitle>
-            <SheetDescription>对话目录、附件和用量</SheetDescription>
+            <SheetDescription>对话目录和附件</SheetDescription>
           </SheetHeader>
           {inspector}
         </SheetContent>
       </Sheet>
-      <Dialog open={renameOpen} onOpenChange={setRenameOpen}>
+      <Dialog
+        open={renameTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setRenameTarget(null);
+        }}
+      >
         <DialogContent>
           <DialogHeader>
             <DialogTitle>重命名会话</DialogTitle>
@@ -1014,7 +976,7 @@ function ChatWorkspace() {
               <Input
                 id="session-title"
                 value={titleDraft}
-                maxLength={200}
+                maxLength={120}
                 onChange={(e) => setTitleDraft(e.target.value)}
               />
             </Field>

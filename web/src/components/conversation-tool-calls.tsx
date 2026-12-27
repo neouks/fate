@@ -114,7 +114,7 @@ export function ConversationToolCalls({conversationId,revision}: {conversationId
   const [open,setOpen]=React.useState(false);
   React.useEffect(()=>setOpen(false),[conversationId]);
   return <Dialog open={open} onOpenChange={setOpen}>
-    <DialogTrigger asChild><Button variant="ghost" size="sm" disabled={!conversationId}><Wrench data-icon="inline-start"/>工具调用</Button></DialogTrigger>
+    <DialogTrigger asChild><Button variant="ghost" size="sm" title="工具调用" aria-label="工具调用" disabled={!conversationId}><Wrench data-icon="inline-start"/>工具调用</Button></DialogTrigger>
     <DialogContent className="flex flex-col overflow-hidden sm:max-w-5xl">
       <DialogHeader><DialogTitle>工具调用记录</DialogTitle>
         <DialogDescription>当前对话的全部调用，包括 Bash、read、write 和自定义工具。点击记录查看参数与结果；类型按当前工具注册表识别。</DialogDescription>

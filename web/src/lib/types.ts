@@ -14,6 +14,9 @@ export interface TaskStorage {
 }
 
 export interface Task {
+  auto_scenario?: 'breadth'|'depth'|'default'|null;
+  target_address?: string;
+  report_severities?: ('critical'|'high'|'medium'|'low')[];
   command_gate_mode?: import("./task-gate-policy").TaskGateMode | null;
   goal_operator?: GoalOperator;
   execution_mode?: "managed" | "manual";
@@ -847,6 +850,8 @@ export interface Activity {
       diagnostic?: {title: string; detail?: string; advice?: string};
     };
     tool_receipt?: {outcome: string; operation_id?: number; phase?: string; timeout?: boolean};
+    inherited?: boolean;
+    queued_input?: boolean;
     worker_feedback?: { id: number; intent_id: number; state: string; source_activity_id?: number };
   };
   source_task_id?: string;
@@ -933,7 +938,16 @@ export interface FindingRetest {
   finished_at: string | null;
 }
 
+export type PiChatOptions = {
+  mode: "native" | "append" | "custom";
+  prompt?: string;
+  workspace?: string;
+  context?: boolean;
+};
 export interface Conversation {
+  independent?: boolean;
+  pi_options?: PiChatOptions | null;
+  parent_conversation_id?: number | null;
   read_only?: boolean;
   retired?: boolean;
   id: number;
@@ -1172,6 +1186,7 @@ export interface Settings {
   python_interpreter?: string; // 自定义脚本工具的 python 解释器路径(空=运行时检测)
   workers?: number; // 并发工作 agent 数(默认3)；对之后启动的任务生效
   global_worker_limit?: number; // 全部任务共享的 Worker 槽位（默认20）；下一次领取生效
+  context_compaction_disabled?: boolean; // 取消所有 Agent 的上下文压缩，默认 true
   planner_context_budget_tokens?: number; // 压缩阈值，0 使用 PI 自动压缩
   worker_total_token_limit?: number; // 每个 Worker 意图的累计输入与输出，0 表示不限
   worker_cache_read_budget_percent?: number; // 已确认缓存读取占执行预算的比例，默认 0%，真实统计保留
@@ -1203,7 +1218,9 @@ export interface GlobalProxyProbeResult {
 }
 
 // ---- LLM config ----
+export type AutomaticWindow = { tokens: number; source: "provider" | "metadata" | "catalog" | "default" };
 export interface LLMProfile {
+  effective?: {contextWindow: number; contextWindowSource: "custom" | AutomaticWindow["source"]; automaticWindow: AutomaticWindow};
   supports_images?: boolean;
   id: string;
   name: string;
@@ -1227,7 +1244,7 @@ export interface LLMProfile {
   // true（默认）= 流式(SSE) | false = 真·非流式(stream:false，一次性返回)。
   streaming?: boolean;
   // 单次回复的输出上限(token)。0 = 使用平台按思考模式设置的默认预算。
-  // 注意与 context_window_k 区分：后者是模型总容量，只在本地用于压缩阈值。
+  // context_window_k 为总容量的手动覆盖值，0 使用自动识别。
   max_tokens?: number;
   detected_max_tokens?: number;
   // 上限用哪个请求字段名，仅 format="openai" 有意义：

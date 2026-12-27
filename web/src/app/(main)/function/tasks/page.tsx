@@ -2,12 +2,13 @@
 
 import { cacheSample, formatTokenCount, tokenBreakdown, tokenSummaryMetrics } from "@/lib/token-usage";
 import { CacheHitValue, TokenSummary } from "@/components/token-summary";
+import { reuseRows, sameJson } from "@/lib/poll-data";
 import {useVisiblePoll} from "@/hooks/use-visible-poll";
 
 import * as React from "react";
 
 import Link from "next/link";
-import {useRouter} from "next/navigation";
+import { openTaskLauncher } from "@/components/task-launcher-host";
 
 import {
   DndContext,
@@ -29,7 +30,6 @@ import {
   GripVerticalIcon,
   Loader2Icon,
   MessageCircleQuestionMarkIcon,
-  PaperclipIcon,
   PauseIcon,
   PencilIcon,
   PinIcon,
@@ -38,7 +38,6 @@ import {
   PlusIcon,
   SaveIcon,
   SearchIcon,
-  SlidersHorizontalIcon,
   StarIcon,
   TagsIcon,
   Trash2Icon,
@@ -60,22 +59,9 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import {
-  Combobox,
-  ComboboxChip,
-  ComboboxChips,
-  ComboboxChipsInput,
-  ComboboxContent,
-  ComboboxEmpty,
-  ComboboxItem,
-  ComboboxList,
-  ComboboxValue,
-} from "@/components/ui/combobox";
 import {
   Dialog,
   DialogClose,
@@ -98,14 +84,12 @@ import {
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from "@/components/ui/item";
-import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import {
   Sheet,
-  SheetClose,
   SheetContent,
   SheetDescription,
   SheetFooter,
@@ -115,21 +99,15 @@ import {
 } from "@/components/ui/sheet";
 import { Spinner } from "@/components/ui/spinner";
 import { SortableHead } from "@/components/ui/sortable-head";
-import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import type {
-  Asset,
-  ChatAttachment,
-  Company,
   DeleteTaskOptions,
   DeleteTaskResult,
-  LLMProfile,
   Task,
   TaskStorage,
   TaskArchive,
@@ -141,8 +119,6 @@ import { cn } from "@/lib/utils";
 // POLL_MS is the task-list refresh interval. Task state moves on the server (planner /
 // worker), so the list has to be pulled; 10s is plenty for status / 进度 / token 变化.
 const POLL_MS = 10_000;
-const MAX_TASK_ASSETS = 100;
-const TASK_ASSET_TYPES = ["root_domain", "ip", "subdomain", "app", "service", "endpoint"] as const;
 
 // fmtDuration renders a run duration in seconds as a compact human string.
 function fmtDuration(sec: number): string {
@@ -170,6 +146,47 @@ function taskDuration(task: Task, nowSec: number): number {
         ? task.completed_unix
         : (task.last_activity_unix ?? 0);
   return end > start ? end - start : 0;
+}
+
+// Only duration cells subscribe. One timer serves every running row and the preview.
+const clockListeners = new Set<() => void>();
+let clockTimer: ReturnType<typeof setInterval> | undefined;
+let clockSecond = 0;
+const currentSecond = () => clockSecond;
+function notifyClock() {
+  clockSecond = Math.floor(Date.now() / 1000);
+  for (const update of clockListeners) update();
+}
+function syncClock() {
+  clearInterval(clockTimer);
+  if (!document.hidden && clockListeners.size) {
+    notifyClock();
+    clockTimer = setInterval(notifyClock, 1000);
+  }
+}
+function subscribeClock(update: () => void) {
+  clockListeners.add(update);
+  if (clockListeners.size === 1) {
+    document.addEventListener("visibilitychange", syncClock);
+    syncClock();
+  }
+  return () => {
+    clockListeners.delete(update);
+    if (!clockListeners.size) {
+      document.removeEventListener("visibilitychange", syncClock);
+      clearInterval(clockTimer);
+    }
+  };
+}
+
+function RunningDuration({ task }: { task: Task }) {
+  const now = React.useSyncExternalStore(subscribeClock, currentSecond, () => 0);
+  return <span className="text-foreground">{fmtDuration(taskDuration(task, now))}</span>;
+}
+
+function TaskDuration({ task }: { task: Task }) {
+  if (task.status === "running") return <RunningDuration task={task} />;
+  return <span className="text-muted-foreground">{fmtDuration(taskDuration(task, 0))}</span>;
 }
 
 // deleteDetails takes only the countable part of the result so callers can pass an
@@ -268,8 +285,6 @@ function taskCreatedUnix(task: Task): number {
 }
 
 export default function TasksPage() {
-  const router=useRouter();
-  React.useEffect(()=>{const go=()=>router.push('/function/tasks/new');if(new URL(window.location.href).searchParams.get('create')==='1')router.replace('/function/tasks/new');window.addEventListener('fate:create-task',go);return()=>window.removeEventListener('fate:create-task',go);},[router]);
   const [activeTab, setActiveTab] = React.useState("current");
   React.useEffect(() => {
     if (new URLSearchParams(window.location.search).get("tab") === "archived") setActiveTab("archived");
@@ -293,7 +308,6 @@ export default function TasksPage() {
   const { field: sortField, direction: sortDirection } = sortPreference;
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(20);
-  const [nowSec, setNowSec] = React.useState(() => Math.floor(Date.now() / 1000));
   const [batchControlling, setBatchControlling] = React.useState<"pause" | "resume" | null>(null);
   const [movingCategory, setMovingCategory] = React.useState(false);
   const [previewTaskID, setPreviewTaskID] = React.useState<string | null>(null);
@@ -327,7 +341,6 @@ export default function TasksPage() {
     );
   }, [categoryFilter, filtersHydrated, statusFilter]);
 
-  const filtered=tasks;
 
   const sortTasksBy = React.useCallback(
     (field: TaskSortField) => {
@@ -346,7 +359,6 @@ export default function TasksPage() {
     setPage(1);
   }, [query, statusFilter, categoryFilter]);
 
-  const paginated=tasks;
   const [selectedIds, setSelectedIds] = React.useState<Set<string>>(() => new Set());
   React.useEffect(()=>{
     for(const id of selectionRows.current.keys())if(!selectedIds.has(id))selectionRows.current.delete(id);
@@ -362,7 +374,7 @@ export default function TasksPage() {
     });
   }, []);
 
-  const pageIds = React.useMemo(() => paginated.map((t) => t.id), [paginated]);
+  const pageIds = React.useMemo(() => tasks.map((t) => t.id), [tasks]);
   // Storage-sorted pages already include the measurements used to rank them.
   const storageKey = activeTab === "current" && sortField !== "storage" ? [...pageIds].sort().join(",") : "";
   const [storage, setStorage] = React.useState<Record<string, TaskStorage | null>>({});
@@ -372,12 +384,14 @@ export default function TasksPage() {
     const ids = storageKey.split(",");
     try {
       const sizes = await api.taskStorage(ids, signal);
-      if (!signal.aborted) setStorage(Object.fromEntries(ids.map(id => [id, sizes[id] ?? null])));
+      if (signal.aborted) return;
+      const next = Object.fromEntries(ids.map(id => [id, sizes[id] ?? null]));
+      setStorage(previous => sameJson(previous, next) ? previous : next);
     } catch {
       if (!signal.aborted) setStorage(Object.fromEntries(ids.map(id => [id, null])));
     }
   }, [storageKey]);
-  useVisiblePoll(readStorage, 60_000);
+  useVisiblePoll(readStorage, 60_000, !!storageKey);
 
   const pageSelectedCount = React.useMemo(
     () => pageIds.filter((id) => selectedIds.has(id)).length,
@@ -404,11 +418,6 @@ export default function TasksPage() {
     [pageIds],
   );
 
-  // lastRef holds the previous poll's serialized payload: the list is re-fetched every
-  // POLL_MS but usually comes back unchanged, and setTasks on an identical payload would
-  // re-render the whole page for nothing. Bail out when it matches.
-  const lastRef = React.useRef<string>("");
-
   const [refreshVersion,refresh]=React.useReducer((n:number)=>n+1,0);
   const load=React.useCallback(()=>refresh(),[]);
   const readTasks=React.useCallback(async(signal:AbortSignal)=>{
@@ -417,8 +426,8 @@ export default function TasksPage() {
         category:categoryFilter===UNCATEGORIZED_VALUE?'uncategorized':categoryFilter,sort:sortField,direction:sortDirection},signal);
       if(signal.aborted)return;
       setTotal(r.total??0);setPage(r.page??page);setListError('');
-      const next=r.tasks.map(t=>t.id===r.active?{...t,active:true}:t),sig=JSON.stringify(next);
-      if(sig!==lastRef.current){lastRef.current=sig;setTasks(next);}
+      const next = r.tasks.map(task => task.id === r.active ? { ...task, active: true } : task);
+      setTasks(previous => reuseRows(previous, next));
     }catch(error){if(!signal.aborted)setListError((error as Error).message);}
   },[page,pageSize,query,statusFilter,categoryFilter,sortField,sortDirection,refreshVersion]);
   useVisiblePoll(readTasks,POLL_MS);
@@ -440,20 +449,15 @@ export default function TasksPage() {
   }, [loadCategories]);
 
   const refreshCategoriesAndTasks = React.useCallback(() => {
-    lastRef.current = "";
     loadCategories();
     load();
   }, [load, loadCategories]);
 
   const applyTaskCategoryMove = React.useCallback(
     (taskID: string, category: TaskCategory | null) => {
-      setTasks((current) => {
-        const next = current.map((task) =>
-          task.id === taskID ? { ...task, category_id: category?.id, category_name: category?.name } : task,
-        );
-        lastRef.current = JSON.stringify(next);
-        return next;
-      });
+      setTasks(current => current.map(task =>
+        task.id === taskID ? { ...task, category_id: category?.id, category_name: category?.name } : task,
+      ));
       loadCategories();
     },
     [loadCategories],
@@ -464,18 +468,6 @@ export default function TasksPage() {
     if (categoryFilter === "all" || categoryFilter === UNCATEGORIZED_VALUE) return;
     if (!categories.some((category) => String(category.id) === categoryFilter)) setCategoryFilter("all");
   }, [categories, categoriesLoaded, categoryFilter]);
-
-  // 只在确有 running 任务时才每秒 tick——其余情况「运行时长」是静态值,空转的 tick 会白白
-  // 重渲染整张表。
-  const hasRunning = React.useMemo(() => tasks.some((t) => t.status === "running"), [tasks]);
-
-  // tick every second so running tasks' 运行时长 counts up live.
-  React.useEffect(() => {
-    if (!hasRunning) return;
-    setNowSec(Math.floor(Date.now() / 1000));
-    const i = setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 1000);
-    return () => clearInterval(i);
-  }, [hasRunning]);
 
   const deleteTask = React.useCallback(
     async (id: string, options: DeleteTaskOptions) => {
@@ -495,9 +487,6 @@ export default function TasksPage() {
     [load],
   );
 
-  // controlTask 是行内暂停/继续:批量走 controlTasksBatch,单行走单任务接口,省去
-  // 「先勾选再点批量」。清空 lastRef 让下一次轮询即使负载相同也照单接收,否则状态
-  // 回写会被去重挡掉、按钮看起来没反应。
   const controlTask = React.useCallback(
     async (id: string, action: "pause" | "resume") => {
       try {
@@ -509,7 +498,6 @@ export default function TasksPage() {
         toast.error(`${action === "pause" ? "暂停" : "继续"}失败：${(e as Error).message}`);
       } finally {
         // 无论成败都刷新:失败多半是状态已变化,重新拉取才能让按钮回到正确形态。
-        lastRef.current = "";
         load();
       }
     },
@@ -521,7 +509,6 @@ export default function TasksPage() {
       try {
         await api.renameTask(task.id, name);
         toast.success(`任务 #${task.id} 已重命名`);
-        lastRef.current = "";
         load();
       } catch (error) {
         toast.error(`重命名失败：${(error as Error).message}`);
@@ -537,7 +524,6 @@ export default function TasksPage() {
       try {
         await api.pinTask(task.id, !pinned);
         toast.success(pinned ? `任务 #${task.id} 已取消置顶` : `任务 #${task.id} 已置顶`);
-        lastRef.current = "";
         load();
       } catch (error) {
         toast.error(`${pinned ? "取消置顶" : "置顶"}失败：${(error as Error).message}`);
@@ -553,7 +539,6 @@ export default function TasksPage() {
         await api.archiveTask(task.id);
         toast.success(`任务 #${task.id} 已归档`);
         setActiveTab("archived");
-        lastRef.current = "";
         load();
       } catch (error) {
         toast.error(`归档失败：${(error as Error).message}`);
@@ -646,7 +631,6 @@ export default function TasksPage() {
         toast.success(`已归档 ${succeeded} 个任务`);
         setSelectedIds(new Set());
         setActiveTab("archived");
-        lastRef.current = "";
         void load();
       }
       if (failure) toast.error(failure.error ?? "部分任务无法归档");
@@ -682,7 +666,6 @@ export default function TasksPage() {
             .join("；");
           toast.error(`${failed.length} 个任务操作失败：${details}${failed.length > 3 ? " 等" : ""}`);
         }
-        lastRef.current = "";
         load();
       } catch (error) {
         toast.error(`${action === "pause" ? "批量暂停" : "批量继续"}失败：${(error as Error).message}`);
@@ -860,14 +843,16 @@ export default function TasksPage() {
                 onChanged={refreshCategoriesAndTasks}
                 onTaskMoved={applyTaskCategoryMove}
               />
-              <Button size="sm" asChild><Link href="/function/tasks/new"><PlusIcon/>新建任务</Link></Button>
+              <Button size="sm" type="button" aria-haspopup="dialog" onClick={openTaskLauncher}>
+                <PlusIcon data-icon="inline-start" />新建任务
+              </Button>
             </div>
 
             {listError ? <p role="alert">任务读取失败：{listError}</p> : tasks.length === 0 ? (
               <div className="text-muted-foreground mx-4 flex items-center justify-center rounded-lg border border-dashed py-20 text-sm lg:mx-6">
                 暂无任务，点击右上角「新建任务」开始。
               </div>
-            ) : filtered.length === 0 ? (
+            ) : tasks.length === 0 ? (
               <div className="text-muted-foreground mx-4 flex items-center justify-center rounded-lg border border-dashed py-20 text-sm lg:mx-6">
                 没有匹配的任务。
               </div>
@@ -899,7 +884,7 @@ export default function TasksPage() {
                       direction={sortDirection}
                       onSort={sortTasksBy}
                     />
-                    <TableHead className="text-center">目标进度</TableHead>
+                    <TableHead className="text-center">目标进度／场景</TableHead>
                     <TableHead className="text-center" title="严重 / 高 / 中 / 低">
                       漏洞 <span className="text-muted-foreground font-normal">严/高/中/低</span>
                     </TableHead>
@@ -935,15 +920,11 @@ export default function TasksPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {paginated.map((task) => (
+                  {tasks.map((task) => (
                     <TaskRow
                       key={task.id}
                       task={task}
                       storage={storageFor(task)}
-                      unreadFindings={0}
-                      // running 任务才吃 nowSec;其余行传 0 —— props 不变,memo 就能拦下每秒 tick
-                      // 带来的整表重渲染,只让在跑的那几行走时长。
-                      nowSec={task.status === "running" ? nowSec : 0}
                       onDelete={deleteTask}
                       onControl={controlTask}
                       onRename={renameTask}
@@ -973,12 +954,12 @@ export default function TasksPage() {
       <TabsContent value="archived">
         <TaskArchivesPanel onChanged={load} />
       </TabsContent>
-      <TaskPreviewSheet task={previewTask} storage={previewTask ? storageFor(previewTask) : undefined} nowSec={nowSec} onClose={() => setPreviewTaskID(null)} />
+      <TaskPreviewSheet task={previewTask} storage={previewTask ? storageFor(previewTask) : undefined} onClose={() => setPreviewTaskID(null)} />
     </Tabs>
   );
 }
 
-function TaskPreviewSheet({ task, storage, nowSec, onClose }: { task: Task | null; storage?: TaskStorage | null; nowSec: number; onClose: () => void }) {
+function TaskPreviewSheet({ task, storage, onClose }: { task: Task | null; storage?: TaskStorage | null; onClose: () => void }) {
   const goalsTotal = task?.goals_total ?? 0;
   const goalsMet = task?.goals_met ?? 0;
   const goalsPct = goalsTotal > 0 ? Math.min(100, Math.max(0, Math.round((goalsMet / goalsTotal) * 100))) : 0;
@@ -1030,12 +1011,13 @@ function TaskPreviewSheet({ task, storage, nowSec, onClose }: { task: Task | nul
                         {task.description.trim() || "—"}
                       </dd>
                     </div>
-                    <div className="flex flex-col gap-1.5">
+                    {task.auto_scenario ? <div className="flex flex-col gap-1.5">
+                      <dt className="text-muted-foreground text-xs">自动场景</dt>
+                      <dd className="text-sm">{{breadth:'广度优先',depth:'深度优先',default:'默认场景'}[task.auto_scenario]}</dd>
+                    </div> : <div className="flex flex-col gap-1.5">
                       <dt className="text-muted-foreground text-xs">目标</dt>
-                      <dd className="text-sm leading-relaxed whitespace-pre-wrap break-words">
-                        {task.goal.trim() || "—"}
-                      </dd>
-                    </div>
+                      <dd className="text-sm leading-relaxed whitespace-pre-wrap break-words">{task.goal.trim() || "—"}</dd>
+                    </div>}
                   </dl>
                 </section>
 
@@ -1064,13 +1046,13 @@ function TaskPreviewSheet({ task, storage, nowSec, onClose }: { task: Task | nul
                     </div>
                     <div className="flex flex-col gap-1.5">
                       <dt className="text-muted-foreground text-xs">运行时长</dt>
-                      <dd className="text-base font-medium tabular-nums">{fmtDuration(taskDuration(task, nowSec))}</dd>
+                      <dd className="text-base font-medium tabular-nums"><TaskDuration task={task} /></dd>
                     </div>
                     <div className="col-span-2 flex flex-col gap-1.5">
                       <dt className="text-muted-foreground text-xs">占用大小</dt>
                       <dd className="text-base font-medium tabular-nums"><StorageSize storage={storage} /></dd>
                     </div>
-                    <div className="col-span-2 flex flex-col gap-2">
+                    {!task.auto_scenario && <div className="col-span-2 flex flex-col gap-2">
                       <dt className="flex items-center justify-between gap-3 text-xs">
                         <span className="text-muted-foreground">目标进度</span>
                         <span className="tabular-nums">{goalsTotal > 0 ? `${goalsMet}/${goalsTotal}` : "—"}</span>
@@ -1082,7 +1064,7 @@ function TaskPreviewSheet({ task, storage, nowSec, onClose }: { task: Task | nul
                           <span className="text-muted-foreground text-sm">暂无目标进度</span>
                         )}
                       </dd>
-                    </div>
+                    </div>}
                   </dl>
                 </section>
 
@@ -1184,15 +1166,9 @@ function TaskPreviewSheet({ task, storage, nowSec, onClose }: { task: Task | nul
   );
 }
 
-// TaskRow renders one row of the task table. Memoized so the per-second 运行时长 tick and
-// the POLL_MS list refresh only re-render the rows whose data actually moved — a table page
-// is 20 rows × (StatusBadge + Link + a Radix AlertDialog tree), far too heavy to rebuild
-// wholesale on every parent render.
 const TaskRow = React.memo(function TaskRow({
   task,
   storage,
-  unreadFindings,
-  nowSec,
   onDelete,
   onControl,
   onRename,
@@ -1204,8 +1180,6 @@ const TaskRow = React.memo(function TaskRow({
 }: {
   task: Task;
   storage?: TaskStorage | null;
-  unreadFindings: number;
-  nowSec: number;
   onDelete: (id: string, options: DeleteTaskOptions) => Promise<void>;
   onControl: (id: string, action: "pause" | "resume") => Promise<void>;
   onRename: (task: Task, name: string) => Promise<void>;
@@ -1262,7 +1236,7 @@ const TaskRow = React.memo(function TaskRow({
         <StatusBadge domain="task" value={task.status} dot />
       </TableCell>
       <TableCell className="text-muted-foreground text-center text-xs tabular-nums">
-        {typeof task.goals_total === "number" && task.goals_total > 0 ? (
+        {task.auto_scenario ? ({breadth:'广度',depth:'深度',default:'默认'}[task.auto_scenario]) : typeof task.goals_total === "number" && task.goals_total > 0 ? (
           `${task.goals_met}/${task.goals_total}`
         ) : (
           <span className="text-muted-foreground">—</span>
@@ -1300,15 +1274,7 @@ const TaskRow = React.memo(function TaskRow({
         {fmtDateTime(task.created_unix)}
       </TableCell>
       <TableCell className="text-right text-xs whitespace-nowrap tabular-nums">
-        {(() => {
-          const secs = taskDuration(task, nowSec);
-          if (secs <= 0) return <span className="text-muted-foreground">—</span>;
-          return (
-            <span className={task.status === "running" ? "text-foreground" : "text-muted-foreground"}>
-              {fmtDuration(secs)}
-            </span>
-          );
-        })()}
+        <TaskDuration task={task} />
       </TableCell>
       <TableCell className="text-right text-xs whitespace-nowrap tabular-nums">
         <StorageSize storage={storage} />
@@ -2284,110 +2250,6 @@ function BulkDeleteTasksDialog({
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
-  );
-}
-
-function assetPickerLabel(asset: Asset): string {
-  const service = [asset.service_name, asset.port ? String(asset.port) : ""].filter(Boolean).join(":");
-  return (
-    [asset.domain, asset.ip, asset.url, asset.app_name, service].find((value) => Boolean(value?.trim()))?.trim() ??
-    `资产 #${asset.id}`
-  );
-}
-
-function TaskAssetPicker({
-  value,
-  onValueChange,
-  portalContainer,
-}: {
-  value: number[];
-  onValueChange: (value: number[]) => void;
-  portalContainer?: React.RefObject<HTMLElement | null>;
-}) {
-  const [assets, setAssets] = React.useState<Asset[]>([]);
-  const [loading, setLoading] = React.useState(false);
-  React.useEffect(() => {
-    let active = true;
-    setLoading(true);
-    const loadType = async (type: (typeof TASK_ASSET_TYPES)[number]) => {
-      const first = await api.assets(type, 200, 0);
-      const result = [...first.assets];
-      for (let offset = result.length; offset < first.total; offset += 200) {
-        const next = await api.assets(type, 200, offset);
-        result.push(...next.assets);
-        if (next.assets.length === 0) break;
-      }
-      return result;
-    };
-    Promise.all(TASK_ASSET_TYPES.map(loadType))
-      .then((pages) => {
-        if (!active) return;
-        const byID = new Map<number, Asset>();
-        for (const page of pages) for (const asset of page) byID.set(asset.id, asset);
-        setAssets([...byID.values()]);
-      })
-      .catch(() => {
-        if (active) setAssets([]);
-      })
-      .finally(() => active && setLoading(false));
-    return () => {
-      active = false;
-    };
-  }, []);
-  const byID = React.useMemo(() => new Map(assets.map((asset) => [String(asset.id), asset])), [assets]);
-  const ids = React.useMemo(() => assets.map((asset) => String(asset.id)), [assets]);
-  const selectedIDs = React.useMemo(() => value.map(String), [value]);
-  const atLimit = value.length >= MAX_TASK_ASSETS;
-  return (
-    <Combobox
-      items={ids}
-      multiple
-      value={selectedIDs}
-      itemToStringValue={(id) => {
-        const asset = byID.get(id);
-        return asset ? `${assetPickerLabel(asset)} ${asset.type} ${asset.url ?? ""}` : id;
-      }}
-      onValueChange={(next) => onValueChange(next.slice(0, MAX_TASK_ASSETS).map(Number))}
-    >
-      <ComboboxChips>
-        <ComboboxValue>
-          {selectedIDs.map((id) => (
-            <ComboboxChip key={id}>{assetPickerLabel(byID.get(id) ?? ({ id: Number(id) } as Asset))}</ComboboxChip>
-          ))}
-        </ComboboxValue>
-        <ComboboxChipsInput
-          id="task-assets"
-          placeholder={
-            loading
-              ? "加载资产中…"
-              : atLimit
-                ? `最多关联 ${MAX_TASK_ASSETS} 项资产`
-                : "搜索名称、域名、IP、URL 或应用名"
-          }
-          disabled={loading || atLimit}
-        />
-      </ComboboxChips>
-      <ComboboxContent portalContainer={portalContainer}>
-        <ComboboxEmpty>{loading ? "加载资产中…" : "没有匹配的资产"}</ComboboxEmpty>
-        <ComboboxList>
-          {(id: string) => {
-            const asset = byID.get(id);
-            if (!asset) return null;
-            return (
-              <ComboboxItem key={id} value={id} disabled={atLimit && !selectedIDs.includes(id)}>
-                <div className="flex min-w-0 flex-1 items-center gap-2">
-                  <span className="min-w-0 flex-1 truncate">{assetPickerLabel(asset)}</span>
-                  <Badge variant="outline" className="shrink-0">
-                    {asset.type}
-                  </Badge>
-                  <code className="text-muted-foreground shrink-0 text-xs">#{asset.id}</code>
-                </div>
-              </ComboboxItem>
-            );
-          }}
-        </ComboboxList>
-      </ComboboxContent>
-    </Combobox>
   );
 }
 

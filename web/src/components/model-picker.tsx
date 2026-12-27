@@ -4,7 +4,7 @@ import { getLocalStorageValue } from "@/lib/local-storage.client";
 
 import * as React from "react";
 
-import { Brain, Check, ChevronDown, Cpu, Star } from "lucide-react";
+import { Brain, Check, ChevronDown, Star } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
@@ -31,7 +31,6 @@ export function ModelPicker({
   placeholder,
   ariaLabel = "会话模型",
   showProfileName = false,
-  taskHeader = false,
   side = "top",
   onChange,
 }: {
@@ -42,7 +41,6 @@ export function ModelPicker({
   placeholder?: string;
   ariaLabel?: string;
   showProfileName?: boolean;
-  taskHeader?: boolean;
   side?: "top" | "bottom";
   onChange: (value: string) => void;
 }) {
@@ -88,11 +86,11 @@ export function ModelPicker({
           aria-expanded={open}
           disabled={disabled === true || profiles.length === 0}
         >
-          {taskHeader ? <Brain aria-hidden="true" /> : <Cpu data-icon="inline-start" aria-hidden="true" />}
+          <Brain aria-hidden="true" />
           <span className="truncate">
             {resolved ? label(resolved) : placeholder ?? (profiles.length ? "选择模型" : "暂无可用模型")}
           </span>
-          {taskHeader && <ChevronDown className="model-picker-chevron" aria-hidden="true" />}
+          <ChevronDown className="model-picker-chevron" aria-hidden="true" />
         </Button>
       </PopoverTrigger>
       <PopoverContent side={side} align="start" className="model-picker-menu">

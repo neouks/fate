@@ -469,7 +469,7 @@ export function OverviewTab({ taskId, visible = true }: { taskId: string; visibl
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
-            <TargetIcon className="size-4 text-primary" /> 任务描述与目标
+            <TargetIcon className="size-4 text-primary" /> {task?.auto_scenario ? '自动场景' : '任务描述与目标'}
           </CardTitle>
         </CardHeader>
         <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -477,15 +477,19 @@ export function OverviewTab({ taskId, visible = true }: { taskId: string; visibl
             <div className="text-xs font-medium text-muted-foreground">描述</div>
             <p className="text-sm whitespace-pre-wrap break-words">{task?.description?.trim() || "—"}</p>
           </div>
-          <div className="flex flex-col gap-1.5">
+          {task?.auto_scenario ? <div className="flex flex-col gap-1.5">
+            <div className="text-xs font-medium text-muted-foreground">策略与上报级别</div>
+            <p className="text-sm">{{breadth:'广度优先',depth:'深度优先',default:'默认场景'}[task.auto_scenario]}</p>
+            <p className="text-sm text-muted-foreground">{(task.report_severities ?? []).map(value=>({critical:'严重',high:'高危',medium:'中危',low:'低危'}[value])).join('、')}</p>
+          </div> : <div className="flex flex-col gap-1.5">
             <div className="text-xs font-medium text-muted-foreground">目标</div>
             <p className="text-sm whitespace-pre-wrap break-words">{task?.goal?.trim() || "—"}</p>
-          </div>
+          </div>}
         </CardContent>
       </Card>
       {/* 目标管理：查看/新增/修改/删除本任务的探索目标。新增与修改会通知规划者并复活任务，
           删除仅通知规划者（不复活）。目标 = 最终可交付/可核验的结果，不是攻击步骤或侦察动作。 */}
-      <Card>
+      {!task?.auto_scenario && <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <ListChecksIcon className="size-4 text-primary" /> 目标管理
@@ -612,7 +616,7 @@ export function OverviewTab({ taskId, visible = true }: { taskId: string; visibl
             <p className="text-muted-foreground text-sm">暂无目标，添加后 Planner 会据此派发探索意图并判定达成。</p>
           )}
         </CardContent>
-      </Card>
+      </Card>}
       {/* 最新约束在模型请求边界刷新，旧版本生成的新目标操作在执行前拒绝。 */}
       <Card>
         <CardHeader>
@@ -949,12 +953,12 @@ export function OverviewTab({ taskId, visible = true }: { taskId: string; visibl
               {task?.last_activity ? new Date(task.last_activity).toLocaleTimeString("zh-CN") : "—"}
             </div>
           </div>
-          <div>
+          {!task?.auto_scenario && <div>
             <div className="text-xs text-muted-foreground">
               目标 {task?.goals_met ?? 0}/{task?.goals_total ?? 0}
             </div>
             <Progress value={goalsPct} className="mt-2" />
-          </div>
+          </div>}
           {task?.completed_unix && task.completed_unix > 0 ? (
             <div>
               <div className="text-xs text-muted-foreground">完成时间</div>

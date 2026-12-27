@@ -7,14 +7,23 @@ import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from "@/components/ui/card";
 import { Field, FieldGroup, FieldLabel, FieldDescription, FieldError } from "@/components/ui/field";
 import { api } from "@/lib/api";
+import { Switch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
-import { CONTEXT_BUDGET_KEYS, contextBudgetFromK, readContextBudgets, type ContextBudgetKey } from "@/lib/context-budget";
+import { CONTEXT_BUDGET_KEYS, contextBudgetFromK, readContextBudgets, type ContextBudgetKey, type ContextBudgets } from "@/lib/context-budget";
 
 const labels = { planner_context_budget_tokens: "Planner 上下文（K Token）", worker_context_budget_tokens: "Worker 上下文（K Token）" };
 type Draft = Record<ContextBudgetKey, string>;
 
+function budgetDraft(values: ContextBudgets): Draft {
+  return {
+    planner_context_budget_tokens: String(values.planner_context_budget_tokens / 1000),
+    worker_context_budget_tokens: String(values.worker_context_budget_tokens / 1000),
+  };
+}
+
 export function ContextBudgetCard() {
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [compactionDisabled,setCompactionDisabled]=useState(true);
   const [workerLimit, setWorkerLimit] = useState("");
   const [cachePercent,setCachePercent]=useState("0");
   const [loading, setLoading] = useState(true);
@@ -27,13 +36,14 @@ export function ContextBudgetCard() {
     try {
       const settings = await api.settings();
       const values = readContextBudgets(settings);
+      setCompactionDisabled(settings.context_compaction_disabled!==false);
       if (!Number.isSafeInteger(settings.worker_total_token_limit) || settings.worker_total_token_limit! < 0)
         throw new Error("服务未返回有效的 Worker 累计额度，请核对后端版本。");
       setWorkerLimit(String(settings.worker_total_token_limit));
       const percent=settings.worker_cache_read_budget_percent;
       if(!Number.isInteger(percent)||percent!<0||percent!>100)throw new Error("服务未返回有效的缓存预算比例，请核对后端版本。");
       setCachePercent(String(percent));
-      setDraft({ planner_context_budget_tokens: String(values.planner_context_budget_tokens / 1000), worker_context_budget_tokens: String(values.worker_context_budget_tokens / 1000) });
+      setDraft(budgetDraft(values));
     } catch (error) {
       setLoadError((error as Error).message);
     } finally { setLoading(false); }
@@ -42,18 +52,27 @@ export function ContextBudgetCard() {
 
   const limitInvalid = !/^\d+$/.test(workerLimit) || !Number.isSafeInteger(Number(workerLimit));
   const cacheInvalid=!/^\d+$/.test(cachePercent)||Number(cachePercent)>100;
-  const invalid = limitInvalid || cacheInvalid || (draft !== null && CONTEXT_BUDGET_KEYS.some(key => contextBudgetFromK(draft[key]) === null));
+  const invalid = limitInvalid || cacheInvalid || (!compactionDisabled && draft !== null && CONTEXT_BUDGET_KEYS.some(key => contextBudgetFromK(draft[key]) === null));
   async function save() {
     if (!draft || invalid || loading || loadError) return;
-    const patch = { worker_total_token_limit: Number(workerLimit),worker_cache_read_budget_percent:Number(cachePercent), planner_context_budget_tokens: contextBudgetFromK(draft.planner_context_budget_tokens)!, worker_context_budget_tokens: contextBudgetFromK(draft.worker_context_budget_tokens)! };
+    const patch = {
+      context_compaction_disabled: compactionDisabled,
+      worker_total_token_limit: Number(workerLimit),
+      worker_cache_read_budget_percent: Number(cachePercent),
+      ...(compactionDisabled ? {} : {
+        planner_context_budget_tokens: contextBudgetFromK(draft.planner_context_budget_tokens)!,
+        worker_context_budget_tokens: contextBudgetFromK(draft.worker_context_budget_tokens)!,
+      }),
+    };
     setSaving(true);
     setSaved(false);
     try {
       const settings = await api.setSettings(patch);
       const confirmed = readContextBudgets(settings);
-      if (settings.worker_total_token_limit !== patch.worker_total_token_limit || settings.worker_cache_read_budget_percent!==patch.worker_cache_read_budget_percent || CONTEXT_BUDGET_KEYS.some(key => confirmed[key] !== patch[key])) throw new Error("服务端未确认保存值，请刷新后核对。");
+      if (settings.context_compaction_disabled !== patch.context_compaction_disabled || settings.worker_total_token_limit !== patch.worker_total_token_limit || settings.worker_cache_read_budget_percent!==patch.worker_cache_read_budget_percent || (!compactionDisabled && CONTEXT_BUDGET_KEYS.some(key => confirmed[key] !== patch[key]))) throw new Error("服务端未确认保存值，请刷新后核对。");
+      setDraft(budgetDraft(confirmed));
       setSaved(true);
-      toast.success("预算设置已保存");
+      toast.success("上下文与用量设置已保存");
     } catch (error) { toast.error(`保存失败：${(error as Error).message}`); }
     finally { setSaving(false); }
   }
@@ -67,19 +86,32 @@ export function ContextBudgetCard() {
     </CardHeader>
     <CardContent>
       <FieldGroup>
+        <Field>
+          <div className="flex items-center justify-between gap-3">
+            <FieldLabel htmlFor="context-compaction-disabled">取消上下文压缩</FieldLabel>
+            <Switch id="context-compaction-disabled" checked={compactionDisabled} disabled={loading || saving || !!loadError}
+              aria-describedby="context-compaction-disabled-help"
+              onCheckedChange={checked => { setCompactionDisabled(checked); setSaved(false); }} />
+          </div>
+          <FieldDescription id="context-compaction-disabled-help">
+            默认开启；开启后，所有 Agent（包括 Planner、Worker、主 Agent、报告 Agent 和独立对话）均不进行自动、超限恢复或手动压缩。
+            禁用期间保留已保存的压缩阈值。输入超限时保留原始会话并停止本轮，可切换到更大窗口的模型或允许压缩后重试。
+            保存后，新启动及恢复的会话使用此设置；正在运行的会话也会在下次压缩前检查。已完成的历史压缩不会自动还原；关闭此开关后，从下一次运行恢复压缩。
+          </FieldDescription>
+        </Field>
         {CONTEXT_BUDGET_KEYS.map(key => {
-          const error = draft !== null && contextBudgetFromK(draft[key]) === null;
-          return <Field key={key} data-invalid={error} data-disabled={loading || saving || !!loadError}>
+          const error = !compactionDisabled && draft !== null && contextBudgetFromK(draft[key]) === null;
+          return <Field key={key} data-invalid={error} data-disabled={loading || saving || !!loadError || compactionDisabled}>
             <FieldLabel htmlFor={key}>{labels[key]}</FieldLabel>
             <Input id={key} inputMode="decimal" value={draft?.[key] ?? ""} placeholder={loading ? "加载中…" : "填 0 使用 PI 自动压缩"}
-              disabled={loading || saving || !!loadError} aria-invalid={error} aria-describedby={`${key}-help${error ? ` ${key}-error` : ""}`}
+              disabled={loading || saving || !!loadError || compactionDisabled} aria-invalid={error} aria-describedby={`${key}-help${error ? ` ${key}-error` : ""}`}
               onChange={event => { setDraft(previous => previous && { ...previous, [key]: event.target.value }); setSaved(false); }} />
             <FieldDescription id={`${key}-help`}>填 0 时，PI 根据当前模型的上下文窗口自动触发压缩。填 8.192–1000K 可指定压缩阈值。</FieldDescription>
             {error && <FieldError id={`${key}-error`}>请输入 0 或 8.192–1000，最多三位小数；不能为空。</FieldError>}
           </Field>;
         })}
         <FieldDescription>
-          较小阈值可减少输入，但会更频繁地生成摘要。超出所选模型容量时自动收紧并预留空间；模型容量仍在 LLM 配置中设置。
+          未取消压缩时，较小阈值可减少输入，但会更频繁地生成摘要。超出所选模型容量时自动收紧并预留空间；模型容量仍在 LLM 配置中设置。
           保存后不打断当前执行，下一轮 Planner、下一次 Worker 执行或恢复时生效。原始会话和证据保留。
         </FieldDescription>
         <Field data-invalid={draft !== null && limitInvalid} data-disabled={loading || saving || !!loadError}>
@@ -100,15 +132,15 @@ export function ContextBudgetCard() {
           {cacheInvalid&&<FieldError>请输入 0–100 的整数。</FieldError>}
         </Field>
         {loadError && <FieldError>{loadError}</FieldError>}
-        {saved && <FieldDescription role="status">预算设置已保存</FieldDescription>}
+        {saved && <FieldDescription role="status">上下文与用量设置已保存</FieldDescription>}
       </FieldGroup>
     </CardContent>
     <CardFooter className="flex flex-wrap gap-2">
       {loadError ? <Button variant="outline" disabled={loading} onClick={() => void load()}>重新加载</Button> : <>
         <Button disabled={loading || saving || invalid || !draft} onClick={() => void save()}>
-          {saving && <Loader2Icon data-icon="inline-start" className="animate-spin" />}保存预算设置
+          {saving && <Loader2Icon data-icon="inline-start" className="animate-spin" />}保存设置
         </Button>
-        <Button variant="outline" disabled={loading || saving || !draft} onClick={() => { setWorkerLimit("10000000");setCachePercent("0"); setDraft({ planner_context_budget_tokens: "0", worker_context_budget_tokens: "0" }); setSaved(false); }}>填入默认值</Button>
+        <Button variant="outline" disabled={loading || saving || !draft} onClick={() => { setCompactionDisabled(true);setWorkerLimit("10000000");setCachePercent("0"); setSaved(false); }}>填入默认值</Button>
       </>}
     </CardFooter>
   </Card>;

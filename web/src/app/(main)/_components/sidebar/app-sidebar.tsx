@@ -8,6 +8,7 @@ import { usePathname } from "next/navigation";
 import { PlusIcon, Settings2 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 
+import { openTaskLauncher } from "@/components/task-launcher-host";
 import { FateBrand } from "@/components/fate-brand";
 import { Button } from "@/components/ui/button";
 import { Sidebar, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
@@ -41,11 +42,20 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
         <Link href="/dashboard" className="workbench-brand" aria-label="FATE 仪表盘" onNavigate={closeMobile}>
           <FateBrand />
         </Link>
-        <Button asChild size="sm" className="workbench-new-task">
-          <Link href="/function/tasks/new" aria-label="新建任务" title="新建任务" onNavigate={closeMobile}>
-            <PlusIcon data-icon="inline-start" />
-            <span className="workbench-nav-label">新建任务</span>
-          </Link>
+        <Button
+          type="button"
+          size="sm"
+          className="workbench-new-task"
+          aria-label="新建任务"
+          title="新建任务"
+          aria-haspopup="dialog"
+          onClick={() => {
+            closeMobile();
+            openTaskLauncher();
+          }}
+        >
+          <PlusIcon data-icon="inline-start" />
+          <span className="workbench-nav-label">新建任务</span>
         </Button>
       </SidebarHeader>
       <NavMain items={sidebarItems} onNavigate={closeMobile} />

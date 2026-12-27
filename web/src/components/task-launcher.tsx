@@ -1,22 +1,22 @@
 "use client";
 
-import { taskGateLabels, taskGateDescriptions, type TaskGateMode } from "@/lib/task-gate-policy";
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { taskGateLabels, type TaskGateMode } from "@/lib/task-gate-policy";
 import { GoalCompletionControl } from "@/components/goal-completion-control";
 import { InputGroup, InputGroupAddon, InputGroupTextarea } from "@/components/ui/input-group";
 import type { GoalOperator } from "@/lib/types";
 import * as React from "react";
-import { useRouter } from "next/navigation";
-import { PaperclipIcon, SlidersHorizontalIcon, ChevronRightIcon, PlusIcon } from "lucide-react";
+import {
+  ArrowLeftIcon, ArrowRightIcon, CheckIcon, ChevronRightIcon, CompassIcon, LayersIcon, TargetIcon,
+  PaperclipIcon, PencilLineIcon, PlusIcon, SlidersHorizontalIcon, WandSparklesIcon, type LucideIcon,
+} from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import type { Task, TaskCategory, Company, LLMProfile, ChatAttachment } from "@/lib/types";
-import { Card, CardContent, CardFooter } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
-import { Field, FieldLabel, FieldDescription, FieldGroup } from "@/components/ui/field";
-import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription, SheetFooter } from "@/components/ui/sheet";
+import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Collapsible, CollapsibleTrigger, CollapsibleContent } from "@/components/ui/collapsible";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Spinner } from "@/components/ui/spinner";
@@ -36,6 +36,99 @@ import { StatusBadge } from "@/components/status-badge";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
 import { TaskTemplateLibrary } from "@/components/task-template-library";
 const MAX_SOURCE_TASKS = 8;
+
+const CREATION_MODES = [
+  { value: "manual", label: "手动填写", icon: PencilLineIcon },
+  { value: "auto", label: "自动场景", icon: WandSparklesIcon },
+] as const;
+
+const AUTO_SCENARIOS = [
+  { value: "default", label: "默认场景", icon: CompassIcon, hint: "模型判断何时结束" },
+  { value: "breadth", label: "广度优先", icon: LayersIcon, hint: "侧重发现数量" },
+  { value: "depth", label: "深度优先", icon: TargetIcon, hint: "侧重问题严重性" },
+] as const;
+
+const REPORT_SEVERITIES = [
+  { value: "critical", label: "严重" },
+  { value: "high", label: "高危" },
+  { value: "medium", label: "中危" },
+  { value: "low", label: "低危" },
+] as const;
+
+const TASK_GATE_OPTIONS = (Object.keys(taskGateLabels) as TaskGateMode[]).map((value) => ({
+  value,
+  label: taskGateLabels[value],
+}));
+
+const AUDIT_DESCRIPTIONS: Record<TaskGateMode, string> = {
+  block: "命中规则时拦截，未命中时按全局设置决定是否调用审查模型。",
+  off: "关闭审计后，工具授权仍然有效。",
+  ask: "命中规则或审查提示风险时，等待人工确认。",
+};
+
+type CreationMode = (typeof CREATION_MODES)[number]["value"];
+type AutoScenario = (typeof AUTO_SCENARIOS)[number]["value"];
+type ReportSeverity = (typeof REPORT_SEVERITIES)[number]["value"];
+
+function addressLines(text: string): string[] {
+  return [...new Set(text.split(/\r\n?|\n/).map((line) => line.trim()).filter(Boolean))];
+}
+
+function TaskOptionGroup<Value extends string>({
+  legend,
+  value,
+  options,
+  onChange,
+  disabled,
+  variant = "segments",
+  description,
+  className,
+}: {
+  legend: string;
+  value: Value;
+  options: readonly { value: Value; label: string; icon?: LucideIcon; hint?: string }[];
+  onChange: (value: Value) => void;
+  disabled?: boolean;
+  variant?: "mode" | "scenario" | "segments" | "list";
+  description?: string;
+  className: string;
+}) {
+  const id = React.useId();
+
+  return (
+    <FieldSet className="min-w-0 gap-2" disabled={disabled} aria-describedby={description ? `${id}-hint` : undefined}>
+      <FieldLegend variant="label" className={variant === "mode" ? "sr-only" : undefined}>{legend}</FieldLegend>
+      <div className={`task-options task-options--${variant} grid ${className}`}>
+        {options.map(({ value: option, label, icon: Icon, hint }, index) => {
+          const optionId = `${id}-${index}`;
+          return (
+            <div key={option} className="relative flex min-w-0">
+              <input
+                id={optionId}
+                type="radio"
+                name={id}
+                value={option}
+                checked={option === value}
+                aria-describedby={hint ? `${optionId}-hint` : undefined}
+                onChange={() => onChange(option)}
+                className="task-option-radio"
+              />
+              <FieldLabel htmlFor={optionId} className="task-option">
+                <span className="flex min-w-0 items-center gap-2">
+                  {Icon && <Icon aria-hidden="true" className="size-4 shrink-0" />}
+                  {label}
+                </span>
+                {hint && <span id={`${optionId}-hint`} aria-hidden="true" className="task-option-hint">{hint}</span>}
+                {variant === "scenario" && option === value && <CheckIcon aria-hidden="true" className="task-option-check pointer-events-none" />}
+              </FieldLabel>
+            </div>
+          );
+        })}
+      </div>
+      {description && <FieldDescription id={`${id}-hint`}>{description}</FieldDescription>}
+    </FieldSet>
+  );
+}
 // fmtBytes renders a human file size for the upload manifest.
 function fmtBytes(n: number): string {
   if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MB`;
@@ -123,7 +216,7 @@ function SourceTaskPicker({
           setQuery(text);
           setSourcePage(1);
         }}
-        itemToStringValue={(taskID) => {
+        itemToStringLabel={(taskID) => {
           const task = tasksByID.get(taskID);
           return task ? `${task.id} ${task.description} ${task.goal}` : taskID;
         }}
@@ -244,7 +337,7 @@ function CategoryPicker({
   return (
     <Combobox
       items={categoryIDs}
-      itemToStringValue={(id) => byID.get(id)?.name ?? id}
+      itemToStringLabel={(id) => byID.get(id)?.name ?? id}
       multiple
       value={selectedIDs}
       onValueChange={(next: string[]) => {
@@ -347,7 +440,7 @@ function CompanyPicker({
   return (
     <Combobox
       items={companyIDs}
-      itemToStringValue={(companyID) => {
+      itemToStringLabel={(companyID) => {
         const company = companiesByID.get(companyID);
         return company ? `${company.name} ${companyScopeSummary(company)}` : companyID;
       }}
@@ -392,21 +485,52 @@ function CompanyPicker({
   );
 }
 
-export function TaskLauncher() {
-  const router = useRouter();
-  const [open, setOpen] = React.useState(false),
-    [categories, setCategories] = React.useState<TaskCategory[]>([]);
-  const [optionsError, setOptionsError] = React.useState(""),
-    [loadingOptions, setLoadingOptions] = React.useState(false);
+const STEPS = ["任务信息", "执行配置", "确认任务"] as const;
+type Step = 0 | 1 | 2;
+
+function ReviewSection({ title, rows, edit }: {
+  title: string;
+  rows: [string, string | undefined][];
+  edit: () => void;
+}) {
+  return (
+    <section>
+      <div className="mb-2 flex items-center justify-between">
+        <h3 className="font-semibold">{title}</h3>
+        <Button type="button" variant="ghost" size="sm" aria-label={`修改${title}`} onClick={edit}>
+          <PencilLineIcon data-icon="inline-start" />修改
+        </Button>
+      </div>
+      <dl className="divide-y rounded-lg border px-4">
+        {rows.map(([label, value]) => value && (
+          <div key={label} className="grid grid-cols-[6rem_minmax(0,1fr)] gap-3 py-2.5 sm:grid-cols-[8rem_minmax(0,1fr)]">
+            <dt className="text-muted-foreground">{label}</dt>
+            <dd className="whitespace-pre-wrap wrap-anywhere">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
+export function TaskLauncher({ onClose }: { onClose: (createdId?: string) => void }) {
+  const [step, setStep] = React.useState<Step>(0);
+  const [settingsOpen, setSettingsOpen] = React.useState(false);
+  const [categories, setCategories] = React.useState<TaskCategory[]>([]);
+  const [profileError, setProfileError] = React.useState("");
+  const [loadingProfiles, setLoadingProfiles] = React.useState(true);
+  const [companyError, setCompanyError] = React.useState("");
+  const [loadingCompanies, setLoadingCompanies] = React.useState(false);
   const [submitError, setSubmitError] = React.useState(""),
     [uploadError, setUploadError] = React.useState("");
   const busy = React.useRef(false),
-    optionsRequest = React.useRef(0),
-    settingTarget = React.useRef("source-tasks"),
+    profileRequest = React.useRef(0),
+    companyRequest = React.useRef(0),
     categoryRequest = React.useRef(0);
   React.useEffect(
     () => () => {
-      optionsRequest.current++;
+      profileRequest.current++;
+      companyRequest.current++;
       categoryRequest.current++;
     },
     [],
@@ -417,6 +541,13 @@ export function TaskLauncher() {
   const [categoryID, setCategoryID] = React.useState<number | undefined>(undefined);
   const [description, setDescription] = React.useState("");
   const [goal, setGoal] = React.useState("");
+  const [creationMode, setCreationMode] = React.useState<CreationMode>("manual");
+  const [autoScenario, setAutoScenario] = React.useState<AutoScenario>("default");
+  const [addressDraft, setAddressDraft] = React.useState("");
+  const [selectedAddress, setSelectedAddress] = React.useState("");
+  const [reportSeverities, setReportSeverities] = React.useState<ReportSeverity[]>(
+    () => REPORT_SEVERITIES.map(({ value }) => value),
+  );
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [companies, setCompanies] = React.useState<Company[]>([]);
   const [sourceTaskIDs, setSourceTaskIDs] = React.useState<string[]>([]);
@@ -436,7 +567,16 @@ export function TaskLauncher() {
   const [attachments, setAttachments] = React.useState<ChatAttachment[]>([]);
   const draftIdRef = React.useRef<string>("");
   const fileInputRef = React.useRef<HTMLInputElement>(null);
-  const sheetContentRef = React.useRef<HTMLDivElement>(null);
+  const dialogRef = React.useRef<HTMLDivElement>(null);
+  const bodyRef = React.useRef<HTMLDivElement>(null);
+  const opener = React.useRef<HTMLElement | null>(null);
+  const isManual = creationMode === "manual";
+  const addresses = addressLines(addressDraft);
+  const invalidAddressLine = addresses.some((address) => address.length > 2048 || /\s/.test(address));
+  const taskAddress = addresses.length === 1 ? addresses[0] : selectedAddress;
+  const canCreate = isManual
+    ? Boolean(description.trim() && goal.trim())
+    : Boolean(taskAddress && !invalidAddressLine && reportSeverities.length);
 
   const loadCategories = React.useCallback(async () => {
     const version = ++categoryRequest.current;
@@ -451,29 +591,41 @@ export function TaskLauncher() {
       if (version === categoryRequest.current) setLoadingCategories(false);
     }
   }, []);
-  React.useEffect(() => {
-    void loadCategories();
-  }, [loadCategories]);
-
-  const loadOptions = React.useCallback(async () => {
-    const version = ++optionsRequest.current;
-    setLoadingOptions(true);
-    setOptionsError("");
-    const results = await Promise.allSettled([api.companies(), api.llmProfiles()]);
-    if (version !== optionsRequest.current) return;
-    const [co, l] = results;
-    if (co.status === "fulfilled") setCompanies(co.value);
-    if (l.status === "fulfilled") setProfiles(l.value);
-    const failed = results.map((r, i) => (r.status === "rejected" ? ["企业", "模型配置"][i] : "")).filter(Boolean);
-    setOptionsError(failed.length ? `${failed.join("、")}读取失败，请重试；已有选择已保留。` : "");
-    setLoadingOptions(false);
+  const loadProfiles = React.useCallback(async () => {
+    const version = ++profileRequest.current;
+    setLoadingProfiles(true);
+    setProfileError("");
+    try {
+      const result = await api.llmProfiles();
+      if (version === profileRequest.current) setProfiles(result);
+    } catch {
+      if (version === profileRequest.current) setProfileError("模型配置读取失败，已有选择已保留。");
+    } finally {
+      if (version === profileRequest.current) setLoadingProfiles(false);
+    }
+  }, []);
+  const loadCompanies = React.useCallback(async () => {
+    const version = ++companyRequest.current;
+    setLoadingCompanies(true);
+    setCompanyError("");
+    try {
+      const result = await api.companies();
+      if (version === companyRequest.current) setCompanies(result);
+    } catch {
+      if (version === companyRequest.current) setCompanyError("企业列表读取失败，已有选择已保留。");
+    } finally {
+      if (version === companyRequest.current) setLoadingCompanies(false);
+    }
   }, []);
   React.useEffect(() => {
-    void loadOptions();
-  }, [loadOptions]);
+    void loadProfiles();
+  }, [loadProfiles]);
   React.useEffect(() => {
-    if (open) void loadOptions();
-  }, [open, loadOptions]);
+    if (step === 1 && settingsOpen) {
+      void loadCompanies();
+      void loadCategories();
+    }
+  }, [step, settingsOpen, loadCompanies, loadCategories]);
   async function pickFiles(files: FileList | null) {
     if (!files || files.length === 0 || busy.current || uploading) return;
     // crypto.randomUUID 仅在安全上下文可用(https/localhost);经 IP+http 访问时降级。
@@ -499,11 +651,14 @@ export function TaskLauncher() {
     }
   }
 
+  const timeoutSec = Math.max(0, Math.floor(Number(timeoutMin) || 0)) * 60;
+  const heartbeatSec = Math.max(10, Math.floor(Number(heartbeatMin) || 10)) * 60;
+
   async function createTask() {
-    if (busy.current) return;
+    if (step !== 2 || busy.current) return;
     setSubmitError("");
-    if (!description.trim() || !goal.trim()) {
-      setSubmitError("请填写测试对象与约束，以及期望达成的目标");
+    if (!canCreate) {
+      setSubmitError(isManual ? "请填写任务描述和目标" : "请确认本任务使用的地址，并选择至少一个上报级别。");
       return;
     }
     if (sourceTaskIDs.length > MAX_SOURCE_TASKS) {
@@ -513,428 +668,534 @@ export function TaskLauncher() {
     busy.current = true;
     setCreating(true);
     try {
-      const timeoutSec = Math.max(0, Math.floor(Number(timeoutMin) || 0)) * 60;
-      const heartbeatSec = Math.max(10, Math.floor(Number(heartbeatMin) || 10)) * 60; // 下限 10min，与后端归一一致
       const task = await api.createTask({
-        name: name.trim(),
+        autoScenario: isManual ? undefined : autoScenario,
+        targetAddress: isManual ? undefined : taskAddress,
+        reportSeverities: isManual ? undefined : reportSeverities,
+        name: isManual ? name.trim() : undefined,
         categoryId: categoryID,
-        description: description.trim(),
-        goal: goal.trim(),
+        description: isManual ? description.trim() : "",
+        goal: isManual ? goal.trim() : "",
         llmProfileIds: llmProfileIDs.map(Number),
         sourceTaskIds: sourceTaskIDs,
         companyIds: companyIDs,
         assetIds: assetIDs,
         timeoutSeconds: timeoutSec,
-        seedFirstIntent,
+        seedFirstIntent: isManual && seedFirstIntent,
         planHeartbeatSeconds: heartbeatSec,
         coverageEnabled,
         goalOperator,
         commandGateMode,
       });
       toast.success("任务已创建");
-      router.push(`/function/tasks/detail?id=${task.id}&tab=sessions&section=chat`);
+      onClose(task.id);
     } catch (e) {
       setSubmitError("创建失败：" + (e as Error).message);
-    } finally {
       busy.current = false;
       setCreating(false);
     }
   }
 
-  function handleFormKeys(event: React.KeyboardEvent) {
-    if (event.defaultPrevented || event.nativeEvent.isComposing || event.key !== "Enter") return;
-    if (event.ctrlKey || event.metaKey) {
-      event.preventDefault();
-      void createTask();
-    } else if (event.target instanceof HTMLInputElement) {
-      event.preventDefault();
-    }
+  function goTo(next: Step) {
+    if (busy.current || (next > step && !canCreate)) return;
+    setSubmitError("");
+    setStep(next);
+    bodyRef.current?.scrollTo(0, 0);
+    bodyRef.current?.focus({ preventScroll: true });
   }
 
-  const summaries = [
-    ...(sourceTaskIDs.length ? [`关联任务 ${sourceTaskIDs.length}`] : []),
-    ...(companyIDs.length ? [`企业范围 ${companyIDs.length}`] : []),
-    ...(Number(timeoutMin) > 0 ? [`限时 ${timeoutMin} 分钟`] : []),
-    ...(heartbeatMin !== "10" ? [`心跳 ${heartbeatMin} 分钟`] : []),
-    ...(seedFirstIntent ? ["直接下发首个意图"] : []),
-    ...(!coverageEnabled ? ["覆盖度关闭"] : []),
-  ];
-  return (
-    <main className="task-launcher">
-      <div className="task-launcher-inner">
-        <header>
-          <h1>开始一项新的安全任务</h1>
-          <p>描述测试对象与背景，接下来确认目标和执行配置。</p>
-        </header>
-        <form
-          aria-label="新建任务"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void createTask();
-          }}
-          onKeyDown={handleFormKeys}
-        >
-          <fieldset disabled={creating} className="min-w-0">
-            <Card className="task-launcher-card gap-0 py-0">
-              <CardContent className="flex flex-col gap-4 py-(--card-spacing)">
-                <FieldGroup className="gap-4">
-                  <Field>
-                    <FieldLabel htmlFor="description">描述（必填）</FieldLabel>
-                    <Textarea
-                      id="description"
-                      className="min-h-32 resize-y"
-                      required
-                      value={description}
-                      onChange={(event) => setDescription(event.target.value)}
-                      placeholder="描述你希望完成的任务…"
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor="goal">目标（必填）</FieldLabel>
-                    <InputGroup>
-                      <InputGroupTextarea
-                        id="goal"
-                        className="min-h-20"
-                        required
-                        value={goal}
-                        disabled={creating}
-                        onChange={(e) => setGoal(e.target.value)}
-                        placeholder="描述期望达成的目标，例如：确认是否存在可复现的高风险权限问题，并保存证据与修复建议。"
-                      />
-                      <InputGroupAddon align="block-end" className="justify-end">
-                        <GoalCompletionControl value={goalOperator} onChange={setGoalOperator} disabled={creating} />
-                      </InputGroupAddon>
-                    </InputGroup>
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor="name">名称（可选）</FieldLabel>
-                    <Input
-                      id="name"
-                      value={name}
-                      disabled={creating}
-                      onChange={(e) => setName(e.target.value)}
-                      placeholder="给任务起个便于识别的名字，例如：Acme 官网渗透"
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor="task-category">任务分类</FieldLabel>
-                    <CategoryPicker
-                      categories={categories}
-                      value={categoryID}
-                      onValueChange={setCategoryID}
-                      onCategoryCreated={() => void loadCategories()}
-                    />
-                    {loadingCategories && (
-                      <p role="status" className="text-sm text-muted-foreground">
-                        正在读取分类…
-                      </p>
-                    )}
-                    {categoryError && (
-                      <p role="alert" className="text-sm text-destructive">
-                        {categoryError}
-                        <Button type="button" size="sm" variant="ghost" onClick={() => void loadCategories()}>
-                          重试
-                        </Button>
-                      </p>
-                    )}
-                    <FieldDescription>可选，单个分类；用于任务列表筛选和归档，不影响 Agent 执行。</FieldDescription>
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor="llm-profiles">LLM 配置链</FieldLabel>
-                    <TaskLLMProfileChain
-                      profiles={profiles}
-                      value={llmProfileIDs}
-                      onValueChange={setLLMProfileIDs}
-                      inputId="llm-profiles"
-                    />
-                    {loadingOptions && (
-                      <p role="status" className="text-sm text-muted-foreground">
-                        正在读取配置…
-                      </p>
-                    )}
-                    {optionsError && (
-                      <p role="alert" className="text-sm text-destructive">
-                        {optionsError}
-                        <Button type="button" size="sm" variant="ghost" onClick={() => void loadOptions()}>
-                          重试
-                        </Button>
-                      </p>
-                    )}
-                    <FieldDescription>
-                      按列表顺序故障转移；第一项为当前配置，仅在明确额度不足时切换下一项。
-                    </FieldDescription>
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor="task-command-gate">模型审计拦截策略</FieldLabel>
-                    <Select
-                      value={commandGateMode}
-                      onValueChange={(v) => setCommandGateMode(v as TaskGateMode)}
-                      disabled={creating}
-                    >
-                      <SelectTrigger id="task-command-gate" className="w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectGroup>
-                          {(Object.keys(taskGateLabels) as TaskGateMode[]).map((mode) => (
-                            <SelectItem key={mode} value={mode}>
-                              {taskGateLabels[mode]}
-                            </SelectItem>
-                          ))}
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                    <FieldDescription>
-                      {taskGateDescriptions[commandGateMode]} 本任务的选择优先于全局门禁开关。
-                    </FieldDescription>
-                  </Field>
-                </FieldGroup>
-                {uploadError && (
-                  <p role="alert" className="text-sm text-destructive">
-                    {uploadError}（{uploadNames.join("、")}），请重新选择文件上传。
-                  </p>
-                )}
-                {uploading && (
-                  <p role="status" className="text-sm text-muted-foreground">
-                    正在上传：{uploadNames.join("、")}…
-                  </p>
-                )}
-                {attachments.length > 0 && (
-                  <ul aria-label="已上传附件" className="flex flex-wrap gap-2">
-                    {attachments.map((a, i) => (
-                      <li key={`${a.path}:${i}`} className="max-w-full break-all rounded-md border px-2 py-1 text-xs">
-                        {a.name} · {fmtBytes(a.size)}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {summaries.length > 0 && (
-                  <div aria-label="已选任务配置" className="flex flex-wrap gap-2">
-                    {summaries.map((s) => (
-                      <Button
-                        key={s}
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="h-auto max-w-full whitespace-normal break-all"
-                        onClick={() => {
-                          settingTarget.current = s.startsWith("关联")
-                            ? "source-tasks"
-                            : s.startsWith("企业")
-                              ? "task-companies"
-                              : s.startsWith("限时")
-                                ? "timeout-min"
-                                : s.startsWith("心跳")
-                                  ? "heartbeat-min"
-                                  : "advanced-settings";
-                          setOpen(true);
-                        }}
-                      >
-                        {s}
-                      </Button>
-                    ))}
-                  </div>
-                )}
-                {submitError && (
-                  <p role="alert" className="text-sm text-destructive">
-                    {submitError}
-                  </p>
-                )}
-              </CardContent>
-              <CardFooter className="flex-wrap justify-between gap-x-4 gap-y-2">
-                <div className="flex flex-wrap items-center gap-1">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    title="上传附件"
-                    aria-label="上传附件"
-                    disabled={creating || uploading}
-                    onClick={() => fileInputRef.current?.click()}
-                  >
-                    {uploading ? <Spinner /> : <PaperclipIcon />}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    title="任务设置"
-                    aria-label="任务设置"
-                    disabled={creating}
-                    onClick={() => {
-                      settingTarget.current = "source-tasks";
-                      setOpen(true);
-                    }}
-                  >
-                    <SlidersHorizontalIcon />
-                  </Button>
-                  <span className="text-sm text-muted-foreground">支持上传测试资料</span>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    multiple
-                    hidden
-                    onChange={(e) => void pickFiles(e.target.files)}
-                  />
-                </div>
-                <div className="ml-auto flex flex-wrap items-center justify-end gap-3">
-                  <span className="text-sm text-muted-foreground">Ctrl / ⌘ + Enter 创建任务</span>
-                  <Button type="submit" disabled={!description.trim() || !goal.trim() || uploading || creating}>
-                    {creating && <Spinner data-icon="inline-start" />}
-                    {creating ? "正在创建…" : "创建任务"}
-                  </Button>
-                </div>
-              </CardFooter>
-            </Card>
-          </fieldset>
-        </form>
-        <TaskTemplateLibrary
-          draftDescription={attachments.length ? description.split(UPLOAD_MARKER, 1)[0] : description}
-          draftGoal={goal}
-          disabled={creating || uploading}
-          onApply={(template) => {
-            setDescription(
-              attachments.length ? appendUploads(template.description, attachments) : template.description,
-            );
-            setGoal(template.goal);
-            document.getElementById("description")?.focus({ preventScroll: true });
-          }}
-        />
-        <Sheet open={open} onOpenChange={setOpen}>
-          <SheetContent
-            onOpenAutoFocus={(e) => {
-              const target = sheetContentRef.current?.querySelector<HTMLElement>(`#${settingTarget.current}`);
-              if (target) {
-                e.preventDefault();
-                target.focus();
-              }
-            }}
-            ref={sheetContentRef}
-            className="w-full gap-0 p-0 sm:max-w-xl"
-          >
-            <SheetHeader className="border-b p-5">
-              <SheetTitle>任务设置</SheetTitle>
-              <SheetDescription>按需配置，关闭后保留当前输入。</SheetDescription>
-            </SheetHeader>
-            <div className="min-h-0 flex-1 overflow-y-auto p-5">
-              {loadingOptions && <p role="status">正在读取配置…</p>}
-              {optionsError && (
-                <p role="alert" className="mb-4 text-sm text-destructive">
-                  {optionsError}
-                  <Button type="button" size="sm" variant="ghost" onClick={() => void loadOptions()}>
-                    重试
-                  </Button>
-                </p>
-              )}
-              <FieldGroup>
-                <Field>
-                  <FieldLabel htmlFor="source-tasks">关联任务</FieldLabel>
-                  <SourceTaskPicker
-                    tasks={[]}
-                    value={sourceTaskIDs}
-                    onValueChange={setSourceTaskIDs}
-                    portalContainer={sheetContentRef}
-                  />
-                  <FieldDescription>
-                    最多关联 {MAX_SOURCE_TASKS}{" "}
-                    个任务。实时只读继承所选任务的持久化黑板、资产范围及相关流量；新任务写入独立黑板。
-                  </FieldDescription>
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="task-companies">关联企业资产范围</FieldLabel>
-                  <CompanyPicker
-                    companies={companies}
-                    value={companyIDs}
-                    onValueChange={setCompanyIDs}
-                    portalContainer={sheetContentRef}
-                  />
-                  <FieldDescription>
-                    创建任务时会将所选企业当前已有资产加入“测试资产”，并将域名、IP、CIDR、ICP 和企业关键词提供给 Agent
-                    作为范围上下文；不会自动生成意图或强制改变执行目标。
-                  </FieldDescription>
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="timeout-min">任务超时（分钟，可选）</FieldLabel>
-                  <Input
-                    id="timeout-min"
-                    type="number"
-                    min={0}
-                    className="w-40"
-                    placeholder="留空 = 不限时"
-                    value={timeoutMin}
-                    onChange={(e) => setTimeoutMin(e.target.value)}
-                  />
-                  <FieldDescription>
-                    到点后触发优雅收尾（各 agent 写回 + planner 终局判定），任务进入 timeout 终态。
-                  </FieldDescription>
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="heartbeat-min">Planner 心跳（分钟）</FieldLabel>
-                  <Input
-                    id="heartbeat-min"
-                    type="number"
-                    min={10}
-                    className="w-40"
-                    placeholder="默认 10"
-                    value={heartbeatMin}
-                    onChange={(e) => setHeartbeatMin(e.target.value)}
-                  />
-                  <FieldDescription>
-                    距上轮规划结束/任务开始满该时长且期间无触发，自动触发一轮规划（兜底卡死 + 唤醒去监督在跑的
-                    worker）。下限 10 分钟。
-                  </FieldDescription>
-                </Field>
+  function advance() {
+    if (step === 0) goTo(1);
+    else if (step === 1) goTo(2);
+  }
 
-                <Collapsible>
-                  <CollapsibleTrigger
-                    id="advanced-settings"
-                    className="group flex w-full items-center gap-2 border-t pt-4 text-sm font-medium"
-                  >
-                    <ChevronRightIcon className="text-muted-foreground size-4 transition-transform group-data-[state=open]:rotate-90" />
-                    高级设置
-                    <span className="text-muted-foreground ml-auto text-xs font-normal">首个意图 · 覆盖度</span>
+  const customSettingsCount = [
+    categoryID !== undefined,
+    sourceTaskIDs.length > 0,
+    companyIDs.length > 0,
+    Number(timeoutMin) > 0,
+    Number(heartbeatMin) > 10,
+    isManual && seedFirstIntent,
+    !coverageEnabled,
+  ].filter(Boolean).length;
+
+  return (
+    <Dialog open onOpenChange={(next) => { if (!next && !busy.current) onClose(); }}>
+      <DialogContent
+        ref={dialogRef}
+        className="task-wizard flex max-h-[92dvh] flex-col gap-0 overflow-hidden p-0 sm:max-w-[min(740px,calc(100%-2rem))]"
+        showCloseButton={!creating && !uploading}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          if (document.activeElement instanceof HTMLElement) opener.current = document.activeElement;
+          bodyRef.current?.focus({ preventScroll: true });
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          opener.current?.focus({ preventScroll: true });
+        }}
+        onInteractOutside={(event) => event.preventDefault()}
+        onEscapeKeyDown={(event) => {
+          if (dialogRef.current?.querySelector('[role="combobox"][aria-expanded="true"]')) event.preventDefault();
+        }}
+      >
+        <DialogHeader className="shrink-0">
+          <DialogTitle className="px-5 pt-5 text-lg font-semibold sm:px-7 sm:pt-6">新建任务</DialogTitle>
+          <DialogDescription className="sr-only">填写任务信息，配置执行选项，核对后确认创建。</DialogDescription>
+          <ol className="task-steps" aria-label="创建进度">
+            {STEPS.map((title, index) => (
+              <li key={title} aria-current={step === index ? "step" : undefined} data-complete={index < step}>
+                <span className="task-step-index" aria-hidden="true">
+                  {index < step ? <CheckIcon className="size-4" /> : index + 1}
+                </span>
+                {title}
+              </li>
+            ))}
+          </ol>
+        </DialogHeader>
+        <div
+          role="form"
+          aria-label="新建任务"
+          className="flex min-h-0 flex-col"
+          onKeyDown={(event) => {
+            if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+            if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
+            if (!(event.target instanceof HTMLElement) || event.target.closest('[role="dialog"]') !== dialogRef.current) return;
+            event.preventDefault();
+            if (!event.repeat) advance();
+          }}
+        >
+          <div
+            ref={bodyRef}
+            tabIndex={-1}
+            role="region"
+            aria-label={`第 ${step + 1} 步，${STEPS[step]}`}
+            className="task-wizard-body min-h-0 overflow-y-auto overscroll-contain outline-none"
+          >
+            {step === 0 && (
+              <div className="task-editor">
+                <TaskOptionGroup
+                  legend="创建方式"
+                  value={creationMode}
+                  options={CREATION_MODES}
+                  onChange={(mode) => {
+                    setCreationMode(mode);
+                    setSubmitError("");
+                  }}
+                  disabled={creating}
+                  variant="mode"
+                  className="grid-flow-col justify-start"
+                />
+                <FieldGroup className="gap-5">
+                  {isManual ? (
+                    <>
+                      <Field>
+                        <FieldLabel htmlFor="name">任务名称 <span className="text-muted-foreground">可选</span></FieldLabel>
+                        <Input
+                          id="name"
+                          value={name}
+                          onChange={(event) => setName(event.target.value)}
+                          placeholder="输入便于识别的名称"
+                        />
+                      </Field>
+                      <Field>
+                        <div className="flex items-center justify-between gap-2">
+                          <FieldLabel htmlFor="description">任务描述</FieldLabel>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            disabled={creating || uploading}
+                            onClick={() => fileInputRef.current?.click()}
+                          >
+                            {uploading ? <Spinner data-icon="inline-start" /> : <PaperclipIcon data-icon="inline-start" />}
+                            添加附件
+                          </Button>
+                        </div>
+                        <Textarea
+                          id="description"
+                          className="min-h-24 resize-y"
+                          required
+                          value={description}
+                          onChange={(event) => setDescription(event.target.value)}
+                          placeholder="描述任务背景、范围和需要完成的工作"
+                        />
+                        <input
+                          ref={fileInputRef}
+                          type="file"
+                          multiple
+                          hidden
+                          onChange={(event) => void pickFiles(event.target.files)}
+                        />
+                        {uploadError && <p role="alert" className="text-sm text-destructive">{uploadError}</p>}
+                        {uploading && <p role="status" className="text-sm text-muted-foreground">正在上传 {uploadNames.join("、")}…</p>}
+                        {attachments.length > 0 && (
+                          <ul aria-label="已上传附件" className="flex flex-wrap gap-2">
+                            {attachments.map((attachment, index) => (
+                              <li key={attachment.path + ":" + index} className="max-w-full break-all rounded-md border px-2 py-1 text-xs">
+                                {attachment.name} · {fmtBytes(attachment.size)}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </Field>
+                      <Field>
+                        <FieldLabel htmlFor="goal">完成目标</FieldLabel>
+                        <InputGroup>
+                          <InputGroupTextarea
+                            id="goal"
+                            className="min-h-16"
+                            required
+                            value={goal}
+                            onChange={(event) => setGoal(event.target.value)}
+                            placeholder="填写可核验的预期结果"
+                          />
+                          <InputGroupAddon align="block-end" className="justify-end">
+                            <GoalCompletionControl value={goalOperator} onChange={setGoalOperator} disabled={creating} />
+                          </InputGroupAddon>
+                        </InputGroup>
+                      </Field>
+                      <TaskTemplateLibrary
+                        draftDescription={attachments.length ? description.split(UPLOAD_MARKER, 1)[0] : description}
+                        draftGoal={goal}
+                        disabled={creating || uploading}
+                        onApply={(template) => {
+                          setDescription(attachments.length ? appendUploads(template.description, attachments) : template.description);
+                          setGoal(template.goal);
+                          dialogRef.current?.querySelector<HTMLElement>("#description")?.focus();
+                        }}
+                      />
+                    </>
+                  ) : (
+                    <>
+                      <div className="grid min-w-0 grid-cols-1 gap-3">
+                        <Field>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <FieldLabel htmlFor="target-address">目标地址</FieldLabel>
+                            <span id="target-address-hint" className="text-xs text-muted-foreground">
+                              {addresses.length > 1 ? `共 ${addresses.length} 个地址，选择一个用于本次任务` : "每行一个地址"}
+                            </span>
+                          </div>
+                          <Textarea
+                            id="target-address"
+                            className="min-h-32 min-w-0 resize-y p-3 leading-relaxed placeholder:text-muted-foreground/70"
+                            required
+                            autoCapitalize="none"
+                            autoCorrect="off"
+                            spellCheck={false}
+                            value={addressDraft}
+                            aria-describedby={invalidAddressLine ? "target-address-error" : "target-address-hint"}
+                            aria-invalid={invalidAddressLine}
+                            onChange={(event) => {
+                              const draft = event.target.value;
+                              setAddressDraft(draft);
+                              setSelectedAddress((previous) => addressLines(draft).includes(previous) ? previous : "");
+                              setSubmitError("");
+                            }}
+                            placeholder={"https://example.com\nhttps://example.org"}
+                          />
+                          {invalidAddressLine && (
+                            <p id="target-address-error" role="alert" className="text-sm text-destructive">
+                              地址中不能有空格，每行最多 2048 个字符。
+                            </p>
+                          )}
+                        </Field>
+                        {addresses.length > 1 && !invalidAddressLine && (
+                          <TaskOptionGroup
+                            legend="本任务使用的地址"
+                            value={selectedAddress}
+                            options={addresses.map((address) => ({ value: address, label: address }))}
+                            onChange={(address) => {
+                              setSelectedAddress(address);
+                              setSubmitError("");
+                            }}
+                            disabled={creating}
+                            variant="list"
+                            className="max-h-44 overflow-x-hidden overflow-y-auto"
+                          />
+                        )}
+                      </div>
+                      <TaskOptionGroup
+                        legend="自动场景"
+                        value={autoScenario}
+                        options={AUTO_SCENARIOS}
+                        onChange={setAutoScenario}
+                        disabled={creating}
+                        variant="scenario"
+                        className="grid-cols-3"
+                      />
+                      <FieldSet className="gap-1" aria-describedby="report-severity-hint">
+                        <FieldLegend variant="label">上报级别</FieldLegend>
+                        <div className="flex flex-wrap gap-x-4 gap-y-1">
+                          {REPORT_SEVERITIES.map(({ value, label }) => (
+                            <FieldLabel key={value} htmlFor={"report-severity-" + value} className="task-severity">
+                              <Checkbox
+                                id={"report-severity-" + value}
+                                checked={reportSeverities.includes(value)}
+                                disabled={creating}
+                                onCheckedChange={(checked) => setReportSeverities((previous) => (
+                                  checked === true
+                                    ? REPORT_SEVERITIES.map((item) => item.value).filter((item) => item === value || previous.includes(item))
+                                    : previous.filter((item) => item !== value)
+                                ))}
+                              />
+                              {label}
+                            </FieldLabel>
+                          ))}
+                        </div>
+                        <FieldDescription id="report-severity-hint">
+                          {reportSeverities.length ? "未选级别仍可记录为事实。" : "请至少选择一个上报级别。"}
+                        </FieldDescription>
+                      </FieldSet>
+                    </>
+                  )}
+                </FieldGroup>
+              </div>
+            )}
+            {step === 1 && (
+              <FieldGroup className="task-run-panel gap-6">
+                <Field className="min-w-0">
+                  <FieldLabel htmlFor="llm-profiles">LLM 配置链</FieldLabel>
+                  <TaskLLMProfileChain
+                    profiles={profiles}
+                    value={llmProfileIDs}
+                    onValueChange={setLLMProfileIDs}
+                    inputId="llm-profiles"
+                    portalContainer={dialogRef}
+                    disabled={creating}
+                  />
+                  {loadingProfiles && <p role="status" className="text-sm text-muted-foreground">正在读取模型配置…</p>}
+                  {profileError && (
+                    <p role="alert" className="text-sm text-destructive">
+                      {profileError}
+                      <Button type="button" size="sm" variant="ghost" onClick={() => void loadProfiles()}>
+                        重试
+                      </Button>
+                    </p>
+                  )}
+                  {llmProfileIDs.length > 0 && (
+                    <FieldDescription>首项为当前模型，明确额度不足时按顺序切换。</FieldDescription>
+                  )}
+                </Field>
+                <TaskOptionGroup
+                  legend="模型审计拦截策略"
+                  value={commandGateMode}
+                  options={TASK_GATE_OPTIONS}
+                  onChange={setCommandGateMode}
+                  disabled={creating}
+                  description={`任务策略优先于全局设置。${AUDIT_DESCRIPTIONS[commandGateMode]}`}
+                  className="grid-cols-3"
+                />
+                <Collapsible open={settingsOpen} onOpenChange={setSettingsOpen} className="rounded-lg border">
+                  <CollapsibleTrigger asChild>
+                    <Button type="button" variant="ghost" className="group h-12 w-full justify-start px-3">
+                      <SlidersHorizontalIcon data-icon="inline-start" />
+                      更多任务设置
+                      <span className="ml-auto text-xs text-muted-foreground">
+                        {customSettingsCount ? `已调整 ${customSettingsCount} 项` : "可选"}
+                      </span>
+                      <ChevronRightIcon data-icon="inline-end" className="group-data-[state=open]:rotate-90" />
+                    </Button>
                   </CollapsibleTrigger>
-                  <CollapsibleContent className="grid gap-5 pt-5">
-                    <div className="grid gap-2">
-                      <label htmlFor="seed-first-intent" className="flex items-center gap-2 text-sm">
-                        <Checkbox
-                          id="seed-first-intent"
-                          checked={seedFirstIntent}
-                          onCheckedChange={(v) => setSeedFirstIntent(!!v)}
+                  <CollapsibleContent className="p-4">
+                    <FieldGroup>
+                      <Field>
+                        <FieldLabel htmlFor="task-category">任务分类</FieldLabel>
+                        <CategoryPicker
+                          categories={categories}
+                          value={categoryID}
+                          onValueChange={setCategoryID}
+                          onCategoryCreated={() => void loadCategories()}
+                          portalContainer={dialogRef}
                         />
-                        直接下发首个意图（描述+目标）
-                      </label>
-                      <p className="text-muted-foreground text-xs">
-                        开启后先完成约束提取和目标保存，再把「描述+目标」作为首条意图交给 Worker，跑完再由 Planner
-                        接手判定/补充。CTF 等常一个 work 直接解决的场景推荐开启；关闭则走标准的先规划再执行。
-                      </p>
-                    </div>
-                    <div className="grid gap-2">
-                      <label htmlFor="coverage-enabled" className="flex items-center gap-2 text-sm">
-                        <Checkbox
-                          id="coverage-enabled"
-                          checked={coverageEnabled}
-                          onCheckedChange={(v) => setCoverageEnabled(!!v)}
+                        {loadingCategories && (
+                          <p role="status" className="text-sm text-muted-foreground">
+                            正在读取分类…
+                          </p>
+                        )}
+                        {categoryError && (
+                          <p role="alert" className="text-sm text-destructive">
+                            {categoryError}
+                            <Button type="button" size="sm" variant="ghost" onClick={() => void loadCategories()}>
+                              重试
+                            </Button>
+                          </p>
+                        )}
+                        <FieldDescription>可选，单个分类；用于任务列表筛选和归档，不影响 Agent 执行。</FieldDescription>
+                      </Field>
+                      <Field>
+                        <FieldLabel htmlFor="source-tasks">关联任务</FieldLabel>
+                        <SourceTaskPicker
+                          tasks={[]}
+                          value={sourceTaskIDs}
+                          onValueChange={setSourceTaskIDs}
+                          portalContainer={dialogRef}
                         />
-                        资产覆盖度功能
-                      </label>
-                      <p className="text-muted-foreground text-xs">
-                        默认开启：计算并展示测试覆盖度、态势图显示测试进度、自动累积测试范围。关闭后不再计算/展示覆盖度，
-                        态势图仅展示资产不显示进度，agent 也不再获得范围类工具。关闭不影响「关联企业资产范围」。
-                      </p>
-                    </div>
+                        <FieldDescription>
+                          最多关联 {MAX_SOURCE_TASKS}{" "}
+                          个任务。实时只读继承所选任务的持久化黑板、资产范围及相关流量；新任务写入独立黑板。
+                        </FieldDescription>
+                      </Field>
+                      <Field>
+                        <FieldLabel htmlFor="task-companies">关联企业资产范围</FieldLabel>
+                        <CompanyPicker
+                          companies={companies}
+                          value={companyIDs}
+                          onValueChange={setCompanyIDs}
+                          portalContainer={dialogRef}
+                        />
+                        {loadingCompanies && <p role="status" className="text-sm text-muted-foreground">正在读取企业列表…</p>}
+                        {companyError && (
+                          <p role="alert" className="text-sm text-destructive">
+                            {companyError}
+                            <Button type="button" size="sm" variant="ghost" onClick={() => void loadCompanies()}>
+                              重试
+                            </Button>
+                          </p>
+                        )}
+                        <FieldDescription>
+                          创建任务时会将所选企业当前已有资产加入“测试资产”，并将域名、IP、CIDR、ICP 和企业关键词提供给 Agent
+                          作为范围上下文；不会自动生成意图或强制改变执行目标。
+                        </FieldDescription>
+                      </Field>
+                      <Field>
+                        <FieldLabel htmlFor="timeout-min">任务超时（分钟，可选）</FieldLabel>
+                        <Input
+                          id="timeout-min"
+                          type="number"
+                          min={0}
+                          className="w-40"
+                          placeholder="留空 = 不限时"
+                          value={timeoutMin}
+                          onChange={(e) => setTimeoutMin(e.target.value)}
+                        />
+                        <FieldDescription>
+                          到点后触发优雅收尾（各 agent 写回 + planner 终局判定），任务进入 timeout 终态。
+                        </FieldDescription>
+                      </Field>
+                      <Field>
+                        <FieldLabel htmlFor="heartbeat-min">Planner 心跳（分钟）</FieldLabel>
+                        <Input
+                          id="heartbeat-min"
+                          type="number"
+                          min={10}
+                          className="w-40"
+                          placeholder="默认 10"
+                          value={heartbeatMin}
+                          onChange={(e) => setHeartbeatMin(e.target.value)}
+                        />
+                        <FieldDescription>
+                          距上轮规划结束/任务开始满该时长且期间无触发，自动触发一轮规划（兜底卡死 + 唤醒去监督在跑的
+                          worker）。下限 10 分钟。
+                        </FieldDescription>
+                      </Field>
+
+                      <Collapsible>
+                        <CollapsibleTrigger
+                          id="advanced-settings"
+                          className="group flex w-full items-center gap-2 border-t pt-4 text-sm font-medium"
+                        >
+                          <ChevronRightIcon className="text-muted-foreground size-4 transition-transform group-data-[state=open]:rotate-90" />
+                          高级设置
+                          <span className="text-muted-foreground ml-auto text-xs font-normal">{isManual ? "首个意图 · 覆盖度" : "覆盖度"}</span>
+                        </CollapsibleTrigger>
+                        <CollapsibleContent className="grid gap-5 pt-5">
+                          {isManual && <div className="grid gap-2">
+                            <label htmlFor="seed-first-intent" className="flex items-center gap-2 text-sm">
+                              <Checkbox
+                                id="seed-first-intent"
+                                checked={seedFirstIntent}
+                                onCheckedChange={(v) => setSeedFirstIntent(!!v)}
+                              />
+                              直接下发首个意图（描述+目标）
+                            </label>
+                            <p className="text-muted-foreground text-xs">
+                              开启后先完成约束提取和目标保存，再把「描述+目标」作为首条意图交给 Worker，跑完再由 Planner
+                              接手判定/补充。CTF 等常一个 work 直接解决的场景推荐开启；关闭则走标准的先规划再执行。
+                            </p>
+                          </div>}
+                          <div className="grid gap-2">
+                            <label htmlFor="coverage-enabled" className="flex items-center gap-2 text-sm">
+                              <Checkbox
+                                id="coverage-enabled"
+                                checked={coverageEnabled}
+                                onCheckedChange={(v) => setCoverageEnabled(!!v)}
+                              />
+                              资产覆盖度功能
+                            </label>
+                            <p className="text-muted-foreground text-xs">
+                              默认开启：计算并展示测试覆盖度、态势图显示测试进度、自动累积测试范围。关闭后不再计算/展示覆盖度，
+                              态势图仅展示资产不显示进度，agent 也不再获得范围类工具。关闭不影响「关联企业资产范围」。
+                            </p>
+                          </div>
+                        </CollapsibleContent>
+                      </Collapsible>
+                    </FieldGroup>
                   </CollapsibleContent>
                 </Collapsible>
               </FieldGroup>
-            </div>
-            <SheetFooter className="border-t p-4">
-              <Button type="button" onClick={() => setOpen(false)}>
-                完成设置
+            )}
+            {step === 2 && (
+              <fieldset disabled={creating} className="grid min-w-0 gap-5">
+                <ReviewSection
+                  title={STEPS[0]}
+                  edit={() => goTo(0)}
+                  rows={isManual ? [
+                    ["创建方式", "手动填写"],
+                    ["任务名称", name.trim()],
+                    ["任务描述", description.trim()],
+                    ["完成目标", goal.trim()],
+                    ["目标条件", goalOperator === "AND" ? "全部达成（AND）" : "任一达成（OR）"],
+                    ["附件", attachments.map((file) => file.name).join("、")],
+                  ] : [
+                    ["创建方式", "自动场景"],
+                    ["目标地址", taskAddress],
+                    ["自动场景", AUTO_SCENARIOS.find((option) => option.value === autoScenario)?.label],
+                    ["上报级别", REPORT_SEVERITIES.filter((item) => reportSeverities.includes(item.value)).map((item) => item.label).join("、")],
+                  ]}
+                />
+                <ReviewSection
+                  title={STEPS[1]}
+                  edit={() => goTo(1)}
+                  rows={[
+                    ["LLM 配置链", llmProfileIDs.map((id) => profiles.find((item) => item.id === id)?.name || `#${id}`).join(" → ") || "跟随 Agent 或全局配置"],
+                    ["模型审计", taskGateLabels[commandGateMode]],
+                    ["任务分类", categoryID == null ? undefined : categories.find((item) => item.id === categoryID)?.name || `#${categoryID}`],
+                    ["关联任务", sourceTaskIDs.map((id) => `#${id}`).join("、")],
+                    ["关联企业", companyIDs.map((id) => companies.find((item) => item.id === id)?.name || `#${id}`).join("、")],
+                    ["任务超时", timeoutSec ? `${timeoutSec / 60} 分钟` : "不限时"],
+                    ["Planner 心跳", `${heartbeatSec / 60} 分钟`],
+                    ["直接下发首个意图", isManual && seedFirstIntent ? "开启" : undefined],
+                    ["资产覆盖度", coverageEnabled ? "开启" : "关闭"],
+                  ]}
+                />
+              </fieldset>
+            )}
+          </div>
+          <DialogFooter className="m-0 shrink-0 flex-row flex-wrap items-center justify-between gap-2 bg-popover px-5 py-4 sm:justify-between sm:px-7">
+            {submitError && <p role="alert" className="max-h-20 w-full overflow-auto wrap-anywhere text-sm text-destructive">{submitError}</p>}
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={uploading || creating}
+              onClick={() => { if (step === 0) onClose(); else goTo(step === 1 ? 0 : 1); }}
+            >
+              {step > 0 && <ArrowLeftIcon data-icon="inline-start" />}
+              {step === 0 ? "取消" : "上一步"}
+            </Button>
+            {step === 2 ? (
+              <Button type="button" key="confirm" className="task-create-button" disabled={!canCreate || creating} onClick={() => void createTask()}>
+                {creating ? <Spinner data-icon="inline-start" /> : <CheckIcon data-icon="inline-start" />}
+                {creating ? "正在创建…" : "确认创建"}
               </Button>
-            </SheetFooter>
-          </SheetContent>
-        </Sheet>
-      </div>
-    </main>
+            ) : (
+              <Button type="button" key={step} className="task-create-button" disabled={!canCreate || uploading} onClick={advance} aria-keyshortcuts="Control+Enter Meta+Enter">
+                下一步<ArrowRightIcon data-icon="inline-end" />
+              </Button>
+            )}
+          </DialogFooter>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
