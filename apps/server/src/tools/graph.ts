@@ -294,7 +294,6 @@ export function getWorkerTraceTool(ctx: ToolRunContext) {
       },
       readOnly: true,
       async run(args, c) {
-        const s = c.db.exploration(c.expID);
         const resolved=await resolveGraphNode(c.db,c.taskID,c.expID,args.intent_id);
         const intent=resolved.node;
         if(intent.kind!=='intent')throw new Error('节点不是意图');

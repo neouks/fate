@@ -86,6 +86,8 @@ export interface ToolRunContext {
   mainSegment?: number;
   toolCallID?: string;
   signal?: AbortSignal;
+  /** Host-selected working directory; never accepted from model arguments. */
+  cwd?: string;
   db: Database;
   taskID: number;
   expID: number;

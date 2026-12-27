@@ -12,6 +12,7 @@ export interface FindingWriteArgs {
   finding_id?:number; evidence_version?:number;
   vulnclass?:string; name?:string; severity?:'critical'|'high'|'medium'|'low'; summary?:string;
   evidence?:string; asset_ids?:number[]; scope?:WritebackScope; reproduction?:unknown;
+  remediation?:string[];
   traffic_refs?:Array<{traffic_id:string;role?:string;note?:string}>;
   distinct_from?:number[]; distinct_reason?:string;
 }

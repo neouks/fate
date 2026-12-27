@@ -1,3 +1,4 @@
+import {resolveReadPath} from '../pi/read-path.js';
 import {mcpAccess} from './mcp-access.js';
 import {MCP_RESOURCE_TOOLS} from '../pi/platform-mcp.js';
 import type { Database } from "../db/index.js";
@@ -11,9 +12,7 @@ import {roleSupportsMcp} from './resource-policy.js';
 export async function skillReadAccess(db: Database, agentID: string | undefined, options: Pick<AgentRunnerOptions, 'cwd' | 'skillsDir' | 'allowedSkills'>, requested: string) {
   if (!options.skillsDir) return;
   const root = path.resolve(options.skillsDir);
-  // Resolve exactly as native PI read does (including @, ~ and macOS variants).
-  const {resolveReadPathAsync}=await import(new URL('./core/tools/path-utils.js',import.meta.resolve('@earendil-works/pi-coding-agent')).href) as {resolveReadPathAsync:(file:string,cwd:string)=>Promise<string>};
-  const file = await resolveReadPathAsync(requested,options.cwd);
+  const file=resolveReadPath(requested,options.cwd);
   const canonicalRoot=await realpath(root).catch(()=>root);
   const canonicalFile=await realpath(file).catch(()=>file);
   const canonicalRelative=path.relative(canonicalRoot,canonicalFile);

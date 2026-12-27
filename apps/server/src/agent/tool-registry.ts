@@ -17,7 +17,7 @@ export const DOMAIN_TOOL_NAMES = [
   'ask_user',
   'traffic_search','bind_finding_traffic','web_search','fetch_content','get_search_content','dictionary_lookup','context_search','context_get','graph_overview','asset_search','asset_get','insert_assets',
   'record_fact','report_finding','list_findings','http_request','add_intent','dispatch_intents',
-  'add_hint','prove_goal','kill_work','steer_work','add_task_scope','todo_write','set_goals','set_constraints','register_user_target',
+  'add_hint','prove_goal','complete_auto_task','kill_work','steer_work','add_task_scope','todo_write','set_goals','set_constraints','register_user_target',
   'list_tasks','get_task','list_llm_profiles','spawn_task','pause_task','resume_task',
   'get_finding','update_finding_report',
   'shell_open','shell_send','shell_read','shell_close','shell_list',

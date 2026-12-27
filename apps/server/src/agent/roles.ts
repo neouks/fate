@@ -1,5 +1,3 @@
-import {assetScopeSummary} from '../db/asset-scope.js';
-import {ASSET_CONTEXT_GUIDANCE,currentAssetFocus,focusPlannerChanges} from '../db/asset-context.js';
 import {ensureTaskWorkspace} from '../task-workspace.js';
 import {priorityHintContext} from './priority-hints.js';
 import {directionFollowUpContext,directionFollowUps} from './direction-review.js';
@@ -16,6 +14,7 @@ import {plannerContextPolicy} from './planner-context-policy.js';
 import {roleContextPolicy} from './context-policy.js';
 import {beginPlannerDisplayRound,finishPlannerDisplayRound} from '../db/planner-rounds.js';
 import {goalsBootstrap,activeBootstrap,saveBootstrapGoals,noteGoalsToolResult,usesCombinedGoals,type GoalsPhase} from '../db/goals-bootstrap.js';
+import {scenarioInstructions,parseAutoScenario,parseReportSeverities} from './task-scenario.js';
 import {GOALS_STAGE_TOOLS,goalsStageVariables} from './goals-policy.js';
 import {assertActiveRole} from '../agent/retired-roles.js';
 import {plannerReceipt,plannerReceiptContext} from './planner-grounding.js';
@@ -265,6 +264,7 @@ async function runWorkerSession(input:WorkerRunInput,active:NativeRunSession):Pr
 
   const ctx: ToolRunContext = runContext(db, taskID, expID, "worker", {
     workerName,
+    cwd:runDir,
     intentID: intent.id,
     hooks: input.hooks,
     signal: input.signal,
@@ -283,7 +283,10 @@ async function runWorkerSession(input:WorkerRunInput,active:NativeRunSession):Pr
   const assets = anchored.length > 0 ? await db.assets().getByIDs(anchored,taskID) : [];
   if(assets.length!==anchored.length)throw new Error('意图引用的资产已移除或不属于当前任务');
   const assetsJSON=clampOutput(JSON.stringify({total:assets.length,items:assets.slice(0,20).map(a=>({id:a.id,type:a.type,url:a.url,method:a.method,host:a.domain||a.ip||a.app_name})),...(assets.length?{detail_tool:'asset_get'}:{})}));
-  const system = await systemRolePrompt(db, "worker");
+  const workerScenarioRow=(await db.query('SELECT auto_scenario,report_severities FROM tasks WHERE id=$1',[taskID])).rows[0];
+  const workerScenario=parseAutoScenario(workerScenarioRow?.auto_scenario);
+  const system = (await systemRolePrompt(db, "worker"))+(workerScenario
+    ? `\n\n【当前自动场景上报范围】仅报告 ${parseReportSeverities(workerScenarioRow?.report_severities).join('、')} 级的已确认问题。其他观察写入事实，不调用 report_finding。`:'');
 
   // 首条 user：全局态势（可降级，刻意不含 coverage）。
   const overview = await workerLaunchContext(ctx,intent.id);
@@ -467,18 +470,18 @@ async function runPlannerSession(input:PlannerRoundInput,history?:PlannerHistory
     plannerBudget.maxTurns=plannerBudget.maxTurns>0?Math.min(plannerBudget.maxTurns,input.maxTurns):input.maxTurns;
     plannerBudget.maxDurationMs=plannerBudget.maxDurationMs>0?Math.min(plannerBudget.maxDurationMs,120_000):120_000;
   }
-  const system = await systemRolePrompt(db, "planner", { Goal: goal }, input.terminalOnly, input.terminalOnly ? input.wrapupPromptOverride : undefined);
+  const scenarioRow=(await db.query('SELECT auto_scenario,report_severities FROM tasks WHERE id=$1',[taskID])).rows[0];
+  const autoScenario=parseAutoScenario(scenarioRow?.auto_scenario);
+  const system = (await systemRolePrompt(db, "planner", { Goal: goal }, input.terminalOnly, input.terminalOnly ? input.wrapupPromptOverride : undefined))
+    +(autoScenario?'\n\n'+scenarioInstructions(autoScenario,parseReportSeverities(scenarioRow?.report_severities)): '');
 
-  const eventNodeIDs=[...(input.changes??[]),...(input.events??[])].flatMap(value=>{const ref=(value as {ref?:string})?.ref;return /^node:\d+$/.test(ref??'')?[Number(ref!.slice(5))]:[];});
-  const assetFocus=await currentAssetFocus(ctx,eventNodeIDs);
-  ctx.contextAssetIDs=assetFocus.asset_ids;
   const overview = await buildGraphOverview(ctx);
-  overview.asset_context={...assetScopeSummary(assetFocus.asset_ids),has_more:assetFocus.has_more,guidance:ASSET_CONTEXT_GUIDANCE};
   overview.asset_readers=tools.filter(t=>['asset_search','asset_get'].includes(t.name)).map(t=>t.name);
   // Todos are included once in their complete bounded block below.
   delete overview.todos;
 
   const workDir = ensureTaskWorkspace(dataDir,taskID,{role:'planner'});
+  ctx.cwd=workDir;
   mkdirSync(workDir, { recursive: true });
   const execution=await executionTools(ctx,workDir,input);
   tools.push(...execution.tools);
@@ -493,7 +496,6 @@ async function runPlannerSession(input:PlannerRoundInput,history?:PlannerHistory
     cwd: workDir,
     extensionFactories:execution.extensions,
     guard:async g=>{await active?.flush();return (await constraints.guard(g.toolName))??await executionGuard(g);},
-    stopWhen:async()=>(await db.query('SELECT task_goals_satisfied($1) AS satisfied',[expID])).rows[0]?.satisfied===true,
     settlementTools:[...GUARD_SKIP_TOOLS,"read","read_tool_output","read_attachment","traffic_body","shell_read","shell_list","shell_close"],
     contextPrefix:()=>constraints.context(),
     boundaryContext:async()=>{
@@ -504,7 +506,7 @@ async function runPlannerSession(input:PlannerRoundInput,history?:PlannerHistory
       const state=plannerCurrentState(currentOverview,currentOverview.todos);
       const waiting=await pendingHumanInputSources(db,taskID);
       if(waiting.length)state.waiting_for_input=waiting;
-      const convergence=await plannerConvergenceState(db,taskID,expID,{forPrompt:true,assetIDs:ctx.contextAssetIDs});
+      const convergence=await plannerConvergenceState(db,taskID,expID,{forPrompt:true});
       const followUps=await directionFollowUps(ctx);
       const needs=await contextNeedBoundary(ctx);
       const hints = await priorityHintContext(ctx);
@@ -557,7 +559,7 @@ async function runPlannerSession(input:PlannerRoundInput,history?:PlannerHistory
     if(history&&history.sessionID!==runner.sessionId)throw new Error('Planner 原始会话与历史索引身份不一致');
     const historyEntries=history?undefined:runner.sessionEntries;
     ctx.plannerSession={identity:()=>`${taskID}:${expID}:${runner.sessionId}`,...(history?{index:history}:{entries:()=>historyEntries!})};
-    const changes=await focusPlannerChanges(db,expID,input.changes??[],ctx.contextAssetIDs??[]),contextIDs=input.contextEventIDs??[];
+    const changes=input.changes??[],contextIDs=input.contextEventIDs??[];
     const invalidations=await plannerInvalidations(db,expID,contextIDs,changes);
     const deliveryArgs={taskID,expID,overview,todos:todos.get(expID),changes:[...changes,...invalidations],events:input.events??[],contextIDs,triggers:input.triggersText};
     const {delivery,recovered}=history?await selectIndexedPlannerDelivery(db,history,runner,deliveryArgs):selectPlannerDelivery(runner,deliveryArgs);
@@ -634,6 +636,7 @@ async function runMainSession(input:MainChatInput,active:NativeRunSession):Promi
   const disabled = await disabledBuiltinTools(db, "mainagent");
   const system = await systemRolePrompt(db, "mainagent", { Goal: input.goal });
   const workDir = ensureTaskWorkspace(dataDir,taskID,{role:'mainagent'});
+  ctx.cwd=workDir;
   mkdirSync(workDir, { recursive: true });
   ctx.agentSessionState=active.snapshot;
   const mainCounter = withUsageCounter(input.onActivity);
@@ -736,6 +739,7 @@ async function runLegacyGoalsDecompose(input: GoalsRunInput): Promise<WorkerRunR
   if(!tools.some(t=>t.name==='set_goals'))throw new Error('Goals 的 set_goals 已禁用，无法提交目标');
   const system = await systemRolePrompt(db, "goals");
   const workDir = ensureTaskWorkspace(dataDir,taskID,{role:'goals'});
+  ctx.cwd=workDir;
   mkdirSync(workDir, { recursive: true });
   const execution=await executionTools(ctx,workDir,{signal:input.signal});
   tools.push(...execution.tools);
@@ -789,7 +793,7 @@ async function runIsolatedGoals(input:GoalsRunInput):Promise<WorkerRunResult>{
   const config=await agentRunConfig(db,'goals');
   const phaseCtx={...ctx,goalsPhase:phase};
   const tools=(await applyToolBindings(db,'goals',goalsTools(phaseCtx))).filter(t=>(GOALS_STAGE_TOOLS[phase] as readonly string[]).includes(t.name));
-  const cwd=ensureTaskWorkspace(dataDir,taskID,{role:'goals',phase});mkdirSync(cwd,{recursive:true});
+  const cwd=ensureTaskWorkspace(dataDir,taskID,{role:'goals',phase});mkdirSync(cwd,{recursive:true});phaseCtx.cwd=cwd;
   const errors=new Set<string>();
   await input.onActivity?.({kind:'host_status',phase,text:phase==='constraints'?'阶段一：提取原文约束与目标资产':'阶段二：仅拆解目标栏'}, {worker:'goals'});
   const runner=await createTrackedRunner(db,taskID,'goals',{
@@ -850,7 +854,7 @@ async function runCombinedGoals(input:GoalsRunInput):Promise<WorkerRunResult>{
   return tools;
  };
  const tools=await requireWriter(),config=await agentRunConfig(db,'goals');
- const cwd=ensureTaskWorkspace(dataDir,taskID,{role:'goals',phase:'combined'});mkdirSync(cwd,{recursive:true});
+ const cwd=ensureTaskWorkspace(dataDir,taskID,{role:'goals',phase:'combined'});mkdirSync(cwd,{recursive:true});ctx.cwd=cwd;
  const execution=await executionTools(ctx,cwd,{signal:input.signal});
  tools.push(...execution.tools);
  const disabled=await disabledBuiltinTools(db,'goals');

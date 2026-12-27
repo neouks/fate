@@ -2,6 +2,7 @@ import {assetScopeSummary} from '../db/asset-scope.js';
 import {FINDING_WRITE_GUIDANCE} from '../agent/finding-write-policy.js';
 import {contextBindingReceipt,assetFilterProperties,resolveAssetFilter,type AssetFilter} from '../db/asset-context.js';
 import {assertOriginalEvidence} from '../evidence/history-placeholder.js';
+import {remediationSchema,reportSections} from '../evidence/report-sections.js';
 import {amendFinding,findDuplicate,findingReceipt,readFindingWriteReceipt,saveFindingWriteReceipt,type FindingWriteArgs} from './finding-amendments.js';
 import {proposeGoalAcceptance} from '../db/goal-integrity.js';
 import {prepareReproduction,attachStepTraffic,reproductionSchema} from '../evidence/reproduction.js';
@@ -13,9 +14,8 @@ import { FINDING_NODE_MATCHES_TASK,readableTaskSQL } from "../db/graph_view.js";
 
 import { domainTool } from "./define.js";
 import type { ToolRunContext } from "./context.js";
-import { KindFinding, RelYields, RelProves } from "../db/exploration.js";
-import { jsonbClean } from "../db/exploration.js";
-import {normalizeWritebackScope,writebackReceipt,savedWritebackReceipt,writebackScopeSchema,type WritebackScope} from './writeback-scope.js';
+import { KindFinding, RelYields, jsonbClean } from "../db/exploration.js";
+import {normalizeWritebackScope,writebackReceipt,savedWritebackReceipt,writebackScopeSchema} from './writeback-scope.js';
 
 const SEVERITIES = ["critical", "high", "medium", "low"];
 
@@ -41,31 +41,38 @@ export function reportFindingTool(ctx: ToolRunContext) {
           name: { type: "string", description: "漏洞标题（可读）" },
           severity: { type: "string", enum: SEVERITIES },
           summary: { type: "string", pattern:'\\S', description: "影响与成因概述；补正不修改原标题、类别、严重性或概述" },
+          remediation: {...remediationSchema,description:remediationSchema.description+' 首次登记必填；已有报告的建议通过 update_finding_report 修改，不在证据补正时覆盖。'},
           evidence: { type: "string", pattern:'\\S', description: worker ? "直接支持结论的一小段原始证据。已归档报文可附 traffic_refs。" : "复现证据（请求/响应/命令输出原文）" },
           asset_ids: { type: "array", items: { type: "integer",minimum:1 }, description: "填写本漏洞实际受影响的资产 ID，供归属与按资产检索；新资产先 insert_assets。补正时追加去重，不删除旧关联。缺省仅提供来源意图的上下文关联，不断言该资产受影响" },
           scope:writebackScopeSchema,
         },
         oneOf:[
-          {required:['finding_id','evidence_version'],not:{anyOf:[{required:['distinct_from']},{required:['distinct_reason']}]},
+          {required:['finding_id','evidence_version'],not:{anyOf:[{required:['distinct_from']},{required:['distinct_reason']},{required:['remediation']}]},
             anyOf:['asset_ids','evidence','scope','reproduction','traffic_refs'].map(key=>({required:[key]}))},
-          {required:['vulnclass','severity','summary','evidence'],not:{anyOf:[{required:['finding_id']},{required:['evidence_version']},...(worker?[{required:['reproduction']}]:[])]}},
+          {required:['vulnclass','severity','summary','evidence','remediation'],not:{anyOf:[{required:['finding_id']},{required:['evidence_version']},...(worker?[{required:['reproduction']}]:[])]}},
         ],
         dependencies:{distinct_from:['distinct_reason'],distinct_reason:['distinct_from']},
       },
       prepareArguments(input) {
         const args=input as ReportFindingArgs;
         if(worker&&args&&args.finding_id===undefined&&args.reproduction!==undefined)
-          throw new Error('Worker 创建漏洞不接收 reproduction。新建请提供 vulnclass、severity、summary、evidence，可附 traffic_refs；不要为此猜测 finding_id/evidence_version。补正已有记录才使用这些字段和 reproduction。');
+          throw new Error('Worker 创建漏洞不接收 reproduction。新建请提供 vulnclass、severity、summary、evidence、remediation，可附 traffic_refs；不要为此猜测 finding_id/evidence_version。补正已有记录才使用这些字段和 reproduction。');
         return args;
       },
       // This operation owns its DB transaction and publishes only after commit.
       transactional: false,
       async run(args, c) {
         assertDirectWrite(args);
+        if(args.finding_id===undefined){
+          const task=(await c.db.query('SELECT auto_scenario,report_severities FROM tasks WHERE id=$1',[c.taskID])).rows[0];
+          if(task?.auto_scenario && !(task.report_severities as string[]).includes(args.severity??''))
+            throw new Error(`当前自动场景未选择上报 ${args.severity} 级问题；可用 record_fact 保存观察`);
+        }
         if(!['worker','mainagent','pentest'].includes(c.role))throw new Error('当前角色不能创建或补正漏洞；Planner 应由原 Worker 补正');
         if(args.finding_id!==undefined){
           if(!Number.isSafeInteger(args.finding_id)||args.finding_id<=0||!Number.isSafeInteger(args.evidence_version)||args.evidence_version!<0)throw new Error('补正需要有效 finding_id 和 evidence_version');
           if(args.distinct_from!==undefined||args.distinct_reason!==undefined)throw new Error('补正不能同时声明独立漏洞');
+          if(args.remediation!==undefined)throw new Error('证据补正不覆盖修复建议；请通过 update_finding_report 修改报告');
           if(!['asset_ids','evidence','scope','reproduction','traffic_refs'].some(k=>k in args))throw new Error('请提供要补充的资产、证据、复现或范围');
         }else{
           if(args.evidence_version!==undefined)throw new Error('evidence_version 需要配合 finding_id，不能重新报洞');
@@ -75,6 +82,9 @@ export function reportFindingTool(ctx: ToolRunContext) {
         }
         if(args.distinct_from!==undefined&&(!Array.isArray(args.distinct_from)||!args.distinct_from.length||args.distinct_from.length>50||args.distinct_from.some(id=>!Number.isSafeInteger(id)||id<=0)||!args.distinct_reason?.trim()))throw new Error('独立漏洞需提供已核对的 distinct_from 和具体 distinct_reason');
         if(args.distinct_reason!==undefined&&!args.distinct_from?.length)throw new Error('distinct_reason 需要关联 distinct_from');
+        // Briefs and Reporter reports share the same storage, validation and rendering.
+        const sections=args.finding_id===undefined
+          ? reportSections({description:args.summary,impact:[],remediation:args.remediation}) : null;
         let created=false;
         const saved = await c.db.transaction(async db => {
         await c.hooks.assertOwnership?.(db);
@@ -143,7 +153,7 @@ export function reportFindingTool(ctx: ToolRunContext) {
           ],
         );
         const findingID=Number(ins.rows[0]!.id);
-        await db.query("UPDATE findings SET tool_call_id=$2,reproduction=$3 WHERE id=$1",[findingID,c.toolCallID??null,reproduction]);
+        await db.query("UPDATE findings SET tool_call_id=$2,reproduction=$3,report_sections=$4 WHERE id=$1",[findingID,c.toolCallID??null,reproduction,sections]);
         await attachStepTraffic(db,findingID,c.taskID,reproduction);
         if(args.traffic_refs?.length)await bindEvidence(db,findingID,args.traffic_refs,c.taskID);
         await findingPublished(db,c.expID,nodeID);

@@ -1,4 +1,5 @@
 import {hintTool} from './hints.js';
+import {completeAutoTaskTool} from './complete-auto-task.js';
 import { conversationDomainTools } from './conversations.js';
 import {askUserTool} from '../pi/human-input.js';
 import {trafficSearchTool} from './traffic-search.js';
@@ -30,7 +31,7 @@ export function availableDomainTools(ctx: ToolRunContext, conversationOptions: P
     httpRequestTool(ctx), recordFactTool(ctx), insertAssetsTool(ctx), reportFindingTool(ctx),
     assetSearchTool(ctx), assetGetTool(ctx), listFindingsTool(ctx), addIntentTool(ctx), proveGoalTool(ctx),
     killWorkTool(ctx), steerWorkTool(ctx), addTaskScopeTool(ctx), todoWriteTool(ctx), dispatchIntentsTool(ctx),
-    setGoalsTool(ctx), setConstraintsTool(ctx), registerUserTargetTool(ctx),
+    setGoalsTool(ctx), setConstraintsTool(ctx), registerUserTargetTool(ctx), completeAutoTaskTool(ctx),
   );
   return tools;
 }
