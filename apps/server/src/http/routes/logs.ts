@@ -2,17 +2,53 @@ import type {FastifyInstance} from 'fastify';
 import type {Database} from '../../db/index.js';
 import {format} from 'node:util';
 interface LogLine {seq:number;db_id:number;ts:string;level:'info'|'warn'|'error';tag:string;text:string;}
-export function redactLog(text:string){return text.replace(/([?&](?:token|api_key|key|password)=)[^\s&#]*/gi,'$1[redacted]').replace(/(Bearer\s+)[^\s"']+/gi,'$1[redacted]').replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/g,'$1[redacted]@').slice(0,8000);}
-function line(row:Record<string,unknown>):LogLine{return {seq:Number(row.id),db_id:Number(row.id),ts:new Date(String(row.created_at)).toISOString(),level:row.level==='error'?'error':row.level==='warn'?'warn':'info',tag:String(row.tag),text:redactLog(String(row.text))};}
-const stores=new WeakMap<object,ReturnType<typeof makeStore>>();
-function makeStore(db:Database){
- let pending=Promise.resolve(),queued=0;const listeners=new Set<(line:LogLine)=>void>();
- return {listeners,flush:()=>pending,
-  write(level:LogLine['level'],tag:string,text:string){
-   if(queued>=1000)return;queued++;
-   pending=pending.then(async()=>{const result=await db.query('INSERT INTO server_logs(level,tag,text) VALUES($1,$2,$3) RETURNING *',[level,tag.slice(0,80),redactLog(text)]);const item=line(result.rows[0]!);for(const listener of listeners)listener(item);}).catch(()=>{/* Do not recurse into the failing logger. */}).finally(()=>{queued--;});
-  },
- };
+const MAX_LOG_LENGTH = 8000;
+
+// Both a tag extracted by RegExp and a short message can be slices of a
+// much larger string. Detach them before the async write queue retains them.
+function copyPrefix(text: string, limit: number) {
+  return Buffer.from(text.slice(0, limit)).toString('utf8');
+}
+
+function line(row: Record<string, unknown>): LogLine {
+  const id = Number(row.id);
+  return {
+    seq: id, db_id: id,
+    ts: new Date(String(row.created_at)).toISOString(),
+    level: row.level === 'error' || row.level === 'warn' ? row.level : 'info',
+    tag: String(row.tag),
+    text: String(row.text).slice(0, MAX_LOG_LENGTH),
+  };
+}
+const stores = new WeakMap<object, ReturnType<typeof makeStore>>();
+function makeStore(db: Database) {
+  let pending = Promise.resolve();
+  let queued = 0;
+  const listeners = new Set<(line: LogLine) => void>();
+
+  async function persist(level: LogLine['level'], tag: string, text: string) {
+    const result = await db.query(
+      'INSERT INTO server_logs(level,tag,text) VALUES($1,$2,$3) RETURNING *',
+      [level, tag, text],
+    );
+    const item = line(result.rows[0]!);
+    for (const listener of listeners) listener(item);
+  }
+
+  return {
+    listeners,
+    flush: () => pending,
+    write(level: LogLine['level'], tag: string, text: string) {
+      if (queued >= 1000) return;
+      const label = copyPrefix(tag, 80);
+      const message = copyPrefix(text, MAX_LOG_LENGTH);
+      queued++;
+      pending = pending
+        .then(() => persist(level, label, message))
+        .catch(() => { /* Do not recurse into the failing logger. */ })
+        .finally(() => { queued--; });
+    },
+  };
 }
 export function systemLogs(db:Database){let store=stores.get(db.pool??db);if(!store){store=makeStore(db);stores.set(db.pool??db,store);}return store;}
 /** Capture existing engine/process diagnostics without changing their stdout behavior. */
@@ -45,7 +81,21 @@ export function registerLogRoutes(app:FastifyInstance){
   reply.hijack();reply.raw.on('error',()=>{close(false);reply.raw.destroy();});reply.raw.once('close',()=>close(false));
   connections.add(close);logs.listeners.add(listener);
   reply.raw.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive'});reply.raw.write(': connected\n\n');
-  try{const rows=(await app.db.query('SELECT * FROM server_logs WHERE id>$1 ORDER BY id DESC LIMIT 100',[cursor])).rows;for(const row of rows.reverse()){if(closed)break;send(line(row));}replaying=false;for(const item of buffered){if(closed)break;send(item);}if(!closed){heartbeat=setInterval(()=>{if(closed)return;if(reply.raw.destroyed||reply.raw.writableEnded){close(false);return;}if(!reply.raw.write(': keepalive\n\n'))close();},15000);heartbeat.unref();}}
+  try{
+   const rows=(await app.db.query('SELECT * FROM server_logs WHERE id>$1 ORDER BY id DESC LIMIT 100',[cursor])).rows;
+   for(const row of rows.reverse()){if(closed)break;send(line(row));}
+   replaying=false;
+   for(const item of buffered){if(closed)break;send(item);}
+   buffered.length=0;
+   if(!closed){
+    heartbeat=setInterval(()=>{
+     if(closed)return;
+     if(reply.raw.destroyed||reply.raw.writableEnded){close(false);return;}
+     if(!reply.raw.write(': keepalive\n\n'))close();
+    },15000);
+    heartbeat.unref();
+   }
+  }
   catch{close();}
  });
 }
