@@ -1,6 +1,6 @@
 {
   "name": "@fate/server",
-  "version": "0.21.0",
+  "version": "0.22.0",
   "private": true,
   "description": "FATE TypeScript 后端（pi SDK 重构版）",
   "type": "module",
@@ -15,9 +15,9 @@
     "postinstall": "node scripts/prepare-pty.mjs"
   },
   "dependencies": {
-    "@earendil-works/pi-ai": "1.9.0",
-    "@earendil-works/pi-coding-agent": "1.9.0",
-    "@earendil-works/pi-mcp": "1.9.0",
+    "@earendil-works/pi-ai": "1.11.0",
+    "@earendil-works/pi-coding-agent": "1.11.0",
+    "@earendil-works/pi-mcp": "1.11.0",
     "@fastify/multipart": "9.3.0",
     "@fastify/static": "^10.1.6",
     "@fastify/websocket": "^11.3.7",
