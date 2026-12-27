@@ -1,5 +1,5 @@
 diff --git a/dist/api/anthropic-messages.js b/dist/api/anthropic-messages.js
-index e54a4db..2eb45ef 100644
+index 0f5d987..5f1a8d9 100644
 --- a/dist/api/anthropic-messages.js
 +++ b/dist/api/anthropic-messages.js
 @@ -8,7 +8,6 @@ import { AssistantMessageEventStream } from "../utils/event-stream.js";
@@ -29,7 +29,7 @@ index e54a4db..2eb45ef 100644
          }
      }
      if (sawMessageStart && !sawMessageEnd) {
-@@ -579,6 +577,7 @@ export const stream = (model, context, options) => {
+@@ -589,6 +587,7 @@ export const stream = (model, context, options) => {
              stream.push({ type: "start", partial: output });
              // Stream state per Anthropic block index, kept off the content blocks so it never reaches partials.
              const openBlocks = new Map();
@@ -37,7 +37,7 @@ index e54a4db..2eb45ef 100644
              const openBlock = (anthropicIndex) => {
                  const open = openBlocks.get(anthropicIndex);
                  return open === undefined ? undefined : { ...open, block: output.content[open.contentIndex] };
-@@ -610,6 +609,8 @@ export const stream = (model, context, options) => {
+@@ -620,6 +619,8 @@ export const stream = (model, context, options) => {
                      calculateCost(usageModel, output.usage);
                  }
                  else if (event.type === "content_block_start") {
@@ -46,7 +46,7 @@ index e54a4db..2eb45ef 100644
                      if (event.content_block.type === "fallback") {
                          if (output.content.length > 0) {
                              throw new Error("Anthropic performed an unsupported mid-output model fallback");
-@@ -641,6 +642,12 @@ export const stream = (model, context, options) => {
+@@ -651,6 +652,12 @@ export const stream = (model, context, options) => {
                          stream.push({ type: "thinking_start", contentIndex: output.content.length - 1, partial: output });
                      }
                      else if (event.content_block.type === "tool_use") {
@@ -59,7 +59,7 @@ index e54a4db..2eb45ef 100644
                          output.content.push({
                              type: "toolCall",
                              id: event.content_block.id,
-@@ -652,6 +659,7 @@ export const stream = (model, context, options) => {
+@@ -662,6 +669,7 @@ export const stream = (model, context, options) => {
                          openBlocks.set(event.index, {
                              contentIndex: output.content.length - 1,
                              arguments: new ToolCallArgumentsStream(),
@@ -67,7 +67,7 @@ index e54a4db..2eb45ef 100644
                          });
                          stream.push({ type: "toolcall_start", contentIndex: output.content.length - 1, partial: output });
                      }
-@@ -681,7 +689,11 @@ export const stream = (model, context, options) => {
+@@ -691,7 +699,11 @@ export const stream = (model, context, options) => {
                          }
                      }
                      else if (event.delta.type === "input_json_delta") {
@@ -80,7 +80,7 @@ index e54a4db..2eb45ef 100644
                              open.block.arguments = open.arguments.append(event.delta.partial_json);
                              stream.push({
                                  type: "toolcall_delta",
-@@ -720,7 +732,9 @@ export const stream = (model, context, options) => {
+@@ -730,7 +742,9 @@ export const stream = (model, context, options) => {
                              });
                          }
                          else if (block.type === "toolCall" && open.arguments !== undefined) {
@@ -91,17 +91,17 @@ index e54a4db..2eb45ef 100644
                              stream.push({
                                  type: "toolcall_end",
                                  contentIndex: index,
-@@ -788,6 +802,9 @@ export const stream = (model, context, options) => {
+@@ -808,6 +822,9 @@ export const stream = (model, context, options) => {
              if (output.stopReason === "aborted" || output.stopReason === "error") {
                  throw new Error(output.errorMessage || "An unknown error occurred");
              }
 +            // A preview is never executable. PI already rejects all calls on length.
 +            if (output.stopReason !== "length" && [...openBlocks.values()].some(open => open.arguments))
 +                throw new Error("Anthropic stream ended with an unfinished tool call");
-             if (thread)
-                 recordThreadReply(model, thread, params, output, isOAuth, compat.allowEmptySignature);
-             if (inputTransformations && inputTransformations.length > 0) {
-@@ -1405,25 +1422,15 @@ function convertTools(tools, isOAuthToken, supportsEagerToolInputStreaming, supp
+             if (thread) {
+                 recordThreadReply(model, thread, params, output, claudeCodeToolNames, compat.allowEmptySignature);
+             }
+@@ -1439,25 +1456,15 @@ function convertTools(tools, claudeCodeToolNames, supportsEagerToolInputStreamin
              ? undefined
              : resolveJsonSchemaStrictSampling(tool, supportsStrictTools, isAnthropicStrictUnsupportedKeyword);
          const parameters = getJsonSchemaToolParameters(tool, strict);
@@ -132,7 +132,7 @@ index e54a4db..2eb45ef 100644
 -            }
 -            : legacyInputSchema;
          return {
-             name: isOAuthToken ? toClaudeCodeName(tool.name) : tool.name,
+             name: claudeCodeToolNames ? toClaudeCodeName(tool.name) : tool.name,
              description: tool.description,
 diff --git a/dist/api/openai-completions.js b/dist/api/openai-completions.js
 index add2925..3bd2899 100644

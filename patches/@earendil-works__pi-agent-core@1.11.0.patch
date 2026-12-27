@@ -1,8 +1,8 @@
 diff --git a/README.md b/README.md
-index a6fa825..9256ae5 100644
+index a81a4f6..1057915 100644
 --- a/README.md
 +++ b/README.md
-@@ -569,3 +569,8 @@ These low-level streams are observational. They preserve event order, but they d
+@@ -573,3 +573,8 @@ These low-level streams are observational. They preserve event order, but they d
  ## License
  
  MIT
@@ -12,7 +12,7 @@ index a6fa825..9256ae5 100644
 +
 +`Agent.runHistoryMode` / `AgentOptions.runHistoryMode` / `AgentLoopConfig.runHistoryMode` defaults to `"all"`. The explicit `"last-turn"` mode retains only the current completed turn in the aggregate `agent_end.messages` (and low-level loop return value). `agent_end.runHistory` then states the mode and exact omitted message count. It does not change model context, queues, tool execution, per-message/per-turn events, requests, or persistence. A host choosing this mode must persist originals via the existing per-message lifecycle and use those originals for full-run audit; never interpret the event tail as the whole history. Hook consumers of `AgentTurnContext.newMessages` see the same bounded aggregate. The mode is fixed at loop start and does not impose a model/run budget.
 diff --git a/dist/agent-loop.js b/dist/agent-loop.js
-index cf5c420..c2bbf9a 100644
+index 32b3f10..e221587 100644
 --- a/dist/agent-loop.js
 +++ b/dist/agent-loop.js
 @@ -82,6 +82,10 @@ function createAgentStream() {
@@ -69,57 +69,57 @@ index cf5c420..c2bbf9a 100644
  /**
   * Declare tool loadout changes to the model.
 diff --git a/dist/agent.d.ts b/dist/agent.d.ts
-index 0147d05..0c10356 100644
+index 60a7248..53f074f 100644
 --- a/dist/agent.d.ts
 +++ b/dist/agent.d.ts
-@@ -15,6 +15,8 @@ export interface AgentOptions {
-     onProviderStreamEvent?: SimpleStreamOptions["onProviderStreamEvent"];
+@@ -16,6 +16,8 @@ export interface AgentOptions {
      beforeToolCall?: (context: BeforeToolCallContext, signal?: AbortSignal) => Promise<BeforeToolCallResult | undefined>;
      afterToolCall?: (context: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;
+     missingToolError?: AgentLoopConfig["missingToolError"];
 +    /** Opt-in bounded run result; persisted transcript/context and all per-message events are unchanged. */
 +    runHistoryMode?: "all" | "last-turn";
      finishTurn?: FinishTurn;
      prepareRequest?: PrepareRequest;
      prepareNextTurn?: (signal?: AbortSignal) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
-@@ -52,6 +54,8 @@ export declare class Agent {
-     onProviderStreamEvent?: SimpleStreamOptions["onProviderStreamEvent"];
-     beforeToolCall?: (context: BeforeToolCallContext, signal?: AbortSignal) => Promise<BeforeToolCallResult | undefined>;
+@@ -56,6 +58,8 @@ export declare class Agent {
      afterToolCall?: (context: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;
+     /** The error text of a call naming a tool the agent does not have (`AgentLoopConfig.missingToolError`). */
+     missingToolError?: AgentLoopConfig["missingToolError"];
 +    /** Controls the messages returned in agent_end; frozen at each core-loop start. Default all. */
 +    runHistoryMode: "all" | "last-turn";
      finishTurn?: FinishTurn;
      prepareRequest?: PrepareRequest;
      prepareNextTurn?: (signal?: AbortSignal) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
 diff --git a/dist/agent.js b/dist/agent.js
-index e34d91a..a3d3420 100644
+index 14f0ff6..568c53d 100644
 --- a/dist/agent.js
 +++ b/dist/agent.js
-@@ -105,6 +105,7 @@ export class Agent {
-     beforeToolCall;
-     afterToolCall;
+@@ -107,6 +107,7 @@ export class Agent {
+     /** The error text of a call naming a tool the agent does not have (`AgentLoopConfig.missingToolError`). */
+     missingToolError;
      finishTurn;
 +    runHistoryMode;
      prepareRequest;
      prepareNextTurn;
      prepareNextTurnWithContext;
-@@ -135,6 +136,7 @@ export class Agent {
-         this.beforeToolCall = runtimeOptions.beforeToolCall;
+@@ -138,6 +139,7 @@ export class Agent {
          this.afterToolCall = runtimeOptions.afterToolCall;
+         this.missingToolError = runtimeOptions.missingToolError;
          this.finishTurn = runtimeOptions.finishTurn;
 +        this.runHistoryMode = runtimeOptions.runHistoryMode ?? "all";
          this.prepareRequest = runtimeOptions.prepareRequest;
          this.prepareNextTurn = runtimeOptions.prepareNextTurn;
          this.prepareNextTurnWithContext = runtimeOptions.prepareNextTurnWithContext;
-@@ -320,6 +322,7 @@ export class Agent {
-             beforeToolCall: this.beforeToolCall,
+@@ -324,6 +326,7 @@ export class Agent {
              afterToolCall: this.afterToolCall,
+             missingToolError: this.missingToolError,
              finishTurn: this.finishTurn,
 +            runHistoryMode: this.runHistoryMode,
              prepareRequest: this.prepareRequest,
              prepareNextTurn: this.prepareNextTurnWithContext || this.prepareNextTurn
                  ? async (context) => {
 diff --git a/dist/types.d.ts b/dist/types.d.ts
-index 7555969..29fbea6 100644
+index fc4b45c..4a61390 100644
 --- a/dist/types.d.ts
 +++ b/dist/types.d.ts
 @@ -113,7 +113,7 @@ export interface AgentTurnContext {
@@ -140,7 +140,7 @@ index 7555969..29fbea6 100644
      model: Model<any>;
      /**
       * Converts AgentMessage[] to LLM-compatible Message[] before each LLM call.
-@@ -462,7 +464,9 @@ export type AgentEvent = {
+@@ -468,7 +470,9 @@ export type AgentEvent = {
      type: "agent_start";
  } | {
      type: "agent_end";

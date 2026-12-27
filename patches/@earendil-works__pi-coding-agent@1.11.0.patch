@@ -1,5 +1,5 @@
 diff --git a/README.md b/README.md
-index 90609b6..3e1afe1 100644
+index 90609b6..d121fe6 100644
 --- a/README.md
 +++ b/README.md
 @@ -97,3 +97,12 @@ MIT
@@ -14,9 +14,9 @@ index 90609b6..3e1afe1 100644
 +
 +### Fate compatibility patch: bounded summaries
 +
-+Serialize text receipts in full. Large transcripts are summarized in bounded UTF-8 chunks and merged before commit. Serialize text receipts in full. Large transcripts are summarized in bounded UTF-8 chunks and merged before commit. Serialize text receipts in full. Large transcripts are summarized in bounded UTF-8 chunks and merged before commit. Native summaries receive a compact checkpoint target. A length-truncated summary gets at most one additional summarization cycle with a smaller target and the original input. If that also truncates, one bounded fallback summarizes two source fragments and merges their complete summaries. All requests use the same metered stream, cancellation, retry policy and request admission guard; no tool execution is replayed. The output cap is unchanged, usage is combined for the saved checkpoint, and an incomplete summary is never persisted.
++Serialize text receipts in full. When same-model usage covers the full source and leaves summary headroom, summarize history and the unfinished turn together. For unmeasured or oversized inputs and on context overflow, retain conservative UTF-8 partitioning and merging. Native summaries receive a compact checkpoint target. A length-truncated summary gets at most one additional summarization cycle with a smaller target and the original input. If that also truncates, one bounded fallback summarizes two source fragments and merges their complete summaries. All requests use the same metered stream, cancellation, retry policy and request admission guard; no tool execution is replayed. The output cap is unchanged, usage is combined for the saved checkpoint, and an incomplete summary is never persisted.
 diff --git a/dist/core/agent-session.d.ts b/dist/core/agent-session.d.ts
-index ee7b3d9..2494cf4 100644
+index 6811d69..c23cfef 100644
 --- a/dist/core/agent-session.d.ts
 +++ b/dist/core/agent-session.d.ts
 @@ -51,6 +51,7 @@ export type AgentSessionEvent = WithParentToolCallId<Exclude<AgentEvent, {
@@ -28,10 +28,10 @@ index ee7b3d9..2494cf4 100644
  } | {
      type: "agent_settled";
 diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
-index 0be74a1..4562f9f 100644
+index 71fa089..b9b7d8c 100644
 --- a/dist/core/agent-session.js
 +++ b/dist/core/agent-session.js
-@@ -977,7 +977,8 @@ export class AgentSession {
+@@ -1007,7 +1007,8 @@ export class AgentSession {
              await this._extensionRunner.emit({ type: "agent_start" });
          }
          else if (event.type === "agent_end") {
@@ -42,9 +42,10 @@ index 0be74a1..4562f9f 100644
          else if (event.type === "turn_start") {
              const extensionEvent = {
 diff --git a/dist/core/compaction/compaction.d.ts b/dist/core/compaction/compaction.d.ts
+index 4c2a270..fe20a8d 100644
 --- a/dist/core/compaction/compaction.d.ts
 +++ b/dist/core/compaction/compaction.d.ts
-@@ -104,7 +104,7 @@
+@@ -104,7 +104,7 @@ export declare function getSummarizationFailure(response: AssistantMessage, labe
   * the whole compaction on the first attempt. Deterministic errors and aborts return
   * immediately (see {@link retryAssistantCall}).
   */
@@ -53,10 +54,29 @@ diff --git a/dist/core/compaction/compaction.d.ts b/dist/core/compaction/compact
  /**
   * Generate a summary of the conversation using the LLM.
   * If previousSummary is provided, uses the update prompt to merge.
+@@ -124,6 +124,8 @@ export interface CompactionPreparation {
+     turnPrefixMessages: AgentMessage[];
+     /** Whether this is a split turn (cut point in middle of turn) */
+     isSplitTurn: boolean;
++    /** Same-model usage covering the complete prefix, if available. */
++    measured?: { provider: string; model: string; tokens: number };
+     tokensBefore: number;
+     /** Summary from previous compaction, for iterative update */
+     previousSummary?: string;
 diff --git a/dist/core/compaction/compaction.js b/dist/core/compaction/compaction.js
+index 495f1ad..7861a2d 100644
 --- a/dist/core/compaction/compaction.js
 +++ b/dist/core/compaction/compaction.js
-@@ -461,6 +461,9 @@
+@@ -4,7 +4,7 @@
+  * Pure functions for compaction logic. The session manager handles I/O,
+  * and after compaction the session is reloaded.
+  */
+-import { contentText, getCurrentSystemMessage, normalizeContext, retryAssistantCall, uuidv7, } from "@earendil-works/pi-ai";
++import { contentText, getCurrentSystemMessage, isContextOverflow, normalizeContext, retryAssistantCall, uuidv7, } from "@earendil-works/pi-ai";
+ import { completeSimple } from "@earendil-works/pi-ai/compat";
+ import { convertToLlm } from "../messages.js";
+ import { buildSessionProjection, sessionEntryToContextMessages, } from "../session-manager.js";
+@@ -461,6 +461,9 @@ export function getSummarizationFailure(response, label) {
      if (response.stopReason === "length") {
          return `${label} failed: generation hit the token cap and the summary is incomplete`;
      }
@@ -66,11 +86,10 @@ diff --git a/dist/core/compaction/compaction.js b/dist/core/compaction/compactio
      return undefined;
  }
  function createSummarizationOptions(model, apiKey, headers, env, signal, thinkingLevel, sessionId) {
-@@ -469,6 +472,30 @@
-         options.reasoning = thinkingLevel;
+@@ -470,6 +473,30 @@ function createSummarizationOptions(model, apiKey, headers, env, signal, thinkin
      }
      return options;
-+}
+ }
 +// Count UTF-8 bytes as a conservative bound for untrusted mixed-language
 +// receipts. The platform meters actual tokens separately on each request.
 +function splitTranscript(text, maxBytes) {
@@ -94,19 +113,20 @@ diff --git a/dist/core/compaction/compaction.js b/dist/core/compaction/compactio
 +        start = end;
 +    }
 +    return parts;
- }
++}
  /**
   * Shared choke point for every compaction/branch-summary summarization call. Wraps the
-@@ -477,7 +504,7 @@
+  * single LLM call in {@link retryAssistantCall} so transient stream drops (e.g.
+@@ -477,7 +504,7 @@ function createSummarizationOptions(model, apiKey, headers, env, signal, thinkin
   * the whole compaction on the first attempt. Deterministic errors and aborts return
   * immediately (see {@link retryAssistantCall}).
   */
 -export async function completeSummarization(model, context, options, streamFn, retry, callbacks) {
-+export async function completeSummarization(model, context, options, streamFn, retry, callbacks, toolTranscript) {
++export async function completeSummarization(model, context, options, streamFn, retry, callbacks, toolTranscript, measuredTokens = 0) {
      // Avoid cache writes for one-off summaries. Reuse caller-supplied routing when available;
      // callers without a session ID, including branch summaries, receive a fresh routing ID.
      const requestOptions = {
-@@ -485,10 +512,78 @@
+@@ -485,10 +512,85 @@ export async function completeSummarization(model, context, options, streamFn, r
          cacheRetention: "none",
          sessionId: options.sessionId ?? uuidv7(),
      };
@@ -131,7 +151,8 @@ diff --git a/dist/core/compaction/compaction.js b/dist/core/compaction/compactio
 +    // output reservation. Keep the native path unchanged without tool results.
 +    const reserved = requestOptions.maxTokens ?? 8192;
 +    const inputBudget = (model.contextWindow || 128000) - reserved - Buffer.byteLength(SUMMARIZATION_SYSTEM_PROMPT) - 1024;
-+    const oversized = toolTranscript && Buffer.byteLength(inputText) > inputBudget;
++    const inputBytes = Buffer.byteLength(inputText);
++    const oversized = toolTranscript && inputBytes > inputBudget;
 +    let usage;
 +    const run = async (shorter, source) => {
 +        requestOptions.signal?.throwIfAborted();
@@ -139,7 +160,19 @@ diff --git a/dist/core/compaction/compaction.js b/dist/core/compaction/compactio
 +        usage = usage ? combineUsage(usage, result.usage) : result.usage;
 +        return { ...result, usage };
 +    };
++    // Bytes bound unknown inputs, but are not a token count. Only attempt
++    // a full request when measured usage covers the transcript and its
++    // serialization is within a conservative sanity limit of four bytes per measured token.
++    const tryWhole = oversized && measuredTokens > 0 && inputBytes <= 4 * measuredTokens;
 +    let fragments;
++    if (!oversized || tryWhole) {
++        let response = await run(false, context);
++        const overflow = result => tryWhole && isContextOverflow(result, model.contextWindow);
++        if (response.stopReason === "length" && !requestOptions.signal?.aborted && !overflow(response))
++            response = await run(true, context);
++        if (requestOptions.signal?.aborted || inputText.length < 2 || (!overflow(response) && response.stopReason !== "length"))
++            return response;
++    }
 +    if (oversized) {
 +        if (inputBudget < 512 || !inputText.includes(toolTranscript))
 +            throw new Error("会话压缩失败：摘要没有可用的回执输入空间");
@@ -148,12 +181,6 @@ diff --git a/dist/core/compaction/compaction.js b/dist/core/compaction/compactio
 +        fragments = splitTranscript(toolTranscript, inputBudget);
 +    }
 +    else {
-+        const response = await run(false, context);
-+        if (response.stopReason !== "length" || requestOptions.signal?.aborted)
-+            return response;
-+        const shorter = await run(true, context);
-+        if (shorter.stopReason !== "length" || requestOptions.signal?.aborted || inputText.length < 2)
-+            return shorter;
 +        let midpoint = Math.floor(inputText.length / 2);
 +        const newline = inputText.lastIndexOf("\n", midpoint);
 +        if (newline > midpoint / 2) midpoint = newline + 1;
@@ -189,17 +216,94 @@ diff --git a/dist/core/compaction/compaction.js b/dist/core/compaction/compactio
  }
  /**
   * Generate a summary of the conversation using the LLM.
-@@ -532,7 +627,8 @@
+@@ -515,9 +617,13 @@ function buildSummarizationContext(promptText) {
+ /** Generate or update a conversation summary and return its provider usage. */
+ export async function generateSummaryWithUsage(currentMessages, model, 
+ // Unused. Kept for existing callers; summaries use the model's output limit (#9512).
+-_reserveTokens, apiKey, headers, signal, customInstructions, previousSummary, thinkingLevel, streamFn, env, retry, callbacks, sessionId) {
++_reserveTokens, apiKey, headers, signal, customInstructions, previousSummary, thinkingLevel, streamFn, env, retry, callbacks, sessionId, measuredTokens = 0) {
+     // Use update prompt if we have a previous summary, otherwise initial prompt
+     let basePrompt = previousSummary ? UPDATE_SUMMARIZATION_PROMPT : SUMMARIZATION_PROMPT;
++    // Avoid copying a growing list of completed steps into every checkpoint.
++    if (previousSummary && measuredTokens > 0) {
++        basePrompt = "Consolidate <previous-summary> and the newer <conversation> into a single current checkpoint. Keep constraints, decisions, unresolved issues and exact references. Group completed steps by outcome, retaining unique results and omitting duplicates.\n\n" + SUMMARIZATION_PROMPT;
++    }
+     if (customInstructions) {
+         basePrompt = `${basePrompt}\n\nAdditional focus: ${customInstructions}`;
+     }
+@@ -532,7 +638,8 @@ _reserveTokens, apiKey, headers, signal, customInstructions, previousSummary, th
      }
      promptText += basePrompt;
      const completionOptions = createSummarizationOptions(model, apiKey, headers, env, signal, thinkingLevel, sessionId);
 -    const response = await completeSummarization(model, buildSummarizationContext(promptText), completionOptions, streamFn, retry, callbacks);
 +    const response = await completeSummarization(model, buildSummarizationContext(promptText), completionOptions, streamFn, retry, callbacks,
-+        llmMessages.some(message => message.role === "toolResult") ? conversationText : undefined);
++        llmMessages.some(message => message.role === "toolResult") ? conversationText : undefined, measuredTokens);
      const failure = getSummarizationFailure(response, "Summarization");
      if (failure) {
          throw new Error(failure);
-@@ -723,7 +819,8 @@
+@@ -627,12 +734,19 @@ export function prepareCompaction(pathEntries, settings) {
+         boundaryStart = prevCompactionIndex + 1;
+     }
+     const boundaryEnd = projectedEntries.length;
+-    const tokensBefore = estimateProjectedContextTokens(projection, pathEntries).tokens;
++    const { tokens: tokensBefore, lastUsageIndex, usageTokens } = estimateProjectedContextTokens(projection, pathEntries);
+     const cutPoint = findProjectedCutPoint(projectedEntries, boundaryStart, boundaryEnd, settings.keepRecentTokens);
+     const firstKeptEntry = projectedEntries[cutPoint.firstKeptEntryIndex]?.sourceEntry;
+     if (!firstKeptEntry?.id)
+         return undefined;
+     const firstKeptEntryId = firstKeptEntry.id;
++    // Only trust a post-edit, post-checkpoint measurement covering every
++    // message to be summarized. Unsent trailing results must stay outside it.
++    const last = lastUsageIndex === null ? undefined : projection.messages[lastUsageIndex];
++    const measured = last?.role === "assistant" &&
++        last.usage.input + last.usage.cacheRead + last.usage.cacheWrite > 0 &&
++        projectedEntries.slice(cutPoint.firstKeptEntryIndex).some(entry => entry.messages.includes(last))
++        ? { provider: last.provider, model: last.model, tokens: usageTokens } : undefined;
+     const historyEnd = cutPoint.isSplitTurn ? cutPoint.turnStartIndex : cutPoint.firstKeptEntryIndex;
+     const messagesToSummarize = projectedEntries
+         .slice(boundaryStart, historyEnd)
+@@ -657,6 +771,7 @@ export function prepareCompaction(pathEntries, settings) {
+         messagesToSummarize,
+         turnPrefixMessages,
+         isSplitTurn: cutPoint.isSplitTurn,
++        measured,
+         tokensBefore,
+         previousSummary,
+         fileOps,
+@@ -693,7 +808,16 @@ export async function compact(preparation, model, apiKey, headers, customInstruc
+     // Generate summaries and merge into one
+     let summary;
+     let summaryUsage;
+-    if (isSplitTurn && turnPrefixMessages.length > 0) {
++    // The measured conversation already includes the previous checkpoint.
++    // Reserve the full summary allowance and space for serialization and prompts.
++    const { measured } = preparation;
++    const hasReceipt = message => message.role === "toolResult";
++    const split = isSplitTurn && turnPrefixMessages.length > 0;
++    const whole = measured && measured.provider === model.provider && measured.model === model.id &&
++        tokensBefore + Math.min(8192, model.maxTokens) + DEFAULT_COMPACTION_SETTINGS.reserveTokens +
++            Buffer.byteLength(customInstructions ?? "") <= model.contextWindow &&
++        (messagesToSummarize.some(hasReceipt) || turnPrefixMessages.some(hasReceipt));
++    if (split && !whole) {
+         let historyText = previousSummary ?? "No prior history.";
+         let historyUsage;
+         if (messagesToSummarize.length > 0) {
+@@ -707,8 +831,12 @@ export async function compact(preparation, model, apiKey, headers, customInstruc
+         summaryUsage = historyUsage ? combineUsage(historyUsage, turnPrefixResult.usage) : turnPrefixResult.usage;
+     }
+     else {
+-        // Just generate history summary
+-        const result = await generateSummaryWithUsage(messagesToSummarize, model, undefined, apiKey, headers, signal, customInstructions, previousSummary, thinkingLevel, streamFn, env, retry, callbacks, sessionId);
++        // Preserve the native cut point and the original tail.
++        const source = split ? messagesToSummarize.concat(turnPrefixMessages) : messagesToSummarize;
++        const focus = split ? [customInstructions,
++            "The last turn continues in separately retained messages. Preserve the latest request, progress, unresolved work and exact references. Do not infer later results.",
++        ].filter(Boolean).join("\n") : customInstructions;
++        const result = await generateSummaryWithUsage(source, model, undefined, apiKey, headers, signal, focus, previousSummary, thinkingLevel, streamFn, env, retry, callbacks, sessionId, whole ? measured.tokens : 0);
+         summary = result.text;
+         summaryUsage = result.usage;
+     }
+@@ -723,7 +851,8 @@ export async function compact(preparation, model, apiKey, headers, customInstruc
          firstKeptEntryId,
          tokensBefore,
          usage: summaryUsage,
@@ -209,7 +313,7 @@ diff --git a/dist/core/compaction/compaction.js b/dist/core/compaction/compactio
      };
  }
  /**
-@@ -736,7 +833,8 @@
+@@ -736,7 +865,8 @@ async function generateTurnPrefixSummary(messages, model, apiKey, headers, env,
      if (customInstructions) {
          promptText = `${promptText}\n\nAdditional focus: ${customInstructions}`;
      }
@@ -219,7 +323,7 @@ diff --git a/dist/core/compaction/compaction.js b/dist/core/compaction/compactio
      const failure = getSummarizationFailure(response, "Turn prefix summarization");
      if (failure) {
          throw new Error(failure);
-@@ -749,4 +847,4 @@
+@@ -749,4 +879,4 @@ async function generateTurnPrefixSummary(messages, model, apiKey, headers, env,
          usage: response.usage,
      };
  }
@@ -227,9 +331,10 @@ diff --git a/dist/core/compaction/compaction.js b/dist/core/compaction/compactio
 \ No newline at end of file
 +//# sourceMappingURL=compaction.js.map
 diff --git a/dist/core/compaction/utils.d.ts b/dist/core/compaction/utils.d.ts
+index 432e4fb..7dbb0b0 100644
 --- a/dist/core/compaction/utils.d.ts
 +++ b/dist/core/compaction/utils.d.ts
-@@ -31,8 +31,7 @@
+@@ -31,8 +31,7 @@ export declare function formatFileOperations(readFiles: string[], modifiedFiles:
   * This prevents the model from treating it as a conversation to continue.
   * Call convertToLlm() first to handle custom message types.
   *
@@ -240,6 +345,7 @@ diff --git a/dist/core/compaction/utils.d.ts b/dist/core/compaction/utils.d.ts
   * Thinking is omitted. Providers return summaries of the real reasoning, and
   * replayed thinking is often not part of the model's live context: for example,
 diff --git a/dist/core/compaction/utils.js b/dist/core/compaction/utils.js
+index 94da190..0799ef2 100644
 --- a/dist/core/compaction/utils.js
 +++ b/dist/core/compaction/utils.js
 @@ -2,7 +2,6 @@
@@ -250,7 +356,7 @@ diff --git a/dist/core/compaction/utils.js b/dist/core/compaction/utils.js
  export function createFileOps() {
      return {
          read: new Set(),
-@@ -79,25 +78,12 @@
+@@ -79,25 +78,12 @@ export function formatFileOperations(readFiles, modifiedFiles) {
  // ============================================================================
  // Message Serialization
  // ============================================================================
@@ -277,7 +383,7 @@ diff --git a/dist/core/compaction/utils.js b/dist/core/compaction/utils.js
   *
   * Thinking is omitted. Providers return summaries of the real reasoning, and
   * replayed thinking is often not part of the model's live context: for example,
-@@ -134,7 +120,7 @@
+@@ -134,7 +120,7 @@ export function serializeConversation(messages) {
          else if (msg.role === "toolResult") {
              const content = contentText(msg.content, "");
              if (content) {
@@ -287,10 +393,10 @@ diff --git a/dist/core/compaction/utils.js b/dist/core/compaction/utils.js
          }
      }
 diff --git a/dist/core/extensions/types.d.ts b/dist/core/extensions/types.d.ts
-index 0f5e4d7..d9b6125 100644
+index 7bc3bc2..9b34550 100644
 --- a/dist/core/extensions/types.d.ts
 +++ b/dist/core/extensions/types.d.ts
-@@ -776,7 +776,9 @@ export interface AgentStartEvent {
+@@ -798,7 +798,9 @@ export interface AgentStartEvent {
  /** Fired when an agent loop ends */
  export interface AgentEndEvent {
      type: "agent_end";
