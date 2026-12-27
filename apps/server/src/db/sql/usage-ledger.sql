@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS llm_usage_ledger (
  CHECK(quality IN ('complete','partial','unknown','not_sent','legacy_unknown'))
 );
 ALTER TABLE llm_usage_ledger ADD COLUMN IF NOT EXISTS worker_name TEXT;
+CREATE TABLE IF NOT EXISTS usage_ledger_migrations(version INT PRIMARY KEY);
 CREATE INDEX IF NOT EXISTS usage_ledger_task ON llm_usage_ledger(task_id,created_at);
 CREATE INDEX IF NOT EXISTS usage_ledger_conversation ON llm_usage_ledger(conversation_id,created_at);
 CREATE INDEX IF NOT EXISTS usage_ledger_task_intent ON llm_usage_ledger(task_id,intent_id) WHERE intent_id IS NOT NULL;

@@ -3,8 +3,16 @@ import type {Database} from './index.js';
 export type UsageScope={roles?:string[];taskOnly?:boolean;taskIDs?:number[];taskID?:number;conversationID?:number;intentID?:number;mainSegment?:number;runtimeID?:string;turnID?:string;turnIDs?:string[]};
 export const USAGE_VERSION='usage-v2';
 
-/** One-way import. No business record is rewritten; reruns and deleted logs cannot remove receipts. */
+/** The capture triggers maintain new rows. Import pre-trigger history only once.
+ * A failed import rolls back the marker, so the next startup can retry. */
 export async function backfillUsageLedger(db:Database){
+ await db.transaction(async tx=>{
+  const claim=await tx.query('INSERT INTO usage_ledger_migrations(version) VALUES(1) ON CONFLICT DO NOTHING');
+  if(claim.rowCount)await importLegacyUsage(tx);
+ });
+}
+
+async function importLegacyUsage(db:Database){
  await db.query(`INSERT INTO llm_usage_ledger(request_id,audit_id,task_id,conversation_id,intent_id,main_seg,runtime_id,turn_id,scope_key,worker_name,role,purpose,profile_id,model,status,usage,quality,source,created_at,finished_at)
  SELECT COALESCE(a.request_id,'audit:'||a.id),a.id,a.task_id,a.conversation_id,(s.metadata->>'node_id')::bigint,s.main_seg,a.runtime_id,s.metadata->>'turn_id',COALESCE(a.runtime_id,s.metadata->>'turn_id','audit:'||a.id),s.worker,a.role,a.purpose,a.profile_id,a.model,a.status,a.usage,
  CASE WHEN a.status='running' OR COALESCE((a.usage->>'unavailable')::boolean,false) THEN 'unknown'
