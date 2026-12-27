@@ -4,7 +4,6 @@ import { rootDomain } from "./assets.js";
 import net from "node:net";
 import type { PoolClient } from "pg";
 import type { Database } from "./index.js";
-import type { Node } from "./exploration.js";
 
 // ─── 常量与错误（db/task_assets.go）──────────────────────────────────────────
 
@@ -590,6 +589,3 @@ OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g'))=$1)`;
     );
   }
 }
-
-// 企业范围编辑互斥锁（db/companies.go companyScopeMutationLock）。
-const COMPANY_SCOPE_MUTATION_LOCK = 7337741003;

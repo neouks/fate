@@ -10,7 +10,7 @@ import {READABLE_FINDINGS} from "./finding-projection.js";
 import {modelTokenUsage} from '../model-token-usage.js';
 import {executionSnapshot} from '../../engine/coordinator.js';
 import { resolveModelProfiles } from "../../pi/modelResolver.js";
-import {authorizedNodes,resolveGraphNode,TASK_GRAPH_CTE} from '../../db/graph_view.js';
+import {authorizedNodes} from '../../db/graph_view.js';
 import {readGraphFull,readGraphPage,readGraphNodePage,readBroadcastPage,readLegacyNodePage} from '../../db/graph-browse.js';
 // 前端（Go 版契约）兼容层：task 寻址的探索端点 + findings 族 + goals/constraints/
 // coverage-graph + 意图控制别名 + stats/audit。响应形状对齐 web/src/lib/types.ts。

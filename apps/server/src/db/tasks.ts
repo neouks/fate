@@ -12,7 +12,6 @@ import type {taskStorageReader} from './task-storage.js';
 import type { PoolClient } from "pg";
 import { Database } from "./index.js";
 import { EXECUTION_MANAGED, EXECUTION_MANUAL, jsonbClean, QueueTx } from "./exploration.js";
-import { normalizeAgentHost, parseCanonicalIP, rootDomain } from "./task_scope.js";
 
 // ─── 常量（db/tasks.go）──────────────────────────────────────────────────────
 

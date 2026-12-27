@@ -1,7 +1,6 @@
 import {expandAssetScope} from './asset-scope.js';
 import {sessionHostStore,type HostSnapshot} from './session-host-store.js';
 import type {Database} from './index.js';
-import type {PlannerHistorySnapshot} from './planner-history.js';
 import type {ContextNeed} from '../agent/context-needs.js';
 import {assertPlannerHostState,plannerNeedKey} from './planner-host-state.js';
 import {TASK_GRAPH_CTE} from './graph_view.js';

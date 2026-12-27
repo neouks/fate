@@ -20,7 +20,7 @@ import {resolveChatMentions,searchChatMentions} from '../../evidence/chat-mentio
 
 import type { FastifyInstance } from "fastify";
 import type { Task } from "../../db/tasks.js";
-import { isTerminalTaskStatus,TASK_DISPLAY_STATUS,parseGoalOperator } from "../../db/tasks.js";
+import { TASK_DISPLAY_STATUS,parseGoalOperator } from "../../db/tasks.js";
 import { IntentStateConflictError } from "../../db/exploration.js";
 
 /** 列表/详情 DTO：在 store Task 之上补前端仪表盘需要的聚合位（goals/counts 在详情填充）。 */
@@ -476,7 +476,7 @@ export function registerTaskRoutes(app: FastifyInstance): void {
   });
 
   // GET /api/tasks/:id/intent-assets?before=&limit= — 意图锚定资产（意图 → anchors → assets）。
-  app.get("/api/tasks/:id/intent-assets", async (req, reply) => {
+  app.get("/api/tasks/:id/intent-assets", async (req) => {
     const taskID = Number((req.params as { id: string }).id);
     const expID = await taskExploration(taskID);
     const q = req.query as Record<string, unknown>;

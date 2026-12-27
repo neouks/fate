@@ -5,13 +5,12 @@ import {migrateFactToolDescription} from '../agent/series-incremental-migration.
 import {migrateWebAccess} from './web-access-migration.js';
 import { cleanupToolCatalog } from '../agent/tool-catalog-cleanup.js';
 import {migrateMergedTools} from '../agent/tool-merge-migration.js';
-import { toolIdentity } from '../agent/tool-registry.js';
+import { toolIdentity, TOOL_POLICY_VERSION } from '../agent/tool-registry.js';
 import {NATIVE_TOOL_CATALOG} from '../agent/native-tools.js';
 import {migrateGoalConstraintToolDescription} from '../agent/goals-series-migration.js';
 import {migrateDirectionToolDescriptions} from '../agent/direction-migration.js';
 import {migrateRetiredExplorationPolicy} from '../agent/retired-exploration-policy.js';
 import {migrateConvergenceToolDescriptions} from '../agent/planner-convergence-migration.js';
-import {TOOL_POLICY_VERSION,ACTIVE_ROLES} from '../agent/tool-registry.js';
 import {migrateConstraintProvenance} from './constraint-provenance.js';
 import {migrateGoalToolDescription} from '../agent/goals-migration.js';
 import {migrateConstraintToolDescriptions} from '../agent/constraint-migration.js';

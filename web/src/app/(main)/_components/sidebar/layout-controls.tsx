@@ -1,6 +1,5 @@
 "use client";
 
-import * as React from "react";
 import { openSystemSettings } from "@/lib/system-settings";
 import { Settings } from "lucide-react";
 

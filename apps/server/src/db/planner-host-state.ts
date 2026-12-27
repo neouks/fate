@@ -1,5 +1,4 @@
 import {HOST_STORES,sessionHostStore,isAgentHistory,type HostSnapshot} from './session-host-store.js';
-import type {PoolClient} from 'pg';
 import type {SessionEntry} from '@earendil-works/pi-coding-agent';
 import type {Database} from './index.js';
 import type {PlannerHistorySnapshot} from './planner-history.js';
