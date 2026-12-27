@@ -1,10 +1,9 @@
-import {applyDeepSeekThinking,normalizeProfileProxy,profilePolicy,validateProfilePolicy} from './profile-policy.js';
+import {applyDeepSeekThinking,profilePolicy,validateProfilePolicy} from './profile-policy.js';
 import type {Database} from '../db/index.js';
 import {meterProvider} from './usage-meter.js';
 // LLM profile → pi-ai provider/model 构造（index.ts 的模型解析器与 /api/llm/test 共享）。
 
 import { createProvider } from "@earendil-works/pi-ai";
-import { ProxyAgent, Socks5ProxyAgent, fetch as undiciFetch, type Dispatcher } from "undici";
 import * as anthropic from "@earendil-works/pi-ai/api/anthropic-messages";
 import * as openaiResponses from "@earendil-works/pi-ai/api/openai-responses";
 import * as openaiCompletions from "@earendil-works/pi-ai/api/openai-completions";
@@ -14,7 +13,8 @@ import type { ModelSource } from "../agent/roles.js";
 import { nonStreamingFetch } from './nonStreaming.js';
 import {observeWireRequest, type WireObserver} from './wire-diagnostics.js';
 import {captureLLMHTTP,type LLMRecording} from './llm-recording.js';
-import {literalBaseURL,literalFetch} from './literal-base-url.js';
+import {profileFetch} from './profile-fetch.js';
+import {literalBaseURL} from './literal-base-url.js';
 import {prepareToolGeneration} from './tool-generation.js';
 import {applyToolSampling,saveToolCapability,toolConstraintFingerprint,type ToolConstraintCapability} from './tool-sampling.js';
 
@@ -28,6 +28,7 @@ export interface ProfileLike {
   contextWindowK: number;
   maxTokens: number;
   detectedMaxTokens?: number;
+  detectedContextWindow?: import('./context-window.js').WindowReading;
   thinkingType?: string;
   reasoningEffort?: string;
   format?: string;
@@ -37,24 +38,6 @@ export interface ProfileLike {
   sessionHeaderKey?: string;
   sessionHeaderValue?: string;
   toolConstraints?: ToolConstraintCapability;
-}
-
-const proxyAgents=new Map<string,Dispatcher>();
-export function profileDispatcher(proxy?:string):Dispatcher|undefined {
-  const address=normalizeProfileProxy(proxy??'');
-  if(!address)return undefined;
-  let dispatcher=proxyAgents.get(address);
-  if(!dispatcher){
-    dispatcher=address.startsWith('socks5:')?new Socks5ProxyAgent(address):new ProxyAgent(address);
-    proxyAgents.set(address,dispatcher);
-  }
-  return dispatcher;
-}
-/** Catalogue requests and PI calls must use the same configured transport. */
-export function profileFetch(proxy?: string, fallback: typeof fetch = globalThis.fetch): typeof fetch {
-  const agent=profileDispatcher(proxy);
-  if(!agent)return fallback;
-  return ((input, init) => undiciFetch(input as Parameters<typeof undiciFetch>[0], { ...init, dispatcher: agent } as never)) as typeof fetch;
 }
 
 /** Keep upstream authentication failures distinct from the platform's login. */
@@ -75,9 +58,7 @@ export function describeModelError(error: unknown, apiKey: string): string {
 
 async function missingProfileModel(profile: ProfileLike): Promise<string | undefined> {
   const transport=literalBaseURL(profile.baseURL);
-  const fetcher=transport.changed
-    ? literalFetch(transport.marker,profileFetch(profile.proxy),profileDispatcher(profile.proxy))
-    : profileFetch(profile.proxy);
+  const fetcher = profileFetch(transport, profile.proxy);
   const headers:Record<string,string>={Accept:'application/json'};
   if(profile.format==='anthropic'){
     headers['anthropic-version']='2023-06-01';
@@ -104,10 +85,9 @@ function configuredStreams(module:unknown,profile:ProfileLike,api:string,transpo
       const original=options??{},headers={...((original.headers&&typeof original.headers==='object'?original.headers:{}) as Record<string,string|null>)};
       if(profile.sessionHeaderKey&&profile.sessionHeaderValue)headers[profile.sessionHeaderKey]=profile.sessionHeaderValue;
       let fetcher=original.fetch;
-      if(profile.proxy){
-        fetcher=profileFetch(profile.proxy);
+      if (profile.proxy || transport.changed) {
+        fetcher = profileFetch(transport, profile.proxy, (original.fetch ?? globalThis.fetch) as typeof fetch);
       }
-      if(transport.changed)fetcher=literalFetch(transport.marker,(fetcher??globalThis.fetch) as typeof fetch,profileDispatcher(profile.proxy));
       const capture=original[captureLLMHTTP];
       if(capture)fetcher=capture.wrap((fetcher??globalThis.fetch) as typeof fetch);
       const observe=original[observeWireRequest];

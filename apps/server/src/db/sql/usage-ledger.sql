@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS llm_usage_ledger (
  CHECK(quality IN ('complete','partial','unknown','not_sent','legacy_unknown'))
 );
 ALTER TABLE llm_usage_ledger ADD COLUMN IF NOT EXISTS worker_name TEXT;
+CREATE TABLE IF NOT EXISTS usage_ledger_migrations(version INT PRIMARY KEY);
 CREATE INDEX IF NOT EXISTS usage_ledger_task ON llm_usage_ledger(task_id,created_at);
 CREATE INDEX IF NOT EXISTS usage_ledger_conversation ON llm_usage_ledger(conversation_id,created_at);
 CREATE INDEX IF NOT EXISTS usage_ledger_task_intent ON llm_usage_ledger(task_id,intent_id) WHERE intent_id IS NOT NULL;
@@ -48,7 +49,10 @@ BEGIN
  RETURN NEW;
 END $$;
 DROP TRIGGER IF EXISTS request_usage_capture ON llm_request_attempts;
-CREATE TRIGGER request_usage_capture AFTER INSERT OR UPDATE ON llm_request_attempts FOR EACH ROW EXECUTE FUNCTION capture_request_usage();
+-- Only receipt fields are mutable in the ledger. ON DELETE SET NULL of a
+-- profile must not replay historical receipts or invalidate their rollups.
+CREATE TRIGGER request_usage_capture AFTER INSERT OR UPDATE OF status, usage, finished_at
+ ON llm_request_attempts FOR EACH ROW EXECUTE FUNCTION capture_request_usage();
 
 CREATE OR REPLACE FUNCTION capture_activity_usage() RETURNS TRIGGER LANGUAGE plpgsql AS $$
 DECLARE tid BIGINT; cid BIGINT; eid BIGINT; nid BIGINT; seg INT; identity JSONB; runtime TEXT; role_key TEXT; token_data JSONB; src TEXT; rid TEXT; namespace TEXT; q TEXT;
