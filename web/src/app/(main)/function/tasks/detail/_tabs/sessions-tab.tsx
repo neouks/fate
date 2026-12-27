@@ -14,6 +14,7 @@ import { preserveTranscriptPosition } from "@/lib/transcript-scroll";
 import { openActivityStream } from "@/lib/activity-event-source";
 import { withLiveStreams, mergeConversationActivities, type StreamSnapshot } from "@/lib/conversation-turns";
 import * as React from "react";
+import { useVisiblePoll } from "@/hooks/use-visible-poll";
 import {useWorkspaceState} from "@/hooks/use-workspace-state";
 import { lastMainActivity } from "@/lib/worker-feedback";
 import { executionControl } from "@/lib/execution-control";
@@ -35,12 +36,10 @@ import {
   LoaderCircleIcon,
   Loader2Icon,
   PaperclipIcon,
-  PauseIcon,
   PlayIcon,
   PlusIcon,
   RadioIcon,
   RotateCwIcon,
-  ShieldAlertIcon,
   SquareIcon,
   Trash2Icon,
   UserIcon,
@@ -302,7 +301,6 @@ function SessionItem({
   unread,
   onClick,
   onCancel,
-  onResume,
   onDelete,
   selected,
   onSelect,
@@ -317,7 +315,6 @@ function SessionItem({
   unread?: number;
   onClick: () => void;
   onCancel?: () => void;
-  onResume?: () => void;
   onDelete?: () => void;
   selected?: boolean;
   onSelect?: (selected: boolean) => void;
@@ -785,59 +782,26 @@ export function SessionsTab({
   );
 
   // ── task token total (whole task, all agents) ───────────────────────────────────
-  React.useEffect(() => {
-    if (!visible) return;
-    let alive = true;
-    const load = () =>
-      api
-        .tokenStats(taskId)
-        .then((r) => {
-          if (!alive) return;
-          setTaskTokens(r.total);
-          setSessionTokens(Object.fromEntries(r.sessions.map((item) => [item.session, item])));
-        })
-        .catch(() => {
-          // Polling is best-effort; the next interval retries automatically.
-        });
-    void load();
-    const t = setInterval(load, 5000);
-    return () => {
-      alive = false;
-      clearInterval(t);
-    };
-  }, [taskId, visible]);
+  const readTokens = React.useCallback(async (signal: AbortSignal) => {
+    const result = await api.tokenStats(taskId, signal);
+    if (signal.aborted) return;
+    setTaskTokens(result.total);
+    setSessionTokens(Object.fromEntries(result.sessions.map(item => [item.session, item])));
+  }, [taskId]);
+  useVisiblePoll(readTokens, 5000, visible);
 
-  React.useEffect(() => {
-    if (!visible) return;
-    let alive = true;
-    setMainChatRunning(null);
-    const load = () => {
-      const request = ++chatStatusRequestRef.current;
-      return api
-        .chatStatus(taskId)
-        .then(({ running }) => {
-          if (alive && chatStatusRequestRef.current === request) setMainChatRunning(running);
-        })
-        .catch(() => {
-          // Keep the last authoritative value. Before the first success, recent
-          // activity remains a conservative fallback.
-        });
-    };
-    void load();
-    const timer = setInterval(load, 2000);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
-  }, [taskId, visible]);
+  React.useEffect(() => { setMainChatRunning(null); }, [taskId, visible]);
+  const readChatStatus = React.useCallback(async (signal: AbortSignal) => {
+    const request = ++chatStatusRequestRef.current;
+    const { running } = await api.chatStatus(taskId, signal);
+    if (!signal.aborted && chatStatusRequestRef.current === request) setMainChatRunning(running);
+  }, [taskId]);
+  useVisiblePoll(readChatStatus, 2000, visible);
 
-  // Re-render on a timer so "streaming" liveness recomputes as activity goes stale.
+  // Update the liveness indicator only while this pane is visible.
   const [tick, setTick] = React.useState(() => Date.now());
-  React.useEffect(() => {
-    if (!visible) return;
-    const id = setInterval(() => setTick(Date.now()), 1500);
-    return () => clearInterval(id);
-  }, [visible]);
+  const updateClock = React.useCallback(async () => setTick(Date.now()), []);
+  useVisiblePoll(updateClock, 1500, visible);
 
   // ── first load + single task SSE ────────────────────────────────────────────────
   // On task open: load Main's latest page, take the task-level snapshot cursor from
@@ -1041,80 +1005,38 @@ export function SessionsTab({
     };
   }, [taskId, visible, patchStore, transcriptPositions]);
 
-  React.useEffect(() => {
-    if (!visible) return;
-    let active = true;
-    let inFlight = false;
-    const controller = new AbortController();
-    const load = () => {
-      if (inFlight) return;
-      inFlight = true;
-      return api
-        .taskIntentAssets(taskId, 0, 300, controller.signal)
-        .then((assets) => {
-          if (active) setIntentAssets(assets);
-        })
-        .catch(() => {
-          // The next poll retries; Worker controls and transcripts remain available.
-        })
-        .finally(() => {
-          inFlight = false;
-        });
-    };
-    void load();
-    const timer = setInterval(load, 5000);
-    return () => {
-      active = false;
-      controller.abort();
-      clearInterval(timer);
-    };
-  }, [taskId, visible]);
+  const readIntentAssets = React.useCallback(async (signal: AbortSignal) => {
+    const assets = await api.taskIntentAssets(taskId, 0, 300, signal);
+    if (!signal.aborted) setIntentAssets(assets);
+  }, [taskId]);
+  useVisiblePoll(readIntentAssets, 5000, visible);
 
-  // ── worker (intent) session list — paged, poll first page lightly ───────────────
-  React.useEffect(() => {
-    if (!visible) return;
-    let active = true;
-    let inFlight = false;
-    const load = () => {
-      if (inFlight) return;
-      inFlight = true;
-      return api
-        .intentsPage(taskId, 0, 300)
-        .then((r) => {
-          if (!active) return;
-          r.items = r.items.filter((item) => !deletedWorkerIds.current.has(item.id));
-          const freshIds = new Set(r.items.map((item) => item.id));
-          const oldestFreshId = r.items.reduce((minimum, item) => Math.min(minimum, Number(item.id)), Infinity);
-          const displaced = r.hasMore
-            ? firstIntentsRef.current.filter((item) => !freshIds.has(item.id) && Number(item.id) < oldestFreshId)
-            : [];
-          if (displaced.length > 0) {
-            setOlderIntents((previous) => {
-              const byId = new Map(previous.map((item) => [item.id, item]));
-              for (const item of displaced) byId.set(item.id, item);
-              return [...byId.values()];
-            });
-          }
-          firstIntentsRef.current = r.items;
-          setIntents(r.items);
-          setFirstIntentsHasMore(r.hasMore);
-          setCompletedCount(r.completedCount);
-        })
-        .catch(() => {
-          if (active) setCompletedCount(null);
-          // Polling is best-effort; the next interval retries automatically.
-        })
-        .finally(() => {
-          inFlight = false;
+  const readIntents = React.useCallback(async (signal: AbortSignal) => {
+    try {
+      const r = await api.intentsPage(taskId, 0, 300, signal);
+      if (signal.aborted) return;
+      r.items = r.items.filter((item) => !deletedWorkerIds.current.has(item.id));
+      const freshIds = new Set(r.items.map((item) => item.id));
+      const oldestFreshId = r.items.reduce((minimum, item) => Math.min(minimum, Number(item.id)), Infinity);
+      const displaced = r.hasMore
+        ? firstIntentsRef.current.filter((item) => !freshIds.has(item.id) && Number(item.id) < oldestFreshId)
+        : [];
+      if (displaced.length > 0) {
+        setOlderIntents((previous) => {
+          const byId = new Map(previous.map((item) => [item.id, item]));
+          for (const item of displaced) byId.set(item.id, item);
+          return [...byId.values()];
         });
-    };
-    void load();
-    const t = setInterval(load, 5000);
-    return () => {
-      active = false;
-      clearInterval(t);
-    };
-  }, [taskId, visible]);
+      }
+      firstIntentsRef.current = r.items;
+      setIntents(r.items);
+      setFirstIntentsHasMore(r.hasMore);
+      setCompletedCount(r.completedCount);
+    } catch {
+      if (!signal.aborted) setCompletedCount(null);
+    }
+  }, [taskId]);
+  useVisiblePoll(readIntents, 5000, visible);
 
   const loadOlderIntents = React.useCallback(() => {
     if (loadingOlderIntents) return;
@@ -1832,7 +1754,6 @@ export function SessionsTab({
                               ? () => setDeleteWorkers([{ ...s, title: meta?.title ?? s.title }])
                               : undefined
                           }
-                          onResume={() => void controlWorker(s, "resume")}
                           onCancel={() => {
                             setCancelIntent(s);
                           }}

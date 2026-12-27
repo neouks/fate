@@ -17,7 +17,6 @@ import {
   parseToolCallPage,
   type ToolCallFilter,
   type ToolCallPage,
-  type ToolCallText,
   toolCallURL,
 } from "@/lib/tool-calls";
 import type {
@@ -105,8 +104,6 @@ import type {
   TrafficResp,
   UpdateCheck,
   UsageStats,
-  WorkspaceFile,
-  WorkspaceListing,
 } from "@/lib/types";
 
 function getToken(): string | null {
@@ -627,9 +624,9 @@ export const api = {
   intents: (task?: string) =>
     get<{ items?: TaskNode[] | null } | TaskNode[] | null>(`/exploration/intents${tq(task)}`)
       .then(listItems),
-  tokenStats: (task?: string) =>
+  tokenStats: (task?: string, signal?: AbortSignal) =>
     get<{ workers: TokenUsage[]; sessions: SessionTokenUsage[]; total: TokenTotal }>(
-      `/exploration/tokens${tq(task)}`,
+      `/exploration/tokens${tq(task)}`, { signal },
     ).then((r) => ({
       workers: arr(r.workers),
       sessions: arr(r.sessions),
@@ -750,12 +747,12 @@ export const api = {
   },
   // Paged worker (intent) session list — reaches past the legacy fixed 300 cap.
   // before=0 → newest page; before=<id> → older page. has_more = older intents exist.
-  intentsPage: (task: string, before = 0, limit = 300) => {
+  intentsPage: (task: string, before = 0, limit = 300, signal?: AbortSignal) => {
     const q = new URLSearchParams({ limit: String(limit) });
     if (task) q.set("task", task);
     q.set("before", String(before > 0 ? before : 0));
     q.set("page", "1"); // marker so the backend returns the paged {items,has_more} shape
-    return get<{ items: TaskNode[]; has_more: boolean; completed_count?: number }>(`/exploration/intents?${q.toString()}`).then((r) => ({
+    return get<{ items: TaskNode[]; has_more: boolean; completed_count?: number }>(`/exploration/intents?${q.toString()}`, { signal }).then((r) => ({
       items: arr(r.items),
       hasMore: !!r.has_more,
       completedCount: typeof r.completed_count === "number" ? r.completed_count : null,
@@ -834,7 +831,7 @@ export const api = {
     post<{ reply: string; mode: string }>(`/chat${tq(task)}`, { message, attachments, seg, request_id }),
   inputRequests:(taskId:string,id?:string)=>get<{items:HumanInputRequest[]}>(`/tasks/${taskId}/input-requests${id?`?request_id=${encodeURIComponent(id)}`:''}`),
   respondInput:(taskId:string,id:string,body:{action:'answer'|'cancel';answer?:string|boolean})=>post<HumanInputRequest>(`/tasks/${taskId}/input-requests/${id}/respond`,body),
-  chatStatus: (taskId: string) => get<{ running: boolean }>(`/tasks/${taskId}/chat/status`),
+  chatStatus: (taskId: string, signal?: AbortSignal) => get<{ running: boolean }>(`/tasks/${taskId}/chat/status`, { signal }),
   steerMainChat: (taskId:string,seg:number,message:string) => post<{status:'queued'|'handled'}>(`/tasks/${taskId}/chat/steer`,{seg,message}),
   // 方式1 文件上传:落到会话/任务工作目录 uploads/，返回可供 agent Read 的相对路径。
   chatUpload: async (scope: "task" | "session" | "staging", id: string, files: File[]) => {
