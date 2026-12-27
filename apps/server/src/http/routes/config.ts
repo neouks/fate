@@ -13,8 +13,6 @@ import {catalogTools} from '../../agent/tool-catalog.js';
 import {WORKER_TOKEN_LIMIT,workerTokenLimit,WORKER_CACHE_READ_PERCENT,workerCacheReadPercent} from '../../db/worker-token-budget.js';
 import {roleContextPolicy} from '../../agent/context-policy.js';
 import {toolIdentity} from '../../agent/tool-registry.js';
-import {assertActiveRole} from '../../agent/retired-roles.js';
-import {resolveRolePrompt,hostProtocol} from '../../agent/prompts.js';
 import {runtimeConfiguration} from '../../engine/runtime-config.js';
 import {globalWorkerLimit,MAX_GLOBAL_WORKER_LIMIT} from '../../engine/worker-capacity.js';
 // 系统配置路由：settings KV / agents（列表+提示词）/ LLM profiles / MCP / skills 文件树。
@@ -23,16 +21,13 @@ import {globalWorkerLimit,MAX_GLOBAL_WORKER_LIMIT} from '../../engine/worker-cap
 import { readdirSync, readFileSync, writeFileSync, mkdirSync, statSync } from "node:fs";
 import path from "node:path";
 import type { FastifyInstance } from "fastify";
-import { describeModelError, profileDispatcher, profileFetch, testProfileConnection, type ProfileLike } from "../../pi/providerFromProfile.js";
-import {literalBaseURL,literalFetch} from '../../pi/literal-base-url.js';
+import { describeModelError, testProfileConnection, type ProfileLike } from "../../pi/providerFromProfile.js";
+import {profileFetch} from '../../pi/profile-fetch.js';
+import {literalBaseURL} from '../../pi/literal-base-url.js';
 import { detectModelOutputLimit } from "../../pi/model-output-limit.js";
-import type { Agent, LLMProfile } from "../../db/platform.js";
+import type { LLMProfile } from "../../db/platform.js";
 import { ActiveLLMProfileDeleteError, LLMProfileNotFoundError } from "../../db/platform.js";
 import {validateServerTransport} from '../../pi/mcpTransport.js';
-
-function agentDTO(a: Agent): Record<string, unknown> {
-  return { ...a };
-}
 
 function profileDTO(p: LLMProfile): Record<string, unknown> {
   return {
@@ -191,7 +186,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
     if (baseURL === "") return { ok: false, models: [], error: "缺少 base_url" };
     const transport=literalBaseURL(baseURL);
     const root = transport.sdkURL;
-    const fetcher=transport.changed?literalFetch(transport.marker,profileFetch(proxy),profileDispatcher(proxy)):profileFetch(proxy);
+    const fetcher = profileFetch(transport, proxy);
     const headers: Record<string, string> = { Accept: "application/json" };
     if (format === "anthropic") {
       headers["anthropic-version"] = "2023-06-01";

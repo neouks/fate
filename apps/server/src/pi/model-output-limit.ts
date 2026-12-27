@@ -1,5 +1,6 @@
-import { describeModelError, profileDispatcher, profileFetch } from './providerFromProfile.js';
-import {literalBaseURL,literalFetch} from './literal-base-url.js';
+import { describeModelError } from './providerFromProfile.js';
+import {profileFetch} from './profile-fetch.js';
+import {literalBaseURL} from './literal-base-url.js';
 
 type ModelMetadata = Record<string, unknown>;
 
@@ -38,8 +39,7 @@ export async function detectModelOutputLimit(input: {
     headers['anthropic-version'] = '2023-06-01';
     if (apiKey) headers['x-api-key'] = apiKey;
   } else if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-  const fallback=profileFetch(proxy);
-  const fetcher = transport.changed?literalFetch(transport.marker,fallback,profileDispatcher(proxy)):fallback;
+  const fetcher = profileFetch(transport, proxy);
   const request = async (url: string): Promise<unknown> => {
     const response = await fetcher(url, { headers, signal: AbortSignal.timeout(20_000) });
     if (!response.ok) {
