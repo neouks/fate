@@ -83,6 +83,22 @@ test('local HTTPS catalogue, limits and PI use scoped trust, SNI and the literal
   const proxyURL='http://127.0.0.1:'+addr.port;
   assert.deepEqual((await post(tls,proxyURL)).models,['fixture']);
   assert.deepEqual(tunnels,['127.0.0.1:'+target.port]);
+  const prev={...process.env};
+  try {
+    delete process.env.https_proxy;
+    delete process.env.no_proxy;
+    process.env.HTTPS_PROXY=proxyURL;
+    process.env.NO_PROXY='';
+    assert.deepEqual((await post({...tls,system:true},'env')).models,['fixture']);
+    assert.equal(tunnels.length,2);
+    process.env.NO_PROXY='127.0.0.1';
+    assert.deepEqual((await post({...tls,system:true},'env')).models,['fixture']);
+    assert.equal(tunnels.length,2);
+  } finally {
+    for (const key of ['https_proxy','no_proxy','HTTPS_PROXY','NO_PROXY']) {
+      if (prev[key]===undefined) delete process.env[key]; else process.env[key]=prev[key];
+    }
+  }
   const run=async (settings:object,base=baseURL)=>{
     const src=await buildModelSource({id:1,name:'fixture',model:'fixture',apiKey:'local-test',
       baseURL:base,format:'openai',streaming:false,tls:settings,maxTokens:0,contextWindowK:0});

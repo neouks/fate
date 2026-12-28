@@ -317,7 +317,9 @@ function ProfileSheet({
   const [showTLS, setShowTLS] = React.useState(false);
   const tlsConfigured = !!(tls.system || tls.serverName || tls.ca);
   const listRequest = React.useRef(0);
-  const [proxy, setProxy] = React.useState("");
+  const [manualProxy, setManualProxy] = React.useState("");
+  const [useEnvProxy, setUseEnvProxy] = React.useState(false);
+  const proxy = useEnvProxy ? "env" : manualProxy;
   const [apiKey, setApiKey] = React.useState("");
   const [keyHint, setKeyHint] = React.useState("");
   const [rps, setRps] = React.useState("0");
@@ -353,7 +355,8 @@ function ProfileSheet({
     setBaseUrl(profile?.base_url ?? "");
     setTLS(profile?.tls ?? {});
     setShowTLS(!!(profile?.tls?.system || profile?.tls?.serverName || profile?.tls?.ca));
-    setProxy(profile?.proxy ?? "");
+    setUseEnvProxy(profile?.proxy === "env");
+    setManualProxy(profile?.proxy === "env" ? "" : profile?.proxy ?? "");
     setRps(String(profile?.rate_per_second ?? 0));
     setRpm(String(profile?.rate_per_minute ?? 0));
     setCw(String(profile?.context_window_k ?? 0));
@@ -687,17 +690,28 @@ function ProfileSheet({
           )}
 
           <div className="grid gap-2">
-            <Label htmlFor="p-proxy">代理（可选）</Label>
-            <Input
-              id="p-proxy"
-              className="font-mono"
-              placeholder="socks5://user:pass@127.0.0.1:1080 · http://127.0.0.1:8080"
-              value={proxy}
-              onChange={(e) => setProxy(e.target.value)}
-            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-sm font-medium">模型代理</span>
+              <Label htmlFor="p-env-proxy" className="text-xs">
+                使用服务环境代理
+                <Switch id="p-env-proxy" checked={useEnvProxy} onCheckedChange={setUseEnvProxy}
+                  disabled={loadingModels || testing || saving} />
+              </Label>
+            </div>
+            {!useEnvProxy && (
+              <Input
+                id="p-proxy"
+                aria-label="模型代理地址"
+                className="font-mono"
+                placeholder="留空直连，或填写 http://127.0.0.1:7890"
+                value={manualProxy}
+                onChange={(e) => setManualProxy(e.target.value)}
+              />
+            )}
             <p className="text-muted-foreground text-xs">
-              仅 LLM 出站请求走此代理，支持 http/https/socks5/socks5h，可带账号密码（如
-              socks5://user:pass@host:port，密码含特殊字符需 URL 编码）；留空表示不使用代理（直连）。
+              {useEnvProxy
+                ? "仅读取 Fate 服务进程的 HTTP_PROXY、HTTPS_PROXY 或 ALL_PROXY，遵循 NO_PROXY。环境代理支持 HTTP 和 HTTPS。"
+                : "仅用于此模型配置，支持 HTTP、HTTPS、SOCKS5 和 SOCKS5H。账号密码中的特殊字符需 URL 编码。"}
             </p>
           </div>
 
@@ -1095,7 +1109,7 @@ export default function LLMPage() {
                       <span>
                         {p.rate_per_second}/s · {p.rate_per_minute}/min
                       </span>
-                      {p.proxy && <span className="truncate">代理 {p.proxy}</span>}
+                      {p.proxy && <span className="truncate">{p.proxy === "env" ? "服务环境代理" : `代理 ${p.proxy}`}</span>}
                       {p.reasoning_effort && (
                         <span>思考 {p.reasoning_effort === "off" ? "关" : p.reasoning_effort}</span>
                       )}

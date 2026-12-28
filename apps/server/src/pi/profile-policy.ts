@@ -10,7 +10,7 @@ export const isDeepSeekHybrid = (model: string) => /^deepseek-(?:flash|v4(?:\.1)
 const efforts = ['', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 export function normalizeProfileProxy(input: string): string {
   const address = input.trim();
-  if (!address) return '';
+  if (!address || address === 'env') return address;
   if (/[\u0000-\u0020\u007f]/u.test(address)) throw new Error('代理地址不能包含空白或控制字符');
   let url: URL;
   try { url = new URL(address); }
