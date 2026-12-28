@@ -625,13 +625,11 @@ export function TaskLauncher({ onClose }: { onClose: (createdId?: string) => voi
   }, []);
   React.useEffect(() => {
     void loadProfiles();
-  }, [loadProfiles]);
+    void loadCategories();
+  }, [loadProfiles, loadCategories]);
   React.useEffect(() => {
-    if (step === 1 && settingsOpen) {
-      void loadCompanies();
-      void loadCategories();
-    }
-  }, [step, settingsOpen, loadCompanies, loadCategories]);
+    if (step === 1 && settingsOpen) void loadCompanies();
+  }, [step, settingsOpen, loadCompanies]);
   async function pickFiles(files: FileList | null) {
     if (!files || files.length === 0 || busy.current || uploading) return;
     // crypto.randomUUID 仅在安全上下文可用(https/localhost);经 IP+http 访问时降级。
@@ -715,8 +713,8 @@ export function TaskLauncher({ onClose }: { onClose: (createdId?: string) => voi
     else if (step === 1) goTo(2);
   }
 
+  const categoryName = categoryID == null ? undefined : categories.find((item) => item.id === categoryID)?.name || `#${categoryID}`;
   const customSettingsCount = [
-    categoryID !== undefined,
     sourceTaskIDs.length > 0,
     companyIDs.length > 0,
     Number(timeoutMin) > 0,
@@ -793,27 +791,57 @@ export function TaskLauncher({ onClose }: { onClose: (createdId?: string) => voi
                   className="grid-flow-col justify-start"
                 />
                 <FieldGroup className="gap-5">
-                  {isManual ? (
-                    <>
-                      <TaskTemplateLibrary
-                        draftDescription={attachments.length ? description.split(UPLOAD_MARKER, 1)[0] : description}
-                        draftGoal={goal}
-                        disabled={creating || uploading}
-                        onApply={(template) => {
-                          setDescription(attachments.length ? appendUploads(template.description, attachments) : template.description);
-                          setGoal(template.goal);
-                          dialogRef.current?.querySelector<HTMLElement>("#description")?.focus();
-                        }}
-                      />
-                      <Field>
+                  {isManual && (
+                    <TaskTemplateLibrary
+                      draftDescription={attachments.length ? description.split(UPLOAD_MARKER, 1)[0] : description}
+                      draftGoal={goal}
+                      disabled={creating || uploading}
+                      onApply={(template) => {
+                        setDescription(attachments.length ? appendUploads(template.description, attachments) : template.description);
+                        setGoal(template.goal);
+                        dialogRef.current?.querySelector<HTMLElement>("#description")?.focus();
+                      }}
+                    />
+                  )}
+                  <div className="grid min-w-0 gap-4 @lg/field-group:grid-cols-2">
+                    {isManual && (
+                      <Field className="min-w-0">
                         <FieldLabel htmlFor="name">任务名称 <span className="text-muted-foreground">可选</span></FieldLabel>
                         <Input
                           id="name"
+                          className="h-10"
                           value={name}
                           onChange={(event) => setName(event.target.value)}
                           placeholder="输入便于识别的名称"
                         />
                       </Field>
+                    )}
+                    <Field className={isManual ? "min-w-0" : "col-span-full min-w-0"}>
+                      <FieldLabel htmlFor="task-category">任务分类 <span className="text-muted-foreground">可选</span></FieldLabel>
+                      <CategoryPicker
+                        categories={categories}
+                        value={categoryID}
+                        onValueChange={setCategoryID}
+                        onCategoryCreated={() => void loadCategories()}
+                        portalContainer={dialogRef}
+                      />
+                      {loadingCategories && (
+                        <p role="status" className="text-sm text-muted-foreground">
+                          正在读取分类…
+                        </p>
+                      )}
+                      {categoryError && (
+                        <p role="alert" className="text-sm text-destructive">
+                          {categoryError}
+                          <Button type="button" size="sm" variant="ghost" onClick={() => void loadCategories()}>
+                            重试
+                          </Button>
+                        </p>
+                      )}
+                    </Field>
+                  </div>
+                  {isManual ? (
+                    <>
                       <Field>
                         <div className="flex items-center justify-between gap-2">
                           <FieldLabel htmlFor="description">任务描述</FieldLabel>
@@ -1006,30 +1034,6 @@ export function TaskLauncher({ onClose }: { onClose: (createdId?: string) => voi
                   <CollapsibleContent className="p-4">
                     <FieldGroup>
                       <Field>
-                        <FieldLabel htmlFor="task-category">任务分类</FieldLabel>
-                        <CategoryPicker
-                          categories={categories}
-                          value={categoryID}
-                          onValueChange={setCategoryID}
-                          onCategoryCreated={() => void loadCategories()}
-                          portalContainer={dialogRef}
-                        />
-                        {loadingCategories && (
-                          <p role="status" className="text-sm text-muted-foreground">
-                            正在读取分类…
-                          </p>
-                        )}
-                        {categoryError && (
-                          <p role="alert" className="text-sm text-destructive">
-                            {categoryError}
-                            <Button type="button" size="sm" variant="ghost" onClick={() => void loadCategories()}>
-                              重试
-                            </Button>
-                          </p>
-                        )}
-                        <FieldDescription>可选，单个分类；用于任务列表筛选和归档，不影响 Agent 执行。</FieldDescription>
-                      </Field>
-                      <Field>
                         <FieldLabel htmlFor="source-tasks">关联任务</FieldLabel>
                         <SourceTaskPicker
                           tasks={[]}
@@ -1148,6 +1152,7 @@ export function TaskLauncher({ onClose }: { onClose: (createdId?: string) => voi
                   edit={() => goTo(0)}
                   rows={isManual ? [
                     ["创建方式", "手动填写"],
+                    ["任务分类", categoryName],
                     ["任务名称", name.trim()],
                     ["任务描述", description.trim()],
                     ["完成目标", goal.trim()],
@@ -1155,6 +1160,7 @@ export function TaskLauncher({ onClose }: { onClose: (createdId?: string) => voi
                     ["附件", attachments.map((file) => file.name).join("、")],
                   ] : [
                     ["创建方式", "自动场景"],
+                    ["任务分类", categoryName],
                     ["目标地址", taskAddress],
                     ["自动场景", AUTO_SCENARIOS.find((option) => option.value === autoScenario)?.label],
                     ["上报级别", REPORT_SEVERITIES.filter((item) => reportSeverities.includes(item.value)).map((item) => item.label).join("、")],
@@ -1166,7 +1172,6 @@ export function TaskLauncher({ onClose }: { onClose: (createdId?: string) => voi
                   rows={[
                     ["LLM 配置链", llmProfileIDs.map((id) => profiles.find((item) => item.id === id)?.name || `#${id}`).join(" → ") || "跟随 Agent 或全局配置"],
                     ["模型审计", taskGateLabels[commandGateMode]],
-                    ["任务分类", categoryID == null ? undefined : categories.find((item) => item.id === categoryID)?.name || `#${categoryID}`],
                     ["关联任务", sourceTaskIDs.map((id) => `#${id}`).join("、")],
                     ["关联企业", companyIDs.map((id) => companies.find((item) => item.id === id)?.name || `#${id}`).join("、")],
                     ["任务超时", timeoutSec ? `${timeoutSec / 60} 分钟` : "不限时"],
