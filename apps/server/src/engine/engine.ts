@@ -1,5 +1,5 @@
 import {INTENT_ASSETS_ALLOWED} from '../db/exploration.js';
-import {confirmPause,hasLocalExecutors} from './pause-control.js';
+import {confirmPause,hasLocalExecutors,recoverTaskQueue} from './pause-control.js';
 import {PriorityHintListener} from './priority-hint-listener.js';
 import {acquireRuntimeResources,withRuntimeResources,runtimeResourceMetrics,type RuntimeResourceLease} from './runtime-resources.js';
 import {ExecutionControlStop,executionControlReason} from '../agent/execution-control.js';
@@ -310,12 +310,18 @@ export class Engine {
     try {
     // Recover durable completion notifications, then replan unclaimed automatic work.
     await recoverWorkerSettlements(this.db,rt.expID);
-    await this.db.query("INSERT INTO blackboard_wakeups(exploration_id,event_key,kind) VALUES($1,$2,'bootstrap') ON CONFLICT DO NOTHING",[rt.expID,`bootstrap:${rt.lease}`]);
-    // 重启恢复：running 意图回 open（无在跑 worker 的僵尸态）。
-    await this.db.transaction(async db=>{
+    const ready=await this.db.transaction(async db=>{
       await this.coordinator.assert(rt.taskID,rt.lease!,db);
-      await db.exploration(rt.expID).resetRunningIntents();
+      if(!await recoverTaskQueue(db,taskID,rt.expID))return false;
+      await db.query("INSERT INTO blackboard_wakeups(exploration_id,event_key,kind) VALUES($1,$2,'bootstrap') ON CONFLICT DO NOTHING",[rt.expID,`bootstrap:${rt.lease}`]);
+      return true;
     });
+    if(!ready){
+      rt.started=false;rt.stopped=true;stopLeaseWatchdog();
+      await this.coordinator.release(taskID,rt.lease);
+      streamChanges.emit('change','task',rt.expID);
+      return;
+    }
 
     if (opts.decompose) {
       rt.plannerAbort = new AbortController();

@@ -2,6 +2,57 @@ import type {Database} from '../db/index.js';
 
 export const PAUSE_CONFIRM_MS=15_000;
 
+// Called under the task row and queue locks, before any new executor can run.
+// Include holds left by earlier versions, even if no Worker paused with the parent.
+async function pendingTaskOperations(tx:Database,taskID:number,expID:number){
+  const {rows}=await tx.query<{intent_id:string;id:string}>(`
+    SELECT o.intent_id,o.id FROM worker_operations o JOIN exploration_nodes n ON n.id=o.intent_id
+    WHERE o.task_id=$1 AND n.exploration_id=$2 AND n.kind='intent'
+      AND (n.state IN ('running','open') OR (n.state='paused' AND
+        n.payload#>>'{execution_stop,reason}' IN ('operation_uncertain','task_paused','lease_lost','service_shutdown')))
+      AND n.payload->>'cancelled_by_user' IS DISTINCT FROM 'true'
+      AND n.payload#>>'{execution_stop,accepted_result}' IS DISTINCT FROM 'true'
+      AND (o.status IN ('running','uncertain') OR (o.status='returned' AND o.volatile))
+    ORDER BY o.intent_id,o.id`,[taskID,expID]);
+  return rows;
+}
+
+function reviewRefs(rows:{intent_id:string;id:string}[]){
+  return rows.slice(0,20).map(row=>`Worker #${row.intent_id}（操作 #${row.id}）`).join('、')+(rows.length>20?' 等':'');
+}
+
+/** Called only by the new lease owner, in the same transaction as lease validation.
+ * Fence interrupted operations before resetting the queue or waking the Planner. */
+export async function recoverTaskQueue(tx:Database,taskID:number,expID:number){
+  const task=await tx.query(`SELECT id FROM tasks WHERE id=$1 AND exploration_id=$2 AND status='running'
+    AND NOT paused AND NOT queued AND deleted_at IS NULL AND archived_at IS NULL FOR UPDATE`,[taskID,expID]);
+  if(!task.rowCount)return false;
+  await tx.query('SELECT pg_advisory_xact_lock($1)',[-expID]);
+  const pending=await pendingTaskOperations(tx,taskID,expID);
+  if(pending.length){
+    const summary=`执行器中断，任务已暂停。请先核对以下操作结果，再恢复任务：${reviewRefs(pending)}。`;
+    await tx.tasks().applyTaskPause(taskID);
+    await tx.query('UPDATE tasks SET status_reason=$2 WHERE id=$1',[taskID,summary]);
+    await tx.query(`UPDATE worker_operations SET status='uncertain',finished_at=COALESCE(finished_at,now()),
+      result=COALESCE(result,jsonb_build_object('interruption',jsonb_build_object('source','executor',
+        'reason','lease_lost','phase','unknown','recorded_at',now(),'message','执行器中断，未取得完整操作回执')))
+      WHERE task_id=$1 AND id=ANY($2::bigint[]) AND status<>'uncertain'`,[taskID,pending.map(row=>row.id)]);
+    await tx.query(`UPDATE exploration_nodes SET state='paused',owner='',completed_at=NULL,
+      payload=(payload-'resume_requested')||jsonb_build_object('execution_stop',jsonb_build_object(
+        'version',1,'reason','task_paused','summary','执行器中断，操作结果待人工核对',
+        'recorded_at',now(),'accepted_result',false,'operations',held.operations))
+      FROM (SELECT intent_id,jsonb_agg(jsonb_build_object('ref','operation:'||id,'tool',tool_name,
+        'status',status) ORDER BY id) operations FROM worker_operations
+        WHERE task_id=$1 AND id=ANY($2::bigint[]) GROUP BY intent_id) held
+      WHERE exploration_nodes.id=held.intent_id AND exploration_id=$3 AND state IN ('running','open')`,
+      [taskID,pending.map(row=>row.id),expID]);
+    await tx.exploration(expID).appendActivity({worker:'system',kind:'status',summary,
+      metadata:{event_type:'lifecycle',source:'system',status:'paused',reason:'operation_uncertain'}});
+  }
+  await tx.exploration(expID).resetRunningIntents();
+  return !pending.length;
+}
+
 // Caller holds the admission lock and the parent task row. Use the same queue
 // lock as individual pause/cancel so their decisions cannot be overwritten.
 export async function reconcileTaskPause(tx:Database,taskID:number,expID:number,explicitResume:boolean){
@@ -15,18 +66,11 @@ export async function reconcileTaskPause(tx:Database,taskID:number,expID:number,
       AND payload#>>'{execution_stop,accepted_result}' IS DISTINCT FROM 'true'
       AND NOT (payload ? 'execution_result')
     ORDER BY id FOR UPDATE`,[expID]);
-  if(!rows.length)return;
-
   // A missing receipt requires operator review while the task is still paused.
   // Never clear the journal, replay a tool, or start just the parent Planner.
-  const pending=await tx.query<{intent_id:string;id:string}>(`
-    SELECT intent_id,id FROM worker_operations
-    WHERE task_id=$1 AND intent_id=ANY($2::bigint[])
-      AND (status IN ('running','uncertain') OR (status='returned' AND volatile))
-    ORDER BY intent_id,id LIMIT 21`,[taskID,rows.map(row=>row.id)]);
-  if(pending.rows.length){
-    const refs=pending.rows.slice(0,20).map(row=>`Worker #${row.intent_id}（操作 #${row.id}）`).join('、');
-    throw Object.assign(new Error(`任务仍保持暂停，以下操作结果待人工核对：${refs}${pending.rows.length>20?' 等':''}。`),
+  const pending=await pendingTaskOperations(tx,taskID,expID);
+  if(pending.length){
+    throw Object.assign(new Error(`任务仍保持暂停，以下操作结果待人工核对：${reviewRefs(pending)}。`),
       {statusCode:409,code:'WORKER_OPERATION_REVIEW_REQUIRED'});
   }
 

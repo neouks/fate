@@ -341,11 +341,13 @@ export class ExplorationStore {
     const { tx, release } = await this.beginQueue();
     try {
       if (requireManaged) {
-        const modeRes = await tx.query<{ mode: string; satisfied: boolean }>(
-          `SELECT execution_mode AS mode, task_goals_satisfied(exploration_id) AS satisfied
-           FROM tasks WHERE exploration_id=$1 AND deleted_at IS NULL`,
+        const modeRes = await tx.query<{ mode: string; satisfied: boolean; paused: boolean }>(
+          `SELECT execution_mode AS mode, paused, task_goals_satisfied(exploration_id) AS satisfied
+           FROM tasks WHERE exploration_id=$1 AND deleted_at IS NULL FOR SHARE SKIP LOCKED`,
           [this.expID],
         );
+        if (!modeRes.rows.length) throw new ToolResultError('任务不可用或状态正在变更，未派发意图',{error_code:'TASK_UNAVAILABLE'});
+        if (modeRes.rows[0]?.paused) throw new ToolResultError('任务已暂停，不能继续派发意图',{error_code:'TASK_PAUSED'});
         if (modeRes.rows[0]?.mode === EXECUTION_MANUAL) throw new PlannerManualModeError();
         if (modeRes.rows[0]?.satisfied) throw new ToolResultError(
           '任务目标完成条件已满足，不能再下发意图',

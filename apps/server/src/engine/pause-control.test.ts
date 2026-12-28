@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
+import {readFileSync} from 'node:fs';
 import pg from 'pg';
 import {postgresDSN} from '../config/index.js';
 import {Database} from '../db/index.js';
 import {Coordinator} from './coordinator.js';
-import {confirmPause,hasLocalExecutors} from './pause-control.js';
+import {confirmPause,hasLocalExecutors,recoverTaskQueue} from './pause-control.js';
+import {goalIntegritySQL} from '../db/goal-integrity-migration.js';
+import {migrateOperationJournal,resolveOperation} from '../db/operation-journal.js';
 
 test('stop checks do not wait on a stalled executor or acknowledge its exit',()=>{
   const pending=new Promise<void>(()=>{});
@@ -131,4 +134,52 @@ test('task resume checks the journal atomically and preserves individual worker 
   assert.equal(await resume(),true);
   assert.deepEqual(await states(),['open','open',...original.slice(2)]);
   assert.equal((await db.query('SELECT * FROM worker_operations')).rowCount,3);
+});
+
+test('lease recovery fences missing receipts before dispatch',{
+  skip:process.env.FATE_TEST_POSTGRES!=='1',timeout:30000,
+},async t=>{
+  const schema='recovery_'+randomUUID().replaceAll('-','');
+  const pool=new pg.Pool({connectionString:postgresDSN().dsn});
+  const client=await pool.connect();
+  t.after(async()=>{try{await client.query('ROLLBACK');}finally{client.release();await pool.end();}});
+  const db=new Database(pool,client);
+  await db.query('BEGIN; CREATE SCHEMA '+schema+'; SET LOCAL search_path='+schema);
+  for(const file of ['schema','finding-reproduction','intent-work-index','planner-context-deltas','graph-projection'])
+    await db.query(readFileSync(new URL('../db/sql/'+file+'.sql',import.meta.url),'utf8'));
+  await db.query(goalIntegritySQL);
+  await migrateOperationJournal(db);
+  await db.query(`INSERT INTO explorations(id,goal) VALUES(10,'fixture');
+    INSERT INTO tasks(id,exploration_id,description,goal,status) VALUES(1,10,'fixture','fixture','running');
+    INSERT INTO exploration_nodes(id,exploration_id,kind,state,payload) VALUES
+      (11,10,'intent','running','{"summary":"missing","resume_requested":true,"progress":{"page":4}}'),
+      (12,10,'intent','running','{"summary":"clean"}'),
+      (13,10,'intent','paused','{"summary":"held","execution_stop":{"reason":"operation_uncertain"}}'),
+      (14,10,'intent','running','{"summary":"volatile"}')`);
+  await db.query(`INSERT INTO worker_operations(id,task_id,intent_id,execution_id,tool_call_id,tool_name,fingerprint,status,volatile)
+    SELECT i,1,i,$1::uuid,i::text,'fixture',i::text,s,i=14
+      FROM (VALUES(11,'running'),(12,'returned'),(13,'uncertain'),(14,'returned')) v(i,s)`,[randomUUID()]);
+  const graph=db.exploration(10),coordinator=new Coordinator(db,1);
+  const recover=()=>recoverTaskQueue(db,1,10);
+  const states=async()=> (await db.query('SELECT state FROM exploration_nodes ORDER BY id')).rows.map(r=>r.state);
+  assert.equal(await recover(),false);
+  assert.equal(await recover(),false);
+  assert.equal((await db.query('SELECT count(*) FROM runtime_task_commands')).rows[0]?.count,'1');
+  assert.equal((await db.query('SELECT count(*) FROM activity')).rows[0]?.count,'1');
+  assert.deepEqual(await states(),['paused','open','paused','paused']);
+  const held=(await db.query('SELECT payload FROM exploration_nodes WHERE id=11')).rows[0]!.payload;
+  assert.equal(held.resume_requested,undefined);
+  assert.equal(held.progress.page,4);
+  assert.equal(held.execution_stop.operations[0].ref,'operation:11');
+  assert.equal(await confirmPause(db,1,null,null),true);
+  assert.match((await db.query('SELECT task_display_reason(1) reason')).rows[0]?.reason,/#11.*#13.*#14/);
+  await assert.rejects(graph.addPlannerIntentDeduplicated({summary:'late'},1,[],'planner'),/暂停/);
+  const resume=()=>coordinator.admit(db,1,'resume');
+  for(const id of [11,14,13]){
+    await assert.rejects(resume(),{code:'WORKER_OPERATION_REVIEW_REQUIRED'});
+    await resolveOperation(db,1,id,'confirmed','fixture review','test');
+  }
+  assert.equal(await resume(),true);
+  assert.equal(await recover(),true);
+  assert.deepEqual(await states(),['open','open','paused','open']);
 });

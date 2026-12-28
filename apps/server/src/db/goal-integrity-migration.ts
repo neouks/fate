@@ -234,6 +234,7 @@ CREATE OR REPLACE FUNCTION task_display_status(p_task BIGINT) RETURNS TEXT LANGU
 $$;
 CREATE OR REPLACE FUNCTION task_display_reason(p_task BIGINT) RETURNS TEXT LANGUAGE sql STABLE AS $$
  SELECT CASE WHEN t.status='done' AND t.manual_completed THEN '用户手工标记完成'
+ WHEN t.paused THEN COALESCE(t.status_reason,'')
  WHEN t.status='done' AND t.auto_scenario IS NOT NULL AND t.auto_finish_requested_at IS NOT NULL THEN '自动场景已完成'
  WHEN t.status='done' AND NOT task_goals_satisfied(t.exploration_id) THEN '目标证明已失效，请按实际证据重新验收'
  WHEN t.status='running' AND task_display_status(t.id)='needs_attention' AND task_chain_exhausted(t.id)

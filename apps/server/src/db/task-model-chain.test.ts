@@ -9,6 +9,7 @@ import {newPriorityHints,pendingPlannerWakeups,plannerWakeupReady} from '../engi
 import {makeModelResolver,resolveModelProfiles} from '../pi/modelResolver.js';
 import {goalIntegritySQL} from './goal-integrity-migration.js';
 import {Database} from './index.js';
+import {migrateOperationJournal} from './operation-journal.js';
 import {replaceTaskModelChain,taskChainExhausted} from './task-model-chain.js';
 
 test('task model recovery after a hard failure', {skip:process.env.FATE_TEST_POSTGRES!=='1',timeout:30000},async t=>{
@@ -22,6 +23,7 @@ test('task model recovery after a hard failure', {skip:process.env.FATE_TEST_POS
   for(const file of ['schema','finding-reproduction','planner-context-deltas','graph-projection'])
     await db.query(readFileSync(new URL('./sql/'+file+'.sql',import.meta.url),'utf8'));
   await db.query(goalIntegritySQL);
+  await migrateOperationJournal(db);
   const input={name:'fixture',model:'fixture',format:'openai',baseURL:'https://example.invalid/v1',apiKey:'fixture-key'};
   const id=await db.platform().saveProfile(input);
   await db.query(`INSERT INTO explorations(id,goal) VALUES(1,'fixture');
