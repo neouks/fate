@@ -1212,7 +1212,12 @@ function ExecutionTurn({
             <CollapsibleContent>
               <Alert variant={control?.variant ?? (failed || status === "exhausted" ? "destructive" : "default")}>
                 {control && <control.icon data-slot="marker" />}
-                <AlertDescription>{errorText}</AlertDescription>
+                <AlertDescription>
+                  {/getaddrinfo (ENOTFOUND|EAI_AGAIN)\b/i.test(errorText) && (
+                    <p>域名解析失败，请检查 Fate 服务端的 DNS、模型地址和代理设置。</p>
+                  )}
+                  {errorText}
+                </AlertDescription>
               </Alert>
             </CollapsibleContent>
           </Collapsible>

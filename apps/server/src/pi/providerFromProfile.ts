@@ -40,9 +40,30 @@ export interface ProfileLike {
   toolConstraints?: ToolConstraintCapability;
 }
 
+// Node fetch wraps DNS and socket errors in a generic TypeError. PI may have
+// already serialized the same failure into a single message.
+function connectionDiagnostic(error: unknown): string | undefined {
+  let cause = error;
+  for (let i = 0; i < 5 && cause && typeof cause === 'object'; i++) {
+    const {code, hostname, message, name, cause: next} = cause as NodeJS.ErrnoException & {hostname?: string};
+    const dns = typeof message === 'string' && message.match(/getaddrinfo (ENOTFOUND|EAI_AGAIN) ([\w.-]+)/i);
+    const reason = dns ? dns[1] : code;
+    if (reason === 'ENOTFOUND' || reason === 'EAI_AGAIN') {
+      const host = dns ? dns[2] : hostname;
+      const target = host && /^[\w.-]{1,253}$/.test(host) ? ' ' + host : '';
+      return `无法解析域名${target}（${reason}）。请检查服务端 DNS、模型地址和代理设置。`;
+    }
+    if (code === 'ECONNREFUSED') return '连接被拒绝（ECONNREFUSED），请检查模型服务和代理端口。';
+    if (name === 'TimeoutError' || code === 'ETIMEDOUT' || code === 'UND_ERR_CONNECT_TIMEOUT') {
+      return '模型请求超时，请检查服务端网络和代理设置。';
+    }
+    cause = next;
+  }
+}
+
 /** Keep upstream authentication failures distinct from the platform's login. */
 export function describeModelError(error: unknown, apiKey: string): string {
-  let detail = error instanceof Error ? error.message : String(error);
+  let detail = connectionDiagnostic(error) ?? (error instanceof Error ? error.message : String(error));
   if (apiKey) detail = detail.replaceAll(apiKey, '[REDACTED]');
   detail = detail.replace(/Bearer\s+[^\s"',}]+/gi, 'Bearer [REDACTED]').replace(/sk-[A-Za-z0-9_-]+/g, '[REDACTED]');
   const status = Number((error as { status?: number } | null)?.status)
