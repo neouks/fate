@@ -30,6 +30,7 @@ import {
   ComboboxItem,
   ComboboxList,
   ComboboxValue,
+  useComboboxAnchor,
 } from "@/components/ui/combobox";
 import { TablePagination } from "@/components/table-pagination";
 import { StatusBadge } from "@/components/status-badge";
@@ -163,6 +164,7 @@ function SourceTaskPicker({
   onValueChange: (value: string[]) => void;
   portalContainer?: React.RefObject<HTMLElement | null>;
 }) {
+  const anchor = useComboboxAnchor();
   const [query, setQuery] = React.useState(""),
     [sourcePage, setSourcePage] = React.useState(1);
   const [tasks, setTasks] = React.useState<Task[]>(initialTasks),
@@ -224,7 +226,7 @@ function SourceTaskPicker({
         value={value}
         onValueChange={handleValueChange}
       >
-        <ComboboxChips>
+        <ComboboxChips ref={anchor}>
           <ComboboxValue>
             {value.map((taskID) => (
               <ComboboxChip key={taskID}>#{taskID}</ComboboxChip>
@@ -236,7 +238,7 @@ function SourceTaskPicker({
             disabled={atLimit}
           />
         </ComboboxChips>
-        <ComboboxContent portalContainer={portalContainer}>
+        <ComboboxContent anchor={anchor} portalContainer={portalContainer}>
           <ComboboxEmpty>没有匹配的任务</ComboboxEmpty>
           <ComboboxList>
             {(taskID) => {
@@ -286,6 +288,7 @@ function CategoryPicker({
   onCategoryCreated: () => void;
   portalContainer?: React.RefObject<HTMLElement | null>;
 }) {
+  const anchor = useComboboxAnchor();
   const [inputValue, setInputValue] = React.useState("");
   const [creating, setCreating] = React.useState(false);
   // 新建的分类要等父层重新拉取才回流到 categories，先本地留一份，避免选中的 chip 和
@@ -349,7 +352,7 @@ function CategoryPicker({
       inputValue={inputValue}
       onInputValueChange={setInputValue}
     >
-      <ComboboxChips>
+      <ComboboxChips ref={anchor}>
         <ComboboxValue>
           {selectedIDs.map((id) => (
             <ComboboxChip key={id}>{byID.get(id)?.name ?? "未知分类"}</ComboboxChip>
@@ -357,7 +360,8 @@ function CategoryPicker({
         </ComboboxValue>
         <ComboboxChipsInput
           id="task-category"
-          placeholder={selectedIDs.length ? "" : "搜索分类，或输入新名称后回车创建"}
+          placeholder={selectedIDs.length ? "" : "搜索或新建分类"}
+          className="basis-16"
           onKeyDown={(e) => {
             // 完全无匹配时回车 = 创建；有匹配项时保留 base-ui 的「回车选中高亮项」。
             if (
@@ -374,7 +378,7 @@ function CategoryPicker({
           }}
         />
       </ComboboxChips>
-      <ComboboxContent portalContainer={portalContainer}>
+      <ComboboxContent anchor={anchor} portalContainer={portalContainer}>
         <ComboboxList>
           {(id: string) => (
             <ComboboxItem key={id} value={id}>
@@ -384,15 +388,16 @@ function CategoryPicker({
         </ComboboxList>
         {matchCount === 0 &&
           (trimmed ? (
-            <button
+            <Button
               type="button"
+              variant="ghost"
               disabled={creating}
               onClick={() => void createAndSelect()}
-              className="flex w-full items-center gap-2 px-2 py-2 text-left text-sm hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
+              className="h-auto w-full justify-start px-2 py-2 text-left whitespace-normal wrap-anywhere"
             >
               {creating ? <Spinner className="size-4" /> : <PlusIcon className="size-4" />}
               创建分类「{trimmed}」
-            </button>
+            </Button>
           ) : (
             <div className="px-2 py-2 text-sm text-muted-foreground">输入名称以搜索或创建分类</div>
           ))}
@@ -430,6 +435,7 @@ function CompanyPicker({
   onValueChange: (value: number[]) => void;
   portalContainer?: React.RefObject<HTMLElement | null>;
 }) {
+  const anchor = useComboboxAnchor();
   const companiesByID = React.useMemo(
     () => new Map(companies.map((company) => [String(company.id), company])),
     [companies],
@@ -448,7 +454,7 @@ function CompanyPicker({
       value={selectedIDs}
       onValueChange={(next) => onValueChange(next.map(Number).filter(Number.isFinite))}
     >
-      <ComboboxChips>
+      <ComboboxChips ref={anchor}>
         <ComboboxValue>
           {selectedIDs.map((companyID) => (
             <ComboboxChip key={companyID}>{companiesByID.get(companyID)?.name ?? `企业 #${companyID}`}</ComboboxChip>
@@ -456,7 +462,7 @@ function CompanyPicker({
         </ComboboxValue>
         <ComboboxChipsInput id="task-companies" placeholder="搜索企业名称或资产范围" />
       </ComboboxChips>
-      <ComboboxContent portalContainer={portalContainer}>
+      <ComboboxContent anchor={anchor} portalContainer={portalContainer}>
         <ComboboxEmpty>没有匹配的企业</ComboboxEmpty>
         <ComboboxList>
           {(companyID) => {
@@ -953,7 +959,7 @@ export function TaskLauncher({ onClose }: { onClose: (createdId?: string) => voi
               </div>
             )}
             {step === 1 && (
-              <FieldGroup className="task-run-panel gap-6">
+              <FieldGroup className="gap-6">
                 <Field className="min-w-0">
                   <FieldLabel htmlFor="llm-profiles">LLM 配置链</FieldLabel>
                   <TaskLLMProfileChain

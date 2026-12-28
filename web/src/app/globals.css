@@ -958,12 +958,6 @@ body { --font-mono: var(--font-jetbrains-mono), ui-monospace, monospace; }
   .task-steps li::after { display: none; }
 }
 .task-wizard textarea { max-height: min(32dvh, 300px); }
-.task-run-panel [data-slot="combobox-chip"] {
-  max-width: 100%;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  height: auto;
-}
 @media (max-height: 520px) {
   .task-wizard [data-slot="dialog-title"] { padding-top: 12px; }
   .task-wizard .task-steps { padding-block: 4px 10px; }
@@ -979,7 +973,6 @@ body { --font-mono: var(--font-jetbrains-mono), ui-monospace, monospace; }
   font-weight: 400;
   color: var(--muted-foreground);
 }
-.task-run-panel [data-slot="combobox-chips"] { min-height: 40px; background: var(--card); }
 .task-wizard .task-create-button[data-slot="button"] {
   background: var(--primary);
   border-color: var(--primary);

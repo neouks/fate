@@ -16,6 +16,7 @@ import {
   ComboboxItem,
   ComboboxList,
   ComboboxValue,
+  useComboboxAnchor,
 } from "@/components/ui/combobox";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { LLMProfile } from "@/lib/types";
@@ -53,6 +54,7 @@ export function TaskLLMProfileChain({
   inputId,
   portalContainer,
 }: TaskLLMProfileChainProps) {
+  const anchor = useComboboxAnchor();
   const profilesByID = React.useMemo(() => new Map(profiles.map((profile) => [profile.id, profile])), [profiles]);
   const itemIDs = React.useMemo(() => profiles.map((profile) => profile.id), [profiles]);
   const profilesUnavailable = profiles.length === 0;
@@ -100,7 +102,7 @@ export function TaskLLMProfileChain({
         onValueChange={handleValueChange}
         disabled={disabled}
       >
-        <ComboboxChips>
+        <ComboboxChips ref={anchor}>
           <ComboboxValue>
             {value.map((id) => (
               <ComboboxChip key={id}>{profilesByID.get(id)?.name ?? `#${id}`}</ComboboxChip>
@@ -112,7 +114,7 @@ export function TaskLLMProfileChain({
             disabled={disabled ? true : profilesUnavailable}
           />
         </ComboboxChips>
-        <ComboboxContent portalContainer={portalContainer}>
+        <ComboboxContent anchor={anchor} portalContainer={portalContainer}>
           <ComboboxEmpty>没有匹配的 LLM 配置</ComboboxEmpty>
           <ComboboxList>
             {(id) => {
