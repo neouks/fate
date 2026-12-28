@@ -1,7 +1,6 @@
 import {createReferenceGuard,referenceReads} from './reference-bindings.js';
 import {classifyCustomToolCalls,type CustomToolIdentity,type CustomToolCall} from './custom-tool-usage.js';
 import {toolAllowedInSession} from '../agent/tool-registry.js';
-import {toolFailureLimit} from './tool-failure-policy.js';
 import {ARGUMENT_RECOVERY_ENTRY,CORRECTION_NOTICE,correctionNotice,focusToolCorrection,projectArgumentFeedback,ToolArgumentRecovery,trackPreparedArguments} from './tool-argument-recovery.js';
 import type {ToolCall} from '@earendil-works/pi-ai';
 import {SDK_NATIVE_TOOLS,nativeToolRejection} from '../agent/native-tools.js';
@@ -28,7 +27,6 @@ import {requestSize,systemPromptSize,textSize} from '../agent/prompt-diagnostics
 import {compactHostTaskContext,createToolOrder,hostTaskContext,sharedHostContext,TOOL_ORDER_ENTRY} from './request-prefix.js';
 import {boundarySnapshot,PLANNER_BOUNDARY_CHECKPOINT_POLICY} from './boundary-snapshot.js';
 import {restrictRegisteredTools,wrapRegisteredTools} from './operation-tools.js';
-import {operationFingerprint} from '../db/operation-journal.js';
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
@@ -99,7 +97,7 @@ export interface ToolGuardDecision {
   /** A durable prerequisite changed: restrict tools and allow only a bounded writeback phase. */
   settle?: GuardSettlementReason;
 }
-export type GuardSettlementReason = 'basis_changed' | 'basis_unavailable' | 'tool_retries_exhausted' | 'tool_arguments_exhausted';
+export type GuardSettlementReason = 'basis_changed' | 'basis_unavailable';
 
 /** 一次工具调用的门控上下文 */
 export interface ToolGuardContext {
@@ -131,13 +129,13 @@ export interface WrapupContext {
 export type WrapupBudget = (context: WrapupContext) => WrapupDecision | undefined | Promise<WrapupDecision | undefined>;
 
 type ClosingState = { active: boolean; reason?: WrapupContext['reason'];
-  control?: {reason:GuardSettlementReason;prompt:string;limit:number;announced:boolean;excludedTool?:string} };
+  control?: {reason:GuardSettlementReason;prompt:string;limit:number;announced:boolean} };
 const CLOSING_RULE = '已进入收尾阶段，停止新探索。bash、外部请求、MCP 等探索工具已停用，不要重试或排查工具环境。被宿主拒绝的调用未执行，不能当作目标响应或实测证据。仅读取已有证据、整理并提交本角色的最终结果；未完成的条件如实标记，不能继续探测来补齐。';
 const WORKSPACE_TOOLS = new Set(['bash','read','write','edit','find','grep','ls','shell_open']);
 function closingToolError(name: string, text: string | undefined, closing: ClosingState, tools?: readonly string[]) {
   // pi resolves inactive tools before tool_call. Preserve the real failure but
   // explain deliberate host deactivation in both the transcript and activity UI.
-  return closing.active && tools && (!tools.includes(name) || closing.control?.excludedTool === name) && text === `Tool ${name} not found`
+  return closing.active && tools && !tools.includes(name) && text === `Tool ${name} not found`
     ? `${CLOSING_RULE}\n原始工具错误：${text}` : text;
 }
 
@@ -699,7 +697,7 @@ export class AgentRunner {
             text=failure.text;
             if(invalidCorrection)invalidCorrectionReceipt=text;
             activityDelivery.emit(()=>opts.onActivity?.({kind:'host_status',phase:'tool_argument_correction',
-              text:`工具 ${target} 的参数校验未通过，本次未执行。${failure.exhausted?'纠正次数已耗尽，准备收尾。':'已向模型返回字段约束，纠正计入原请求预算。'}`}));
+              text:`工具 ${target} 的参数校验未通过，本次未执行。已向模型返回字段约束，纠正计入原请求预算。`}));
           }else text=invalidCorrectionReceipt;
           return {message:{...message,details:{outcome:'argument_validation'},content:[{type:'text' as const,text}]}};
         }
@@ -767,16 +765,13 @@ export class AgentRunner {
 			});
 		};
 
-    // PI turns a pre-execution refusal into an ordinary error without details.
-    // Keep its ID only for this turn. Never classify errors by model-visible text.
-    const gateDenials=new Set<string>();
 		const guardExtension: ExtensionFactory | undefined = opts.toolAllowlist || opts.platform?.role==='planner' || opts.guard || opts.settlementTools || opts.stopWhen
 			? (pi) => {
 					pi.on('tool_call', async (event, context): Promise<ToolCallEventResult | undefined> => {
             if(opts.toolAllowlist&&!permitted(event.toolName))return {block:true,reason:`工具 ${event.toolName} 未获当前会话授权`,terminate:false};
             try{await opts.toolAuthorizationGuard?.(event.toolName);}catch(error){return {block:true,reason:String(error),terminate:false};}
             if(await opts.stopWhen?.())return {block:true,reason:'本角色的最终结果已提交，不能继续操作',terminate:false};
-            if (closing.active && opts.settlementTools && (!opts.settlementTools.includes(event.toolName) || closing.control?.excludedTool === event.toolName))
+            if (closing.active && opts.settlementTools && !opts.settlementTools.includes(event.toolName))
               return {block:true,reason:CLOSING_RULE,terminate:false};
 						const decision = await opts.guard?.({
 							signal: context.signal,
@@ -785,7 +780,6 @@ export class AgentRunner {
 							args: event.input as Record<string, unknown>,
 						});
 						if (decision?.block) {
-              if(decision.outcome==='gate_blocked')gateDenials.add(event.toolCallId);
               if(decision.settle&&!closing.control){
                 closing.control={reason:decision.settle,prompt:decision.reason??'意图依据不可用，停止新探测并保存已有观察',
                   limit:turns+compactionHealth.requests+1+Math.max(1,opts.maxWrapupTurns??2),announced:false};
@@ -829,34 +823,11 @@ export class AgentRunner {
 			: undefined;
 
     let budgetAnnounced = false;
-    let rejectedIntentTurns = 0;
-    let consecutiveWorkerToolFailures = 0;
     let outputRecoveryUsed=false;
-    const failedCalls = new Map<string,{name:string;count:number}>();
-    const worker = opts.platform?.role === 'worker';
-    const closeArgumentFailures=(context:{abort():void})=>{
-      const argumentExhaustion=argumentRecovery.exhaustedTool;
-      if(!argumentExhaustion||closing.control||closing.active)return false;
-      const text=`工具 ${argumentExhaustion} 的参数纠正预算已耗尽（同一契约最多 3 次，累计最多 6 次）；其他工具成功不会清零。无效调用均未执行。停止新操作，保存已有观察并说明缺失信息或模型服务的参数约束问题。`;
-      activityDelivery.emit(()=>opts.onActivity?.({kind:'host_status',phase:'tool_arguments_exhausted',text}));
-      closing.control={reason:'tool_arguments_exhausted',prompt:text,
-        limit:turns+compactionHealth.requests+Math.max(1,opts.maxWrapupTurns??2),announced:false,excludedTool:argumentExhaustion};
-      if(!worker||!opts.settlementTools){context.abort();return true;}
-      enterClosing();return false;
-    };
 		const budgetExtension: ExtensionFactory = (pi) => {
       enterClosing=()=>{if(!closing.active)clearWorkerQueue();closing.active=true;if(opts.settlementTools)pi.setActiveTools(pi.getAllTools().map(tool=>tool.name)
-        .filter(name=>permitted(name) && opts.settlementTools!.includes(name) && name!==closing.control?.excludedTool));};
-      pi.on('agent_start', () => { if(!correction.resuming){rejectedIntentTurns = 0; consecutiveWorkerToolFailures = 0; failedCalls.clear();} });
-      pi.on('tool_execution_end',event=>{
-        if(!event.isError)return;
-        // Template expansion and HTTP redirects can be refused inside execute().
-        if(event.result?.details?.outcome==='gate_blocked')gateDenials.add(event.toolCallId);
-        if(event.parentToolCallId&&gateDenials.has(event.toolCallId))gateDenials.add(event.parentToolCallId);
-      });
+        .filter(name=>permitted(name) && opts.settlementTools!.includes(name)));};
       pi.on('turn_start',(_event,context)=>{
-        gateDenials.clear();
-        if(closeArgumentFailures(context))return;
         if(turns+compactionHealth.requests>=requestLimit()){
           if(!closing.control && !tokenClosingPrompt)closing.reason='turn_limit';context.abort();
         }
@@ -891,61 +862,8 @@ export class AgentRunner {
           }
           return;
         }
-        // Cancellation is control input, not a repeated tool failure. Keep prior guards.
+        // Cancellation resumes through the existing control-input path.
         if(correction.pending)return;
-        if(closeArgumentFailures(context))return;
-        const executionResults=_event.toolResults.filter(result=>!result.isError||!gateDenials.has(result.toolCallId));
-        const intentResults = executionResults.filter(result => result.toolName === 'add_intent');
-        const intentSucceeded = intentResults.some(result => !result.isError);
-        if (intentSucceeded) {
-          rejectedIntentTurns = 0;
-          for (const [key, failure] of failedCalls) if (failure.name === 'add_intent') failedCalls.delete(key);
-        } else if (intentResults.length) rejectedIntentTurns++;
-        const calls = _event.message.role === 'assistant'
-          ? new Map(_event.message.content.flatMap(b => b.type === 'toolCall' ? [[b.id, b] as const] : []))
-          : new Map();
-        const newFailures = new Map<string,{name:string;count:number}>();
-        let repeatedTool: {name:string; denied:boolean} | undefined;
-        for (const result of executionResults) {
-          if (worker) {
-            consecutiveWorkerToolFailures = result.isError ? consecutiveWorkerToolFailures + 1 : 0;
-            if(consecutiveWorkerToolFailures===11)repeatedTool={name:result.toolName,denied:false};
-            continue;
-          }
-          if (result.toolName !== 'add_intent' || intentSucceeded) continue;
-          const call = calls.get(result.toolCallId);
-          if (!call) continue;
-          const signature = operationFingerprint(result.toolName, [call.arguments, call.argumentsError]);
-          if (!result.isError) { failedCalls.delete(signature); newFailures.delete(signature); continue; }
-          const error = toolResultText(result) ?? '';
-          // A role/intent denial persists even when the model varies the inputs.
-          const denial = error.match(/^(?:\{"error":")?(当前角色无 [a-zA-Z0-9_]+ 读取或执行权限|工具不在当前意图 allowed_tools 内|工具(?:或规范入口)?已禁用或解除角色绑定)/u)?.[1];
-          const key = denial ? operationFingerprint(result.toolName, denial) : signature;
-          const count=(newFailures.get(key)?.count??failedCalls.get(key)?.count??0)+1;
-          if(count>=(denial?2:toolFailureLimit(result.toolName,call.arguments,error)))repeatedTool ??= {name:result.toolName, denied:!!denial};
-          newFailures.set(key,{name:result.toolName,count});
-        }
-        for (const [key, name] of newFailures) {
-          failedCalls.set(key,name);
-          if (failedCalls.size > 256) failedCalls.delete(failedCalls.keys().next().value!);
-        }
-        if (!worker && (repeatedTool?.name === 'add_intent' || rejectedIntentTurns >= 3)) {
-          activityDelivery.emit(() => opts.onActivity?.({
-            kind: 'host_status', phase: 'tool_retries_exhausted',
-            text: 'add_intent 重复失败，已停止本轮派单。请查看工具错误并修正参数或依据。',
-          }));
-          context.abort();
-          return;
-        }
-        if (worker && repeatedTool && !closing.control && !closing.active) {
-          const remaining = Math.max(1, opts.maxWrapupTurns ?? 2);
-          const text = `工具已连续失败 11 次，最后失败的工具为 ${repeatedTool.name}。已停止新探测，请保存已有观察并说明阻塞原因。`;
-          closing.control = {reason:'tool_retries_exhausted', prompt:text,
-            limit:turns+compactionHealth.requests+remaining, announced:false,
-            excludedTool:repeatedTool.name};
-          activityDelivery.emit(() => opts.onActivity?.({kind:'host_status',phase:'tool_retries_exhausted',text}));
-          enterClosing();
-        }
         if(closing.active)enterClosing();
         if(closing.control){
           if(turns+compactionHealth.requests>=requestLimit()){

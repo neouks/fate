@@ -92,19 +92,22 @@ test('a compliant sample without schema enforcement is not a verified capability
   assert.equal((await probeToolConstraints(f.p,f.source)).status,'unavailable');assert.equal(f.requests.length,2);
 });
 
-test('native PI bounds varying malformed arguments despite interleaved successful tools',{timeout:20000},async t=>{
+test('native PI keeps correcting malformed arguments past former limits despite interleaved successful tools',{timeout:20000},async t=>{
   let effects=0,reads=0;
   const tools=[defineTool({name:'wait',label:'Wait',description:'fixture',parameters:schema,async execute(){effects++;return {content:[{type:'text',text:'done'}],details:{}};}}),
     defineTool({name:'read_fixture',label:'Read',description:'fixture',parameters:{type:'object',properties:{}},async execute(){reads++;return {content:[{type:'text',text:'read'}],details:{}};}})];
-  const r=await run(t,tools,(_body,i)=>({role:'assistant',content:null,tool_calls:[call(`bad-${i}`,'wait',{time:`time\" : ${i}`,note:'private-evidence-marker'}),...(i===1?[call(`read-${i}`,'read_fixture',{})]:[])]}));
-  assert.equal(effects,0);assert.equal(reads,1);assert.equal(r.requests.length,3);
+  const r=await run(t,tools,(_body,i)=>i<=7?replyCalls(call(`bad-${i}`,'wait',{time:`time\" : ${i}`,note:'private-evidence-marker'}),...(i===1?[call(`read-${i}`,'read_fixture',{})]:[])):done);
+  assert.equal(effects,0);assert.equal(reads,1);assert.equal(r.requests.length,8);
   assert.deepEqual(r.requests[1].tools,r.requests[0].tools);
   assert.equal(r.requests[1].tool_choice,undefined);assert.equal(r.requests[0].parallel_tool_calls,undefined);assert.equal(r.requests[1].parallel_tool_calls,false);
-  assert.equal(r.result.settlementReason,'tool_arguments_exhausted');
+  assert.equal(r.result.settlementReason,undefined);
+  assert.equal(r.result.aborted,false);
   const failures=r.receipts.filter(r=>r.toolName==='wait').map(r=>JSON.parse((r.content[0] as any).text));
-  assert.deepEqual(failures.map(f=>f.attempt),[1,2,3]);assert.equal(failures.every(f=>f.executed===false),true);
+  assert.deepEqual(failures.map(f=>f.attempt),[1,2,3,4,5,6,7]);assert.equal(failures.every(f=>f.executed===false),true);
+  assert.equal(failures.every(f=>f.next_tool==='wait'&&f.correction.tool==='wait'),true);
+  assert.doesNotMatch(JSON.stringify(failures),/tool_limit|run_limit|耗尽|停止新操作/);
   assert.doesNotMatch(JSON.stringify(failures),/private-evidence-marker/);
-  assert.equal(r.runner.sessionEntries.filter(e=>e.type==='custom'&&e.customType===ARGUMENT_RECOVERY_ENTRY).length,3);
+  assert.equal(r.runner.sessionEntries.filter(e=>e.type==='custom'&&e.customType===ARGUMENT_RECOVERY_ENTRY).length,7);
 });
 
 test('native PI correction executes valid input once and leaves external errors outside preflight policy',{timeout:20000},async t=>{
@@ -119,38 +122,46 @@ test('native PI correction executes valid input once and leaves external errors 
   assert.equal(saved.length,2);assert.equal((saved.at(-1) as any).data.total,1);assert.equal((saved.at(-1) as any).data.pending,undefined);
 });
 
-test('argument recovery survives restored state and caps failures spread over tools',()=>{
+test('argument recovery restores old counters and queues without imposing failure limits',()=>{
   const before=new ToolArgumentRecovery();before.reject('wait',schema,'invalid');before.reject('wait',schema,'different');
-  const after=new ToolArgumentRecovery();after.restore(before.snapshot());assert.equal(after.reject('wait',schema,'different again').exhausted,true);
-  after.reset();for(let i=0;i<6;i++)assert.equal(after.reject(`tool${i}`,schema,'invalid').exhausted,i===5);
+  const after=new ToolArgumentRecovery();after.restore(before.snapshot());
+  for(let i=3;i<=7;i++)assert.equal(JSON.parse(after.reject('wait',schema,'different again').text).attempt,i);
+  after.reset();for(let i=0;i<9;i++)after.reject(`tool${i}`,schema,'invalid');
+  const restored=new ToolArgumentRecovery();restored.restore(after.snapshot());
+  assert.equal(restored.snapshot().total,9);
+  for(let i=0;i<9;i++){assert.equal(restored.pending,`tool${i}`);restored.resolve(`tool${i}`);}
+  assert.equal(restored.pending,undefined);
   after.reset();assert.equal(after.reject('wait',schema,'raw sensitive malformed JSON',true).text.includes('raw sensitive'),false);
 });
 
-test('worker JSONL resume retains argument budgets instead of starting another repair loop',{timeout:20000},async t=>{
-  const f=await fixture(t,(_body,i)=>({role:'assistant',content:null,tool_calls:[call(`bad-${i}`,'wait',{time:`invalid-${i}`})]}));
+test('worker JSONL resume continues correcting after legacy failure counters reach their former limits',{timeout:20000},async t=>{
+  const f=await fixture(t,(_body,i)=>replyCalls(call(`call-${i}`,'wait',i<=7?{time:`invalid-${i}`}:{time:4})));
   const dir=mkdtempSync(path.join(tmpdir(),'fate-argument-resume-')),file=path.join(dir,'session.jsonl');
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   let effects=0;
   const tool=defineTool({name:'wait',label:'Wait',description:'fixture',parameters:schema,async execute(){effects++;return {content:[],details:{}};}});
-  for(let index=1;index<=4;index++){
+  for(let index=1;index<=8;index++){
     const runner=await AgentRunner.create({...f.source,cwd:dir,agentDir:dir,resumeSessionPath:file,nativeMinimal:true,
-      systemPrompt:'Inert local fixture',customTools:[tool],toolAllowlist:['wait'],maxTurns:index===3?4:1,maxDurationMs:15000,
+      systemPrompt:'Inert local fixture',customTools:[tool],toolAllowlist:['wait'],maxTurns:1,maxDurationMs:15000,
       signal:new AbortController().signal,platform:{role:'worker',taskID:1,policy:{version:'domain-v1',compaction:'native'}}});
     try{
       const result=await runner.prompt('Continue fixture');
-      if(index>=3)assert.equal(result.settlementReason,'tool_arguments_exhausted');
+      assert.equal(result.settlementReason,undefined);
+      assert.equal(result.budgetReason,'turn_limit');
       const entry=runner.sessionEntries.findLast(e=>e.type==='custom'&&e.customType===ARGUMENT_RECOVERY_ENTRY);
-      assert.equal(entry?.type==='custom'&&(entry.data as any).total,Math.min(index,3));
+      assert.equal(entry?.type==='custom'&&(entry.data as any).total,Math.min(index,7));
+      if(index===8)assert.equal(entry?.type==='custom'&&(entry.data as any).pending,undefined);
     }finally{await runner.dispose();}
   }
-  assert.equal(effects,0);assert.equal(f.requests.length,3);
+  assert.equal(effects,1);assert.equal(f.requests.length,8);
 });
 
-test('malformed JSON never executes and receives a bounded JSON correction receipt',{timeout:20000},async t=>{
+test('malformed JSON never executes and remains subject to the model request budget',{timeout:20000},async t=>{
   let effects=0;
   const tool=defineTool({name:'wait',label:'Wait',description:'fixture',parameters:schema,async execute(){effects++;return {content:[],details:{}};}});
   const r=await run(t,[tool],(_body,i)=>({role:'assistant',content:null,tool_calls:[call(`json-${i}`,'wait','{"time":4,"note":"unterminated')]}));
-  assert.equal(effects,0);assert.equal(r.requests.length,3);
+  assert.equal(effects,0);assert.equal(r.requests.length,8);
+  assert.equal(r.result.budgetReason,'turn_limit');assert.equal(r.result.settlementReason,undefined);
   for(const receipt of r.receipts){const value=JSON.parse((receipt.content[0] as any).text);assert.equal(value.error_code,'TOOL_ARGUMENT_INVALID');assert.equal(value.executed,false);}
 });
 
@@ -191,17 +202,70 @@ test('argument preparation cannot mutate the original assistant tool call',async
   assert.deepEqual(effects,[{time:4,note:'fixture'}]);
 });
 
-test('worker closes with its settlement tools after exhausting argument corrections',{timeout:20000},async t=>{
+test('worker keeps execution tools available after repeated argument errors and can recover',{timeout:20000},async t=>{
   let effects=0,reports=0;
   const tools=[defineTool({name:'wait',label:'Wait',description:'fixture',parameters:schema,async execute(){effects++;return {content:[],details:{}};}}),
     defineTool({name:'report_fixture',label:'Report',description:'fixture',parameters:{type:'object',properties:{}},
       async execute(){reports++;return {content:[{type:'text',text:'Saved fixture report'}],details:{}};}})];
   const r=await run(t,tools,(body,i)=>{
-    if(i<=3)return {role:'assistant',content:null,tool_calls:[call(`bad-${i}`,'wait',{time:`invalid-${i}`})]};
-    assert.deepEqual(body.tools.map((t:any)=>t.function.name),['report_fixture']);
-    return i===4?{role:'assistant',content:null,tool_calls:[call('report','report_fixture',{})]}:{role:'assistant',content:'Blocked; saved existing results'};
-  },{platform:{role:'worker',taskID:1,policy:{version:'domain-v1',compaction:'native'}},settlementTools:['report_fixture'],maxWrapupTurns:2});
-  assert.equal(effects,0);assert.equal(reports,1);assert.equal(r.requests.length,5);assert.equal(r.result.settlementReason,'tool_arguments_exhausted');
+    assert.deepEqual(body.tools.map((t:any)=>t.function.name).sort(),['report_fixture','wait']);
+    if(i<=7)return replyCalls(call(`bad-${i}`,'wait',{time:`invalid-${i}`}));
+    if(i===8)return replyCalls(call('repair','wait',{time:4}));
+    return i===9?replyCalls(call('report','report_fixture',{})):done;
+  },{platform:{role:'worker',taskID:1,policy:{version:'domain-v1',compaction:'native'}},settlementTools:['report_fixture'],maxTurns:12,maxWrapupTurns:2});
+  assert.equal(effects,1);assert.equal(reports,1);assert.equal(r.requests.length,10);assert.equal(r.result.settlementReason,undefined);
+  assert.equal(r.result.aborted,false);
+});
+
+test('a batch with more than six invalid tools can finish every queued correction',async t=>{
+  const effects:string[]=[];
+  const tools=Array.from({length:9},(_,i)=>defineTool({name:`fixture_${i}`,label:'Fixture',description:'Local data only',parameters:schema,
+    async execute(id){effects.push(id);return {content:[{type:'text',text:'OK'}],details:{}};}}));
+  const r=await run(t,tools,(_body,i)=>i===1?replyCalls(...tools.map(tool=>call(`bad-${tool.name}`,tool.name,{}))):
+    i<=10?replyCalls(call(`repair-${i-2}`,tools[i-2]!.name,{time:4})):done,
+    {platform:{role:'worker',taskID:1,policy:{version:'domain-v1',compaction:'native'}},maxTurns:14});
+  assert.equal(r.requests.length,11);
+  assert.deepEqual(effects,tools.map((_tool,i)=>`repair-${i}`));
+  assert.equal(r.receipts.filter(receipt=>receipt.isError).length,9);
+  assert.equal(r.result.settlementReason,undefined);
+  assert.equal(r.result.aborted,false);
+  assert.equal(r.requests.at(-1).parallel_tool_calls,undefined);
+});
+
+for(const role of ['worker','planner'] as const){
+  test(`${role} can retry twelve execution failures and recover without host-forced settlement`,async t=>{
+    let attempts=0,reports=0;
+    const events:unknown[]=[];
+    const name=role==='worker'?'fixture_retry':'add_intent';
+    const tool=defineTool({name,label:'Fixture',description:'Local retry fixture',parameters:schema,
+      async execute(){
+        attempts++;
+        return attempts<=12?{isError:true,content:[{type:'text',text:'Local fixture failed'}],details:{}}:
+          {content:[{type:'text',text:'Recovered'}],details:{}};
+      }});
+    const report=defineTool({name:'fixture_report',label:'Report',description:'Local report fixture',parameters:{type:'object',properties:{}},
+      async execute(){reports++;return {content:[],details:{}};}});
+    const r=await run(t,[tool,report],(body,i)=>{
+      assert.deepEqual(body.tools.map((tool:any)=>tool.function.name).sort(),[name,'fixture_report'].sort());
+      return i<=13?replyCalls(call(`try-${i}`,name,{time:4})):done;
+    },{platform:{role,taskID:1,policy:{version:'domain-v1',compaction:'native'}},maxTurns:16,
+      settlementTools:['fixture_report'],onActivity:event=>{events.push(event);}});
+    assert.equal(attempts,13);assert.equal(reports,0);assert.equal(r.requests.length,14);
+    assert.deepEqual(r.receipts.map(receipt=>receipt.isError),[...Array(12).fill(true),false]);
+    assert.equal(r.result.settlementReason,undefined);assert.equal(r.result.aborted,false);
+    assert.doesNotMatch(JSON.stringify(events),/tool_retries_exhausted|tool_arguments_exhausted|停止本轮派单|准备收尾/);
+  });
+}
+
+test('a continuing tool failure still stops at the configured model request budget',async t=>{
+  let attempts=0;
+  const tool=defineTool({name:'fixture_retry',label:'Fixture',description:'Local data only',parameters:schema,
+    async execute(){attempts++;return {isError:true,content:[{type:'text',text:'Local fixture failed'}],details:{}};}});
+  const r=await run(t,[tool],(_body,i)=>replyCalls(call(`try-${i}`,tool.name,{time:4})),
+    {platform:{role:'worker',taskID:1,policy:{version:'domain-v1',compaction:'native'}},maxTurns:13});
+  assert.equal(attempts,13);assert.equal(r.requests.length,13);
+  assert.equal(r.result.stopReason,'budget');assert.equal(r.result.budgetReason,'turn_limit');
+  assert.equal(r.result.settlementReason,undefined);
 });
 
 test('a generic 400 does not certify strict enforcement',async t=>{
@@ -265,14 +329,14 @@ test('one batch can require several corrections and a valid sibling does not cle
   }
 });
 
-test('a relay ignoring correction limits cannot sneak in a second execution or loop on unknown tools',async t=>{
+test('invalid correction batches and unknown tools stay unexecuted until the model repairs the call',async t=>{
   const effects:string[]=[];
   const r=await run(t,localTools(effects),(_body,i)=>i===1?replyCalls(call('bad','alpha',{})):
     i===2?replyCalls(call('first','alpha',{time:1}),call('extra','beta',{time:2})):
-      replyCalls(call('unknown'+i,'unregistered',{})));
-  assert.deepEqual(effects,[]);
-  assert.equal(r.requests.length,3);assert.equal(r.result.settlementReason,'tool_arguments_exhausted');
-  assert.deepEqual(r.receipts.map(m=>JSON.parse((m.content[0] as any).text).attempt),[1,2,2,3]);
+      i<=6?replyCalls(call('unknown'+i,'unregistered',{})):i===7?replyCalls(call('repair','alpha',{time:3})):done);
+  assert.deepEqual(effects,['repair']);
+  assert.equal(r.requests.length,8);assert.equal(r.result.settlementReason,undefined);
+  assert.deepEqual(r.receipts.filter(m=>m.isError).map(m=>JSON.parse((m.content[0] as any).text).attempt),[1,2,2,3,4,5,6]);
 });
 
 test('paging correction explains the response-wide limit and restores normal batches after repair',async t=>{

@@ -5,6 +5,8 @@ import {OperationUncertainError,operationReviewMessage,pendingWorkerOperations} 
 
 import {TOKEN_LIMIT_REACHED, TOKEN_USAGE_UNCERTAIN, UNSETTLED_WORKER_USAGE} from '../db/worker-token-budget.js';
 
+// Keep retired tool-failure codes readable in historical receipts. The runner
+// no longer emits them or uses failure counts to stop execution.
 const failures={
   tool_arguments_exhausted:['工具参数纠正次数已用尽','检查未执行回执中的字段和类型，并核对模型配置的工具约束测试结果。'],
   model_quota:['模型服务余额或额度不足','检查当前模型账户余额、可用额度和配额重置时间。'],
