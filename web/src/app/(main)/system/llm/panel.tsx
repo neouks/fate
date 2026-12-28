@@ -18,7 +18,8 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import {Field,FieldGroup,FieldLabel} from "@/components/ui/field";
+import { Textarea } from "@/components/ui/textarea";
+import {Field,FieldGroup,FieldLabel,FieldDescription} from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -312,6 +313,10 @@ function ProfileSheet({
   const [format, setFormat] = React.useState<"anthropic" | "openai" | "openai-responses">("anthropic");
   const [model, setModel] = React.useState("");
   const [baseUrl, setBaseUrl] = React.useState("");
+  const [tls, setTLS] = React.useState<NonNullable<LLMProfile["tls"]>>({});
+  const [showTLS, setShowTLS] = React.useState(false);
+  const tlsConfigured = !!(tls.system || tls.serverName || tls.ca);
+  const listRequest = React.useRef(0);
   const [proxy, setProxy] = React.useState("");
   const [apiKey, setApiKey] = React.useState("");
   const [keyHint, setKeyHint] = React.useState("");
@@ -346,6 +351,8 @@ function ProfileSheet({
     setFormat(profile?.format === "openai" || profile?.format === "openai-responses" ? profile.format : "anthropic");
     setModel(profile?.model ?? "");
     setBaseUrl(profile?.base_url ?? "");
+    setTLS(profile?.tls ?? {});
+    setShowTLS(!!(profile?.tls?.system || profile?.tls?.serverName || profile?.tls?.ca));
     setProxy(profile?.proxy ?? "");
     setRps(String(profile?.rate_per_second ?? 0));
     setRpm(String(profile?.rate_per_minute ?? 0));
@@ -380,9 +387,18 @@ function ProfileSheet({
   }, [model]);
 
   const profileId = profile ? Number(profile.id) : undefined;
-  const detectionKey = JSON.stringify([format, model.trim(), baseUrl, proxy.trim(), apiKey.trim(), profileId]);
+  const routeKey = JSON.stringify([format, baseUrl, proxy.trim(), apiKey.trim(), profileId, tls]);
+  React.useEffect(() => {
+    listRequest.current++;
+    setLoadingModels(false);
+    setModels([]);
+    setModelsOpen(false);
+  }, [routeKey, open]);
+  const detectionKey = JSON.stringify([model.trim(), routeKey]);
   const activeDetection = detection?.key === detectionKey ? detection : null;
   const sameProfile = profile && profile.model === model.trim() && profile.format === format &&
+    !!profile.tls?.system === !!tls.system && (profile.tls?.ca ?? '') === (tls.ca ?? '').trim() &&
+    (profile.tls?.serverName ?? '') === (tls.serverName ?? '').trim().toLowerCase() &&
     (profile.base_url ?? '') === baseUrl && (profile.proxy ?? '') === proxy.trim() && !apiKey.trim();
   const cachedMaxTokens = sameProfile ? profile.detected_max_tokens || 0 : 0;
   const detectedMaxTokens = activeDetection?.value ?? cachedMaxTokens;
@@ -398,7 +414,7 @@ function ProfileSheet({
     const timer = setTimeout(async () => {
       setDetecting(true);
       try {
-        const result = await api.detectLLMOutputLimit({format, model: model.trim(), base_url: baseUrl,
+        const result = await api.detectLLMOutputLimit({format, tls, model: model.trim(), base_url: baseUrl,
           api_key: apiKey.trim(), proxy: proxy.trim(), profile_id: profileId, refresh: detectNonce > 0});
         if (!cancelled) setDetection({key: detectionKey, value: result.max_tokens, window: result.automatic_window, source: result.source,
           error: result.ok ? undefined : result.error});
@@ -409,14 +425,16 @@ function ProfileSheet({
       }
     }, 500);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [open, detectionKey, detectNonce, format, model, baseUrl, apiKey, proxy, profileId]);
+  }, [open, detectionKey, detectNonce, format, model, baseUrl, apiKey, proxy, profileId, tls]);
 
   async function loadModels() {
     if (loadingModels) return;
+    const request = ++listRequest.current;
     setLoadingModels(true);
     setModels([]);
     try {
-      const r = await api.fetchLLMModels(format, baseUrl, apiKey, proxy, profileId);
+      const r = await api.fetchLLMModels(format, baseUrl, apiKey, proxy, profileId, tls);
+      if (request !== listRequest.current) return;
       if (r.ok && r.models && r.models.length > 0) {
         setModels(r.models);
         setModelsOpen(true);
@@ -425,15 +443,16 @@ function ProfileSheet({
         toast.error(`加载模型失败：${r.error ?? "未获取到模型"}`);
       }
     } catch (e) {
+      if (request !== listRequest.current) return;
       toast.error(`加载模型出错：${(e as Error).message}`);
     } finally {
-      setLoadingModels(false);
+      if (request === listRequest.current) setLoadingModels(false);
     }
   }
 
   async function previewConfiguration() {
     try {
-      const r=await api.previewLLM({model,format,thinking_type:toStore(thinkingType),reasoning_effort:toStore(effort),context_window_k:Number(cw),detected_context_window:previewReading,max_tokens:tokenMode === 'custom' ? Number(maxTokens) : 0,detected_max_tokens:detectedMaxTokens,
+      const r=await api.previewLLM({model,format,tls,base_url:baseUrl,thinking_type:toStore(thinkingType),reasoning_effort:toStore(effort),context_window_k:Number(cw),detected_context_window:previewReading,max_tokens:tokenMode === 'custom' ? Number(maxTokens) : 0,detected_max_tokens:detectedMaxTokens,
         max_tokens_field:format==='openai'?toStore(maxTokensField):'',streaming,supports_images:supportsImages,rate_per_second:Number(rps),rate_per_minute:Number(rpm),session_header_key:sessionHeaderKey.trim(),proxy:proxy.trim()});
       toast.info('实际配置 · 下次会话装配生效', {description:`思考：${r.mode==='disabled'?'关闭':r.mode==='default'?'供应商默认':r.effort}；窗口 ${r.contextWindow.toLocaleString()} Token；输出上限 ${r.outputLimit??'供应商默认'}；字段 ${r.outputField}；${r.streaming?'流式':'非流式'}；请求间隔至少 ${Math.ceil(r.minRequestIntervalMs)}ms。`});
     } catch(e) {toast.error(`配置无效：${(e as Error).message}`);}
@@ -456,7 +475,7 @@ function ProfileSheet({
         profileId,
         streaming,
         sessionHeaderKey.trim(),
-        {context_window_k:Number(cw),detected_context_window:previewReading,max_tokens:tokenMode === 'custom' ? Number(maxTokens) : 0,detected_max_tokens:detectedMaxTokens,max_tokens_field:format==='openai'?toStore(maxTokensField):'',supports_images:supportsImages},
+        {tls,context_window_k:Number(cw),detected_context_window:previewReading,max_tokens:tokenMode === 'custom' ? Number(maxTokens) : 0,detected_max_tokens:detectedMaxTokens,max_tokens_field:format==='openai'?toStore(maxTokensField):'',supports_images:supportsImages},
       );
       // 回复内容一并展示：看得见模型确实说了话，才算和会话里跑通是一回事。
       if (r.ok)
@@ -494,6 +513,7 @@ function ProfileSheet({
         format,
         model: model.trim(),
         base_url: baseUrl,
+        tls,
         proxy: proxy.trim(),
         api_key: apiKey,
         rate_per_second: Number(rps) || 0,
@@ -629,6 +649,42 @@ function ProfileSheet({
               onChange={(e) => setBaseUrl(e.target.value)}
             />
           </div>
+
+          {(/^https:/i.test(baseUrl.trim()) || tlsConfigured) && (
+            <details open={showTLS} onToggle={event => setShowTLS(event.currentTarget.open)}>
+              <summary className="cursor-pointer text-sm font-medium">
+                HTTPS 证书{tlsConfigured ? " · 已自定义" : "（可选）"}
+              </summary>
+              <FieldGroup className="mt-3 gap-4">
+                <Field>
+                  <FieldLabel htmlFor="p-system-ca" className="justify-between">
+                    信任服务端系统证书
+                    <Switch id="p-system-ca" checked={!!tls.system}
+                      onCheckedChange={system => setTLS(current => ({...current, system}))} />
+                  </FieldLabel>
+                  <FieldDescription>适用于已在 Fate 所在系统安装根证书的内网服务或代理。</FieldDescription>
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="p-tls-name">证书域名</FieldLabel>
+                  <Input id="p-tls-name" placeholder="model.example.com" autoComplete="off"
+                    value={tls.serverName ?? ""}
+                    onChange={event => setTLS({...tls, serverName:event.target.value})} />
+                  <FieldDescription>仅在用 IP 连接时填写服务商确认的域名。用于证书校验、SNI 和 Host，连接仍使用原 IP。</FieldDescription>
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="p-tls-ca">模型 CA 或自签名证书（PEM）</FieldLabel>
+                  <Textarea id="p-tls-ca" className="max-h-40" rows={3} spellCheck={false}
+                    placeholder="-----BEGIN CERTIFICATE-----" value={tls.ca ?? ""}
+                    onChange={event => {
+                      const ca = event.target.value;
+                      if (/PRIVATE KEY/i.test(ca)) return toast.error("请勿粘贴私钥，只需公钥证书");
+                      setTLS({...tls,ca});
+                    }} />
+                  <FieldDescription>仅粘贴从可信渠道核实过的公钥证书。只对当前模型配置生效，仍会校验名称和有效期。</FieldDescription>
+                </Field>
+              </FieldGroup>
+            </details>
+          )}
 
           <div className="grid gap-2">
             <Label htmlFor="p-proxy">代理（可选）</Label>

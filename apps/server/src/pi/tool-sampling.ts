@@ -1,3 +1,4 @@
+import {tlsKey} from './profile-tls.js';
 import {createHash} from 'node:crypto';
 import {makeStrictJsonSchema} from '@earendil-works/pi-ai/api/constrained-sampling';
 import type {ProfileLike} from './providerFromProfile.js';
@@ -15,7 +16,7 @@ const CAPABILITY_TTL=24*60*60*1000;
 export function toolConstraintFingerprint(p:ProfileLike){
   // No credentials or endpoint query strings are persisted in diagnostics.
   return createHash('sha256').update(JSON.stringify([p.baseURL,p.model.trim(),p.format??'openai',p.apiKey.trim(),
-    p.proxy??'',p.streaming!==false,p.sessionHeaderKey??'',p.thinkingType??'',p.reasoningEffort??'',p.maxTokensField??''])).digest('hex');
+    p.proxy??'',...(p.tls&&Object.keys(p.tls).length?[tlsKey(p.tls)]:[]),p.streaming!==false,p.sessionHeaderKey??'',p.thinkingType??'',p.reasoningEffort??'',p.maxTokensField??''])).digest('hex');
 }
 export function currentToolCapability(p:ProfileLike,value?:ToolConstraintCapability):ToolConstraintCapability|undefined{
   return value&&['probe_passed','not_enforced','unavailable'].includes(value.status)&&(value.status!=='probe_passed'||value.probe_version===2)&&value.fingerprint===toolConstraintFingerprint(p)

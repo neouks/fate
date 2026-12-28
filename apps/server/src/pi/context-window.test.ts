@@ -145,4 +145,22 @@ test('PostgreSQL profile, HTTP preview, model switch, stale responses and custom
     assert.equal(routed.model.contextWindow,1048576);
     assert.equal(policy.summaryTarget!().contextWindow,1048576);
   }
+
+  // TLS routing survives both save branches, old clients omitting tls, and explicit reset.
+  const tls={serverName:'model.invalid',system:true};
+  const ip={...body,base_url:'https://127.0.0.1:1/v1',name:'TLS',context_window_k:128};
+  const created=await post('profiles',{...ip,tls,api_key:'test-key'});
+  const update={...ip,id:created.id};
+  assert.deepEqual((await db.platform().profileByID(created.id))?.tls,tls);
+  await post('profiles',update);
+  assert.deepEqual((await db.platform().profileByID(created.id))?.tls,tls);
+  await post('profiles',{...update,tls:{system:true},api_key:'replacement'});
+  const edited=(await db.platform().profileByID(created.id))!;
+  assert.equal(edited.apiKey,'replacement');
+  assert.deepEqual(edited.tls,{system:true});
+  await post('profiles',{...update,tls:{}});
+  await rememberWindow(db,edited,{tokens:4096,source:'metadata'});
+  const cleared=(await db.platform().profileByID(created.id))!;
+  assert.deepEqual(cleared.tls,{});
+  assert.equal(cleared.detectedContextWindow,undefined);
 });

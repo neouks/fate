@@ -1,3 +1,4 @@
+import {tlsKey,tlsDiagnostic,type ProfileTLS} from './profile-tls.js';
 import {createHash} from 'node:crypto';
 import type {Database} from '../db/index.js';
 import type {LLMProfile} from '../db/platform.js';
@@ -44,13 +45,13 @@ export function modelContextWindow(value:unknown):number|undefined{
   }
 }
 
-type Endpoint={model:string;baseURL:string;apiKey:string;format:string;proxy?:string};
+type Endpoint={model:string;baseURL:string;apiKey:string;format:string;proxy?:string;tls?:ProfileTLS};
 type Limits={ok:boolean;max_tokens:number|null;source?:string;context_window?:number;error?:string};
 const cache=new Map<string,{until:number;result:Promise<Limits>}>();
 
 /** Share one bounded lookup across the editor, save and concurrent session starts. */
 export function detectModelOutputLimit(input:Endpoint,refresh=false):Promise<Limits>{
-  const key=createHash('sha256').update(JSON.stringify([input.model.trim(),input.baseURL,input.format,input.proxy??'',input.apiKey])).digest('hex');
+  const key=createHash('sha256').update(JSON.stringify([input.model.trim(),input.baseURL,input.format,input.proxy??'',tlsKey(input.tls),input.apiKey])).digest('hex');
   const entry=cache.get(key);
   if(!refresh&&entry&&entry.until>Date.now())return entry.result;
   const result=fetchLimits(input).catch(error=>({ok:false,max_tokens:null,error:describeModelError(error,input.apiKey)}));
@@ -72,7 +73,7 @@ async function fetchLimits(input:Endpoint):Promise<Limits>{
     headers['anthropic-version']='2023-06-01';
     if(apiKey)headers['x-api-key']=apiKey;
   }else if(apiKey)headers.Authorization='Bearer '+apiKey;
-  const fetcher = profileFetch(transport, proxy);
+  const fetcher = profileFetch(transport, proxy, undefined, input.tls);
   const signal=AbortSignal.timeout(4000);
   const limits:Limits={ok:false,max_tokens:null};
   const matches=(entry:unknown)=>{const m=record(entry);return (m?.id??m?.model)===model;};
@@ -99,7 +100,7 @@ async function fetchLimits(input:Endpoint):Promise<Limits>{
       }
       limits.context_window??=modelContextWindow(item);
       if(limits.max_tokens&&limits.context_window)break;
-    }catch(error){failure=error;if(signal.aborted)break;}
+    }catch(error){failure=error;if(signal.aborted||tlsDiagnostic(error))break;}
   }
   if(!limits.ok)limits.error=failure?describeModelError(failure,apiKey):'服务未返回匹配的模型元数据';
   return limits;

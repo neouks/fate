@@ -1,3 +1,4 @@
+import {profileTLS,tlsKey} from '../../pi/profile-tls.js';
 import {registerAgentToolAccessRoutes} from './agent-tool-access.js';
 import { readPreferences } from '../../search/sources.js';
 import {executionSettings,EXECUTION_DEFAULTS,resolveShell,pythonInterpreter,runProgram} from '../../config/execution.js';
@@ -42,6 +43,7 @@ function profileDTO(p: LLMProfile): Record<string, unknown> {
     format: p.format,
     base_url: p.baseURL,
     proxy: p.proxy,
+    tls: p.tls,
     model: p.model,
     api_key: "", // 列表面不回传 key
     api_key_hint: p.apiKeyHint,
@@ -125,6 +127,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
           id: saved.id, name: saved.name,
           model: bodyModel || saved.model,
           baseURL: bodyBase || saved.baseURL,
+          tls: profileTLS(b.tls ?? saved.tls,bodyBase || saved.baseURL),
           apiKey: bodyKey || saved.apiKey,
           contextWindowK: Number(b["context_window_k"] ?? saved.contextWindowK ?? 0), maxTokens: Number(b["max_tokens"] ?? saved.maxTokens ?? 0),
           detectedMaxTokens: Number(b["detected_max_tokens"] ?? saved.detectedMaxTokens ?? 0),
@@ -149,6 +152,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
         thinkingType: String(b["thinking_type"] ?? ""),
         format: String(b["format"] ?? b["provider"] ?? "openai").trim(),
         reasoningEffort: String(b["reasoning_effort"] ?? ""),
+        tls: profileTLS(b.tls,String(b.base_url??"")),
         proxy: String(b["proxy"] ?? ""), streaming: b["streaming"] !== false,
         maxTokensField: String(b["max_tokens_field"] ?? ""),
         sessionHeaderKey: String(b["session_header_key"] ?? ""), sessionHeaderValue: 'connectivity-probe', supportsImages:b['supports_images']===true,
@@ -175,15 +179,17 @@ export function registerConfigRoutes(app: FastifyInstance): void {
     let baseURL = typeof b["base_url"] === "string" ? b["base_url"] : "";
     let apiKey = typeof b["api_key"] === "string" ? b["api_key"].trim() : "";
     let format = String(b["format"] ?? b["provider"] ?? "").trim();
+    let tls = b.tls;
     let proxy = typeof b["proxy"] === "string" ? b["proxy"].trim() : undefined;
     const profileID = Number(b["profile_id"] ?? b["id"]) || 0;
     if (profileID > 0) {
-      const rows = await app.db.query(`SELECT base_url, api_key, format, proxy FROM llm_profiles WHERE id=$1`, [profileID]);
+      const rows = await app.db.query(`SELECT base_url, api_key, format, proxy, tls FROM llm_profiles WHERE id=$1`, [profileID]);
       const r = rows.rows[0] as Record<string, unknown> | undefined;
       if (r) {
         if (baseURL === "") baseURL = String(r["base_url"] ?? "");
         if (apiKey === "") apiKey = String(r["api_key"] ?? "").trim();
         if (format === "") format = String(r["format"] ?? "openai");
+        tls ??= r.tls;
         proxy ??= String(r["proxy"] ?? "").trim();
       } else return { ok: false, models: [], error: "模型配置不存在，请重新打开配置页面" };
     }
@@ -192,14 +198,13 @@ export function registerConfigRoutes(app: FastifyInstance): void {
     if (baseURL === "") return { ok: false, models: [], error: "缺少 base_url" };
     const transport=literalBaseURL(baseURL);
     const root = transport.sdkURL;
-    const fetcher = profileFetch(transport, proxy);
     const headers: Record<string, string> = { Accept: "application/json" };
     if (format === "anthropic") {
       headers["anthropic-version"] = "2023-06-01";
       if (apiKey !== "") headers["x-api-key"] = apiKey;
     } else if (apiKey !== "") headers["Authorization"] = `Bearer ${apiKey}`;
     const attempt = async (url: string): Promise<string[]> => {
-      const res = await fetcher(url, { headers, signal: AbortSignal.timeout(20_000) });
+      const res = await profileFetch(transport, proxy, undefined, profileTLS(tls,baseURL))(url, { headers, redirect:'error', signal: AbortSignal.timeout(20_000) });
       if (!res.ok) {
         const raw = await res.text();
         let detail = raw;
@@ -238,9 +243,10 @@ export function registerConfigRoutes(app: FastifyInstance): void {
     if (profileID > 0 && !saved) return { ok: false, max_tokens: null, error: '模型配置不存在' };
     const baseURL=String(b.base_url??saved?.baseURL??'');
     const proxy=String(b.proxy??saved?.proxy??'').trim();
-    const useSavedKey=saved&&baseURL===saved.baseURL&&proxy===saved.proxy;
+    const tls=profileTLS(b.tls??saved?.tls,baseURL);
+    const useSavedKey=saved&&baseURL===saved.baseURL&&proxy===saved.proxy&&tlsKey(tls)===tlsKey(saved.tls);
     const endpoint={
-      model:String(b.model??saved?.model??'').trim(),baseURL,proxy,
+      model:String(b.model??saved?.model??'').trim(),baseURL,proxy,tls,
       apiKey:String(b.api_key??'').trim()||(useSavedKey?saved.apiKey:''),
       format:String(b.format??saved?.format??'openai').trim(),
     };
@@ -338,6 +344,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
 
   app.post('/api/llm/preview',async req=>{
     const b=(req.body??{}) as Record<string,unknown>;
+    profileTLS(b.tls,String(b.base_url??''));
     const p={detectedContextWindow:previewWindow(b.detected_context_window),model:String(b.model??''),format:String(b.format??'openai'),thinkingType:String(b.thinking_type??''),reasoningEffort:String(b.reasoning_effort??''),
       contextWindowK:Number(b.context_window_k??0),maxTokens:Number(b.max_tokens??0),detectedMaxTokens:Number(b.detected_max_tokens??0),maxTokensField:String(b.max_tokens_field??''),
       ratePerSecond:Number(b.rate_per_second??0),ratePerMinute:Number(b.rate_per_minute??0),sessionHeaderKey:String(b.session_header_key??''),proxy:String(b.proxy??'')};
@@ -364,6 +371,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
       name: String(b["name"] ?? ""),
       format: String(b["format"] ?? "openai"),
       baseURL: typeof b["base_url"] === "string" ? b["base_url"] : "",
+      tls: profileTLS(b.tls??previous?.tls,String(b.base_url??'')),
       proxy: typeof b["proxy"] === "string" ? b["proxy"] : "",
       model: String(b["model"] ?? ""),
       apiKey: typeof b["api_key"] === "string" ? b["api_key"] : "",

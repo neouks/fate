@@ -1,3 +1,4 @@
+import {profileTLS,type ProfileTLS} from '../pi/profile-tls.js';
 import {readWindow,WINDOW_SETTING_PREFIX,windowSetting,type WindowReading} from '../pi/context-window.js';
 import {HINT_DESCRIPTION} from '../agent/priority-hints.js';
 import {prepareInitialDefaults,applyInitialDefaults} from './initial-defaults.js';
@@ -52,6 +53,7 @@ export interface LLMProfile {
   format: string;
   baseURL: string;
   proxy: string;
+  tls?: ProfileTLS;
   model: string;
   apiKey: string; // 仅 activeProfile/profileByID/poolProfiles 填充；列表走 hint
   apiKeyHint: string;
@@ -80,6 +82,7 @@ export interface LLMProfileInput {
   format: string;
   baseURL?: string;
   proxy?: string;
+  tls?: ProfileTLS;
   model: string;
   /** 更新时留空 = 保留现有 key（Go 语义）。 */
   apiKey?: string;
@@ -241,7 +244,7 @@ const PROFILE_RETRY_COLS =
   `COALESCE(retry_stream_interval_ms,0) AS retry_stream_interval_ms`;
 const PROFILE_COLS = "supports_images," +
   `(SELECT value FROM settings WHERE key='${WINDOW_SETTING_PREFIX}'||llm_profiles.id::text) AS window_reading,` +
-  `id,name,format,COALESCE(base_url,'') AS base_url,COALESCE(proxy,'') AS proxy,model,` +
+  `id,name,format,COALESCE(base_url,'') AS base_url,COALESCE(proxy,'') AS proxy,tls,model,` +
   `COALESCE(api_key_hint,'') AS api_key_hint,` +
   `rate_per_second,rate_per_minute,context_window_k,COALESCE(reasoning_effort,'') AS reasoning_effort,is_default,` +
   `priority,pool_exclude,COALESCE(thinking_type,'') AS thinking_type,` +
@@ -627,6 +630,7 @@ export class PlatformStore {
       format: String(row["format"]),
       baseURL: String(row["base_url"] ?? ""),
       proxy: String(row["proxy"] ?? ""),
+      tls: row.tls as ProfileTLS,
       model: String(row["model"]),
       apiKey: String(row["api_key"] ?? ""), // 列表查询时该位实为 hint
       apiKeyHint: String(row["api_key_hint"] ?? ""),
@@ -699,15 +703,15 @@ export class PlatformStore {
 
   /** 插入（无 id）或更新。更新时 apiKey 留空=保留现有 key。 */
   async saveProfile(p: LLMProfileInput): Promise<number> {
-    p = { ...p, apiKey: p.apiKey?.trim(), proxy: p.proxy?.trim() };
+    p = { ...p, tls: profileTLS(p.tls,p.baseURL??''), apiKey: p.apiKey?.trim(), proxy: p.proxy?.trim() };
     return this.db.transaction(async tx=>{
       // Blank keys retain the saved credential. Rename, priority and default
       // changes must not retry a known bad account.
       const before=p.id?(await tx.query(`SELECT context_window_k,
-        (format,model,base_url,proxy,api_key,session_header_key) IS DISTINCT FROM
-        ($2::text,$3::text,NULLIF($4,''),NULLIF($5,''),COALESCE(NULLIF($6,''),api_key),$7::text) changed
+        (format,model,base_url,proxy,api_key,session_header_key,tls) IS DISTINCT FROM
+        ($2::text,$3::text,NULLIF($4,''),NULLIF($5,''),COALESCE(NULLIF($6,''),api_key),$7::text,$8::jsonb) changed
         FROM llm_profiles WHERE id=$1 FOR NO KEY UPDATE`,
-        [p.id,p.format,p.model,p.baseURL??'',p.proxy??'',p.apiKey??'',p.sessionHeaderKey?.trim()??''])).rows[0]:undefined;
+        [p.id,p.format,p.model,p.baseURL??'',p.proxy??'',p.apiKey??'',p.sessionHeaderKey?.trim()??'',p.tls])).rows[0]:undefined;
       if(p.id&&!before)throw new LLMProfileNotFoundError(p.id);
       // Acquire task locks before a profile rename takes a key-changing lock.
       // Concurrent task switches and failover can still check their foreign keys.
@@ -737,14 +741,14 @@ export class PlatformStore {
         `INSERT INTO llm_profiles(name,format,base_url,proxy,model,api_key,api_key_hint,rate_per_second,
            rate_per_minute,context_window_k,reasoning_effort,priority,pool_exclude,thinking_type,streaming,
            max_tokens,detected_max_tokens,max_tokens_field,session_header_key,retry_connect_attempts,retry_connect_interval_ms,
-           retry_empty_attempts,retry_empty_interval_ms,retry_stream_attempts,retry_stream_interval_ms)
-         VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),$5,NULLIF($6,''),NULLIF($7,''),$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
+           retry_empty_attempts,retry_empty_interval_ms,retry_stream_attempts,retry_stream_interval_ms,tls)
+         VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),$5,NULLIF($6,''),NULLIF($7,''),$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
          RETURNING id`,
         [
           p.name, p.format, p.baseURL ?? "", p.proxy ?? "", p.model, p.apiKey ?? "", hint,
           p.ratePerSecond ?? 0, p.ratePerMinute ?? 0, p.contextWindowK ?? 0, p.reasoningEffort ?? "",
           p.priority ?? 0, p.poolExclude ?? false, p.thinkingType ?? "", p.streaming ?? true,
-          p.maxTokens ?? 0, p.detectedMaxTokens ?? 0, p.maxTokensField ?? "", sessionHeaderKey, ...retryVals,
+          p.maxTokens ?? 0, p.detectedMaxTokens ?? 0, p.maxTokensField ?? "", sessionHeaderKey, ...retryVals, p.tls,
         ],
       );
       return Number(res.rows[0]!.id);
@@ -755,13 +759,13 @@ export class PlatformStore {
            rate_per_second=$6,rate_per_minute=$7,context_window_k=$8,reasoning_effort=$9,priority=$10,
            pool_exclude=$11,thinking_type=$12,streaming=$13,max_tokens=$14,detected_max_tokens=$15,max_tokens_field=$16,
            session_header_key=$17,retry_connect_attempts=$18,retry_connect_interval_ms=$19,
-           retry_empty_attempts=$20,retry_empty_interval_ms=$21,retry_stream_attempts=$22,retry_stream_interval_ms=$23
-         WHERE id=$24`,
+           retry_empty_attempts=$20,retry_empty_interval_ms=$21,retry_stream_attempts=$22,retry_stream_interval_ms=$23,tls=$24
+         WHERE id=$25`,
         [
           p.name, p.format, p.baseURL ?? "", p.proxy ?? "", p.model,
           p.ratePerSecond ?? 0, p.ratePerMinute ?? 0, p.contextWindowK ?? 0, p.reasoningEffort ?? "",
           p.priority ?? 0, p.poolExclude ?? false, p.thinkingType ?? "", p.streaming ?? true,
-          p.maxTokens ?? 0, p.detectedMaxTokens ?? 0, p.maxTokensField ?? "", sessionHeaderKey, ...retryVals, p.id,
+          p.maxTokens ?? 0, p.detectedMaxTokens ?? 0, p.maxTokensField ?? "", sessionHeaderKey, ...retryVals, p.tls, p.id,
         ],
       );
       return p.id;
@@ -771,13 +775,13 @@ export class PlatformStore {
          api_key=$6,api_key_hint=$7,rate_per_second=$8,rate_per_minute=$9,context_window_k=$10,
          reasoning_effort=$11,priority=$12,pool_exclude=$13,thinking_type=$14,streaming=$15,max_tokens=$16,
          detected_max_tokens=$17,max_tokens_field=$18,session_header_key=$19,retry_connect_attempts=$20,retry_connect_interval_ms=$21,
-         retry_empty_attempts=$22,retry_empty_interval_ms=$23,retry_stream_attempts=$24,retry_stream_interval_ms=$25
-       WHERE id=$26`,
+         retry_empty_attempts=$22,retry_empty_interval_ms=$23,retry_stream_attempts=$24,retry_stream_interval_ms=$25,tls=$26
+       WHERE id=$27`,
       [
         p.name, p.format, p.baseURL ?? "", p.proxy ?? "", p.model, p.apiKey, hint,
         p.ratePerSecond ?? 0, p.ratePerMinute ?? 0, p.contextWindowK ?? 0, p.reasoningEffort ?? "",
         p.priority ?? 0, p.poolExclude ?? false, p.thinkingType ?? "", p.streaming ?? true,
-        p.maxTokens ?? 0, p.detectedMaxTokens ?? 0, p.maxTokensField ?? "", sessionHeaderKey, ...retryVals, p.id,
+        p.maxTokens ?? 0, p.detectedMaxTokens ?? 0, p.maxTokensField ?? "", sessionHeaderKey, ...retryVals, p.tls, p.id,
       ],
     );
     return p.id;

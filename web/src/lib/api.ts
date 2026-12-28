@@ -898,7 +898,7 @@ export const api = {
     profile_id?: number,
     streaming = true, // 用该配置真实的收发模式来测，别让"流式能通、非流式不通"漏到会话里
     session_header_key = "", // 非空=测试请求也带该自定义会话头
-    options: {context_window_k?:number;detected_context_window?:number;max_tokens?:number;detected_max_tokens?:number;max_tokens_field?:string;supports_images?:boolean} = {},
+    options: {tls?:LLMProfile["tls"];context_window_k?:number;detected_context_window?:number;max_tokens?:number;detected_max_tokens?:number;max_tokens_field?:string;supports_images?:boolean} = {},
   ) =>
     // reply = 模型实际回复(已截断);一个字都不回的配置后端直接判失败
     post<{ ok: boolean; error?: string; latency_ms?: number; model?: string; reply?: string; diagnostic?:string; tool_constraints?:{status:string;diagnostic:string} }>("/llm/test", {
@@ -917,6 +917,7 @@ export const api = {
   previewLLM: (p: Record<string,unknown>) => post<{mode:string;effort:string;contextWindow:number;outputLimit:number|null;streaming:boolean;minRequestIntervalMs:number;outputField:string}>('/llm/preview',p),
   llmProfiles: () => get<{ profiles: LLMProfile[] }>("/llm/profiles").then((r) => arr(r.profiles)),
   saveLLMProfile: (p: {
+    tls?: LLMProfile["tls"];
     supports_images?: boolean;
     id?: number; // omit/0 = create; set = update that profile
     name: string;
@@ -946,15 +947,16 @@ export const api = {
   // 全局重试策略（五层各自的次数+间隔）。全 0 = 全部走内置默认。
   llmRetryPolicy: () => get<LLMRetryPolicy>("/llm/retry-policy"),
   saveLLMRetryPolicy: (p: Partial<LLMRetryPolicy>) => post<LLMRetryPolicy>("/llm/retry-policy", p),
-  fetchLLMModels: (provider: string, base_url: string, api_key: string, proxy = "", profile_id?: number) =>
+  fetchLLMModels: (provider: string, base_url: string, api_key: string, proxy = "", profile_id?: number, tls?: LLMProfile["tls"]) =>
     post<{ ok: boolean; error?: string; models?: string[] }>("/llm/models", {
+      tls,
       provider,
       base_url,
       api_key,
       proxy,
       profile_id,
     }),
-  detectLLMOutputLimit: (input: {refresh?:boolean;format: string; model: string; base_url: string; api_key: string; proxy: string; profile_id?: number}) =>
+  detectLLMOutputLimit: (input: {tls?:LLMProfile["tls"];refresh?:boolean;format: string; model: string; base_url: string; api_key: string; proxy: string; profile_id?: number}) =>
     post<{ok: boolean; max_tokens: number | null; automatic_window?: AutomaticWindow; source?: string; error?: string}>("/llm/model-output-limit", input),
 
   // ---- agents ----

@@ -1,3 +1,4 @@
+import {tlsDiagnostic, type ProfileTLS} from './profile-tls.js';
 import {applyDeepSeekThinking,profilePolicy,validateProfilePolicy} from './profile-policy.js';
 import type {Database} from '../db/index.js';
 import {meterProvider} from './usage-meter.js';
@@ -33,6 +34,7 @@ export interface ProfileLike {
   reasoningEffort?: string;
   format?: string;
   proxy?: string;
+  tls?: ProfileTLS;
   streaming?: boolean;
   maxTokensField?: string;
   sessionHeaderKey?: string;
@@ -63,7 +65,7 @@ function connectionDiagnostic(error: unknown): string | undefined {
 
 /** Keep upstream authentication failures distinct from the platform's login. */
 export function describeModelError(error: unknown, apiKey: string): string {
-  let detail = connectionDiagnostic(error) ?? (error instanceof Error ? error.message : String(error));
+  let detail = tlsDiagnostic(error) ?? connectionDiagnostic(error) ?? (error instanceof Error ? error.message : String(error));
   if (apiKey) detail = detail.replaceAll(apiKey, '[REDACTED]');
   detail = detail.replace(/Bearer\s+[^\s"',}]+/gi, 'Bearer [REDACTED]').replace(/sk-[A-Za-z0-9_-]+/g, '[REDACTED]');
   const status = Number((error as { status?: number } | null)?.status)
@@ -79,7 +81,7 @@ export function describeModelError(error: unknown, apiKey: string): string {
 
 async function missingProfileModel(profile: ProfileLike): Promise<string | undefined> {
   const transport=literalBaseURL(profile.baseURL);
-  const fetcher = profileFetch(transport, profile.proxy);
+  const fetcher = profileFetch(transport, profile.proxy, undefined, profile.tls);
   const headers:Record<string,string>={Accept:'application/json'};
   if(profile.format==='anthropic'){
     headers['anthropic-version']='2023-06-01';
@@ -105,10 +107,17 @@ function configuredStreams(module:unknown,profile:ProfileLike,api:string,transpo
     out[name]=(model:unknown,context:unknown,options?:Record<string,unknown> & {[observeWireRequest]?:WireObserver;[captureLLMHTTP]?:LLMRecording})=>{
       const original=options??{},headers={...((original.headers&&typeof original.headers==='object'?original.headers:{}) as Record<string,string|null>)};
       if(profile.sessionHeaderKey&&profile.sessionHeaderValue)headers[profile.sessionHeaderKey]=profile.sessionHeaderValue;
-      let fetcher=original.fetch;
-      if (profile.proxy || transport.changed) {
-        fetcher = profileFetch(transport, profile.proxy, (original.fetch ?? globalThis.fetch) as typeof fetch);
-      }
+      const send = profileFetch(transport,profile.proxy,(original.fetch ?? globalThis.fetch) as typeof fetch,profile.tls);
+      // Preserve TLS failures before the SDK serializes fetch errors into chat history.
+      let fetcher: typeof fetch = async (input,init) => {
+        try { return await send(input,init); }
+        catch (error) {
+          const diagnostic = tlsDiagnostic(error);
+          // PI displays the innermost cause, so expose the localized error at that boundary.
+          if (diagnostic) throw new Error(diagnostic);
+          throw error;
+        }
+      };
       const capture=original[captureLLMHTTP];
       if(capture)fetcher=capture.wrap((fetcher??globalThis.fetch) as typeof fetch);
       const observe=original[observeWireRequest];

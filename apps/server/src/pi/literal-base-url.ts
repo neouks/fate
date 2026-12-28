@@ -30,15 +30,16 @@ function modelResponseStream(body: Readable) {
   }, {highWaterMark: 0});
 }
 
-export function literalFetch(marker:string,fallback:typeof fetch=globalThis.fetch,dispatcher?:Dispatcher):typeof fetch {
+export function literalFetch(marker:string,fallback:typeof fetch=globalThis.fetch,dispatcher?:Dispatcher,serverName?:string):typeof fetch {
   return (async (input,init) => {
     const url=typeof input==='string'?input:input instanceof URL?input.href:input.url;
-    if(!url.includes(marker))return fallback(input,init);
+    if(!serverName&&!url.includes(marker))return fallback(input,init);
     const parsed=new URL(url);
     const path=parsed.pathname.replaceAll(marker,'.')+parsed.search;
     const request=input instanceof Request?input:undefined;
     const headers=new Headers(init?.headers??request?.headers);
     headers.set('accept-encoding','identity');
+    if(serverName)headers.set('host',serverName+(parsed.port?':'+parsed.port:''));
     const rawBody=init?.body??request?.body;
     const body=rawBody instanceof ReadableStream
       ? Readable.fromWeb(rawBody as import('node:stream/web').ReadableStream)

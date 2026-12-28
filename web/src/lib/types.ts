@@ -1220,6 +1220,7 @@ export interface GlobalProxyProbeResult {
 // ---- LLM config ----
 export type AutomaticWindow = { tokens: number; source: "provider" | "metadata" | "catalog" | "default" };
 export interface LLMProfile {
+  tls?: { system?: boolean; serverName?: string; ca?: string };
   effective?: {contextWindow: number; contextWindowSource: "custom" | AutomaticWindow["source"]; automaticWindow: AutomaticWindow};
   supports_images?: boolean;
   id: string;

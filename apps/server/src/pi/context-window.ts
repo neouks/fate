@@ -1,3 +1,4 @@
+import {tlsKey,type ProfileTLS} from './profile-tls.js';
 import {ANTHROPIC_MODELS} from '@earendil-works/pi-ai/providers/anthropic.models';
 import {DEEPSEEK_MODELS} from '@earendil-works/pi-ai/providers/deepseek.models';
 import {GOOGLE_MODELS} from '@earendil-works/pi-ai/providers/google.models';
@@ -9,7 +10,7 @@ import type {Database} from '../db/index.js';
 export const DEFAULT_CONTEXT_WINDOW=128_000;
 export const MAX_CONTEXT_K=16_777;
 export type WindowReading={tokens:number;source:'provider'|'metadata'};
-export type WindowRoute={model:string;baseURL:string;format?:string;proxy?:string;apiKey?:string};
+export type WindowRoute={model:string;baseURL:string;format?:string;proxy?:string;tls?:ProfileTLS;apiKey?:string};
 export const WINDOW_SETTING_PREFIX='llm_context_window_v1:';
 export const windowSetting=(id:number)=>WINDOW_SETTING_PREFIX+id;
 export function validWindow(n:unknown):n is number{
@@ -50,14 +51,14 @@ export function reportedWindow(error:string):number|undefined{
 
 export function sameRoute(a:WindowRoute,b:WindowRoute){
   return a.model.trim()===b.model.trim()&&a.baseURL===b.baseURL&&(a.format??'openai')===(b.format??'openai')
-    &&(a.proxy??'').trim()===(b.proxy??'').trim()&&(a.apiKey??'').trim()===(b.apiKey??'').trim();
+    &&tlsKey(a.tls)===tlsKey(b.tls)&&(a.proxy??'').trim()===(b.proxy??'').trim()&&(a.apiKey??'').trim()===(b.apiKey??'').trim();
 }
 
 // Serialize with profile edits. An old request must not calibrate the new route.
 export async function rememberWindow(db:Database,route:WindowRoute&{id:number},reading:WindowReading){
   if(!(route.id>0)||!validWindow(reading.tokens))return;
   return db.transaction(async tx=>{
-    const row=(await tx.query(`SELECT model,format,COALESCE(base_url,'') AS "baseURL",proxy,api_key AS "apiKey"
+    const row=(await tx.query(`SELECT model,format,COALESCE(base_url,'') AS "baseURL",proxy,tls,api_key AS "apiKey"
       FROM llm_profiles WHERE id=$1 FOR NO KEY UPDATE`,[route.id])).rows[0];
     if(!row||!sameRoute(row as WindowRoute,route))return;
     const key=windowSetting(route.id);
