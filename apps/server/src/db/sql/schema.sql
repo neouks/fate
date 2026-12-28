@@ -1754,6 +1754,7 @@ ALTER TABLE llm_request_attempts ADD COLUMN IF NOT EXISTS runtime_id TEXT;
 CREATE INDEX IF NOT EXISTS idx_llm_attempts_runtime_running ON llm_request_attempts(runtime_id) WHERE status='running';
 
 ALTER TABLE tool_output_artifacts ADD COLUMN IF NOT EXISTS authorization_hash TEXT;
+CREATE INDEX IF NOT EXISTS idx_task_tool_output_export ON tool_output_artifacts(task_id,id) WHERE conversation_id IS NULL;
 
 -- Sequence allocation order is not transaction commit order. A seen-set avoids
 -- losing a late commit whose id is below a previously observed maximum.

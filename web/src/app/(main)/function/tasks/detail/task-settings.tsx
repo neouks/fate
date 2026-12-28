@@ -2,12 +2,13 @@
 import * as React from "react";
 import Link from "next/link";
 import { openSystemSettings, SYSTEM_PAGE_PATHS } from "@/lib/system-settings";
-import { BrainIcon, GaugeIcon, PaletteIcon, ArchiveIcon, ArrowUpRightIcon, ChevronDownIcon } from "lucide-react";
+import { BrainIcon, GaugeIcon, PaletteIcon, ArchiveIcon, ArrowUpRightIcon, ChevronDownIcon, DownloadIcon } from "lucide-react";
 import { toast } from "sonner";
 import { SettingsDialog, SettingsPanel } from "@/components/settings-dialog";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
 import { Card, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { useTaskLogExport } from "./task-log-export";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { FieldSet, FieldLegend, FieldDescription, Field, FieldLabel } from "@/components/ui/field";
 import { Collapsible, CollapsibleTrigger, CollapsibleContent } from "@/components/ui/collapsible";
@@ -24,6 +25,7 @@ const sections = [
   { key: "model", label: "模型", icon: BrainIcon },
   { key: "execution", label: "执行模式", icon: GaugeIcon },
   { key: "appearance", label: "外观与布局", icon: PaletteIcon },
+  { key: "logs", label: "日志导出", icon: DownloadIcon },
   { key: "archive", label: "归档", icon: ArchiveIcon },
 ];
 export function TaskSettings({
@@ -42,6 +44,7 @@ export function TaskSettings({
   archive: React.ReactNode;
 }) {
   const [section, setSection] = React.useState("model");
+  const logExport = useTaskLogExport(task.id, section === "logs");
   // Only initialize when the dialog opens, never from the task polling response.
   const normalizedProfiles = React.useMemo(() => settingsProfiles(profiles), [profiles]);
   const [ids, setIDs] = React.useState(() => taskModelSelection(task).ids);
@@ -111,7 +114,7 @@ export function TaskSettings({
         </>
       }
       footer={
-        section === "model" ? (
+        section === "logs" ? logExport.footer : section === "model" ? (
           <>
             <span className="mr-auto text-sm text-muted-foreground">{dirty ? "有未保存的更改" : "当前配置已保存"}</span>
             <Button onClick={() => void save()} disabled={saving || (!dirty && !exhausted)}>
@@ -227,6 +230,7 @@ export function TaskSettings({
       <SettingsPanel value="appearance">
         <AppearancePreferences />
       </SettingsPanel>
+      <SettingsPanel value="logs">{logExport.content}</SettingsPanel>
       <SettingsPanel value="archive" className="flex flex-col gap-5">
         <h3 className="font-medium">归档任务</h3>
         <p className="text-muted-foreground">

@@ -88,7 +88,7 @@ export function PlannerTodos({ todos, connected }: { todos: PlannerTodo[] | null
         >
           <ListTodo data-icon="inline-start" />
           <span className="hidden sm:inline">待办</span>
-          {todos !== null && (
+          {!!todos?.length && (
             <span className="text-muted-foreground tabular-nums">
               {completed}/{todos.length}
             </span>

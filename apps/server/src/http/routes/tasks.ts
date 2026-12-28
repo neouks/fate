@@ -3,6 +3,7 @@ import {replaceTaskModelChain} from '../../db/task-model-chain.js';
 import {PAUSE_CONFIRM_MS} from '../../engine/pause-control.js';
 import {parseTaskGateMode} from '../../safety/task-gate-policy.js';
 import {registerHumanInputRoutes} from './human-input.js';
+import { decidePlannerIntentReview, listPlannerIntentReviewDecisions, pendingPlannerIntentReview } from '../../db/planner-intent-review.js';
 import {registerGoalAcceptanceRoutes} from './goal-acceptance.js';
 import {taskListUsage} from '../../db/usage-ledger.js';
 import {pendingHumanInputTaskIDs} from '../../db/human-input.js';
@@ -179,19 +180,44 @@ export function registerTaskRoutes(app: FastifyInstance): void {
     const task = await tasks().getTask(id);
     if (!task) return reply.code(404).send({ error: "task not found" });
     const s = app.db.exploration(task.exploration_id);
-    const [goals, counts, coverage, modelChain] = await Promise.all([
+    const [goals, counts, coverage, modelChain, plannerReview, plannerReviewHistory] = await Promise.all([
       app.db.query("SELECT id,payload,goal_display_state(id) state FROM exploration_nodes WHERE exploration_id=$1 AND kind='goal' ORDER BY id LIMIT 500",[task.exploration_id]).then(r=>r.rows),
       s.executionCounts(),
       app.db.taskScope().taskCoverage(id, task.exploration_id).catch(() => null),
       app.db.query('SELECT profile_id FROM task_llm_profiles WHERE task_id=$1 ORDER BY position', [id]),
+      pendingPlannerIntentReview(app.db, id).catch(error => {
+        req.log.warn({ err: error, taskID: id }, 'Failed to load pending Planner review');
+        return null;
+      }),
+      listPlannerIntentReviewDecisions(app.db, id).catch(error => {
+        req.log.warn({ err: error, taskID: id }, 'Failed to load Planner review history');
+        return [];
+      }),
     ]);
     return {
       ...await serializeTask(task),
       llm_profile_ids: modelChain.rows.map((row) => Number(row.profile_id)),
+      planner_intent_review: plannerReview,
+      planner_intent_review_history: plannerReviewHistory,
       goals: goals.map((g) => ({ id: g.id, text: (g.payload as Record<string,unknown>)["text"] ?? "", vulnclass: (g.payload as Record<string,unknown>)["vulnclass"] ?? "", state: g.state })),
       counts,goals_total:counts.goals,goals_met:counts.met,
       coverage: coverage ?? { enabled: false, scope_rows: 0, denominator: 0, tested: 0, pct: null, by_type: [] },
     };
+  });
+
+  app.post("/api/tasks/:id/planner-intent-review/:proposalID", async (req, reply) => {
+    const { id, proposalID } = req.params as { id: string; proposalID: string };
+    const taskID = Number(id);
+    const { decision } = (req.body ?? {}) as { decision?: unknown };
+    if (!/^\d+$/.test(id) || !Number.isSafeInteger(taskID) || taskID < 1 ||
+        !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(proposalID) ||
+        (decision !== "confirmed" && decision !== "dismissed")) {
+      return reply.code(400).send({ error: "无效的复核意图或操作" });
+    }
+    if (!await decidePlannerIntentReview(app.db, taskID, proposalID, decision)) {
+      return reply.code(409).send({ error: "该复核意图已处理或已失效" });
+    }
+    return { status: decision };
   });
 
   // PATCH /api/tasks/:id — 名称/置顶等元数据。

@@ -8,7 +8,9 @@ import {ActivityOutbox,type ActivityJournal} from './activity-outbox.js';
 import {NativeActivityRecovery} from './native-activity-recovery.js';
 import {taskChainExhausted} from '../db/task-model-chain.js';
 import {ContextLimitError} from '../pi/diagnostic.js';
-import {MODEL_CHAIN_CHANGED,pendingPlannerWakeups,plannerWakeupReady,plannerHeartbeatDue,newPriorityHints} from './planner-wakeup.js';
+import {MODEL_CHAIN_CHANGED,pendingPlannerWakeups,plannerWakeupReady,plannerHeartbeatDue,newPriorityHints,
+  idleReviewKey,isIdleReview,PlannerIdleGuard,PLANNER_IDLE_REVIEW_LIMIT} from './planner-wakeup.js';
+import {latestTaskIntentID,savePlannerIntentReview} from '../db/planner-intent-review.js';
 import {goalsBootstrap} from '../db/goals-bootstrap.js';
 import {blackboardRevision,markWorkerReleased,recoverWorkerSettlements} from '../db/worker-drafts.js';
 import {WorkerReleaseQueue} from './worker-release-queue.js';
@@ -88,6 +90,7 @@ interface TaskRuntime {
   workerNames:Set<string>;
   executions: Set<Promise<void>>;
   plannerReserved: boolean;
+  idleGuard: PlannerIdleGuard;
   ready: boolean;
   taskID: number;
   expID: number;
@@ -216,7 +219,7 @@ export class Engine {
       if (!task) throw new Error(`任务 #${taskID} 不存在`);
       const rt: TaskRuntime = {
         taskID, ready: false, workerCount: 0, workerNames:new Set(), executions:new Set(), plannerReserved:false, expID: task.exploration_id, triggers: [], work: new Map(),
-        plannerBusy: null, stopped: false, paused: task.paused === true || task.status === "paused",
+        plannerBusy: null, idleGuard:new PlannerIdleGuard(), stopped: false, paused: task.paused === true || task.status === "paused",
         settling: false, loops: [], todos: new TodoStore(this.db), notifyPending: false,
         notifyWaiters: [], workerWaiters: [], started: false, workerRevision: 0, activityTail: Promise.resolve(),
         activityJournal:this.activityOutbox.writer({scope:'task',scopeID:task.exploration_id,taskID}),
@@ -581,14 +584,19 @@ export class Engine {
       if(newHints.length)rt.priorityPending=true;
       const revision=await blackboardRevision(this.db,rt.expID);
       const heartbeat=Math.max(1,settings?.plan_heartbeat_seconds?settings.plan_heartbeat_seconds*1000:this.cfg.heartbeatMs);
+      const hasActiveIntent=await s.hasActiveIntent();
       const inspect=plannerHeartbeatDue({now:Date.now(),lastPlannedAt,heartbeatMs:heartbeat,running:counts.running,
-        revisionChanged:revision!==lastRevision,unfinished:!!settings?.auto_scenario||counts.met<counts.goals,hasActiveIntent:await s.hasActiveIntent()});
+        revisionChanged:revision!==lastRevision,unfinished:!!settings?.auto_scenario||counts.met<counts.goals,hasActiveIntent});
       if(!plannerWakeupReady(wakeups,{now:Date.now(),running:counts.running,hasControl:rt.triggers.length>0,heartbeatDue:inspect}))continue;
+      const idleKey=idleReviewKey(counts,revision,hasActiveIntent,!!settings?.auto_scenario);
+      if(await rt.idleGuard.suppressHeartbeat(this.db,rt.expID,idleKey,wakeups.length>0||rt.triggers.length>0))continue;
       // Leave the inbox unacknowledged until a route is available again.
       if(await taskChainExhausted(this.db,rt.taskID))continue;
       if(!await this.acquirePlanner(rt))continue;
       const plannerController=new AbortController();rt.plannerAbort=plannerController;
       let resourceLease:RuntimeResourceLease|undefined;
+      // undefined leaves the budget untouched on abort, failure or a lost lease.
+      let reviewKey:string|null|undefined;
       try{
       if(rt.stopped||rt.paused||rt.settling)continue;
       resourceLease=await acquireRuntimeResources(this.db,{taskID:rt.taskID,role:'planner'},plannerController.signal,
@@ -626,6 +634,7 @@ export class Engine {
       // that cannot dispatch any work must still be bounded by task timeout.
       if (task) await this.db.tasks().stampFirstRun(rt.taskID, task.timeout_seconds);
       const planningRoundID=randomUUID();
+      const intentBefore = await latestTaskIntentID(this.db, rt.expID).catch(() => null);
       const triggerCount=rt.triggers.length;
       const turn=this.beginActivityTurn(rt,{worker:"planner"},planningRoundID);
       try {
@@ -667,7 +676,17 @@ export class Engine {
           await db.query('UPDATE blackboard_wakeups SET acknowledged_at=now() WHERE exploration_id=$1 AND id=ANY($2::bigint[])',[rt.expID,deliveredWakeupIDs]);
         });
         for(const id of deliveredWakeupIDs)attemptedPriorityHints.delete(Number(id));
+        reviewKey=isIdleReview(triggerCount,deliveredWakeupIDs.length,moreContext,pending.changes)?idleKey:null;
         rt.triggers.splice(0,triggerCount);if(moreContext)this.notify(rt.taskID,"继续读取本轮未交付的领域变化");lastPlannedAt=Date.now();lastRevision=revision;retryAfter=0;
+        const review = await savePlannerIntentReview(this.db, rt.taskID, rt.expID, intentBefore,
+          db => this.coordinator.assert(rt.taskID, rt.lease!, db));
+        if (review !== 'unchanged') this.emitActivity(rt.taskID,{
+          worker:'planner', kind:'status',
+          summary:review === 'created'
+            ? '连续三个完成轮次没有新增意图，已生成待人工确认的复核意图。'
+            : '本轮复核记录未能保存，规划结果已保留。',
+          metadata:{...turn.metadata,event_type:'planner_intent_review',status:review === 'created' ? 'waiting' : 'failed'},
+        });
       }
       } finally { await turn.finish(); }
       rt.plannerBusy = null;
@@ -682,6 +701,16 @@ export class Engine {
       const after = await s.executionCounts();
       if (!settings?.auto_scenario && after.goalsSatisfied && await this.db.tasks().executionMode(rt.expID)!=='manual') {
         if (await this.finishTask(rt, 'done', GOALS_SATISFIED)) break;
+      }
+      if(reviewKey!==undefined){
+        const afterKey=reviewKey&&!rt.triggers.length
+          ?idleReviewKey(after,await blackboardRevision(this.db,rt.expID),await s.hasActiveIntent(),!!settings?.auto_scenario)
+          :null;
+        if(rt.idleGuard.completed(reviewKey,afterKey)){
+          this.emitActivity(rt.taskID,{worker:'planner',kind:'status',
+            summary:`目标尚未完成。连续 ${PLANNER_IDLE_REVIEW_LIMIT} 次空闲巡检无进展，已停止重复调用模型，等待新消息或任务变化。`,
+            metadata:{event_type:'planner_idle',status:'waiting',idle_reviews:PLANNER_IDLE_REVIEW_LIMIT}});
+        }
       }
     }
   }

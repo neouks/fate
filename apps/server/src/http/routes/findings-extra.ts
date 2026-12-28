@@ -1,7 +1,8 @@
-import {assembleReport,projectReportReproduction,reportEvidenceIssues,type Reproduction} from '../../evidence/reproduction.js';
-import {downloadEvidencePacket,evidenceSnapshot} from '../../evidence/store.js';
+import {assembleReport,isCompleteReport,projectReportReproduction,reportEvidenceIssues,type Reproduction} from '../../evidence/reproduction.js';
+import {downloadEvidencePacket,evidenceSnapshot,findingEvidence} from '../../evidence/store.js';
 import {readBlob} from '../../evidence/blobs.js';
 import {reportZip} from '../../evidence/report-zip.js';
+import {reportPacketImages,renderReportPacketImage} from '../../evidence/report-packet-image.js';
 import {findingAssetViews} from "./finding-assets.js";
 import {READABLE_FINDINGS} from "./finding-projection.js";
 // 批次 C6：发现页增强——真资产树 / 导出（md/csv）/ 漏洞深挖。
@@ -301,7 +302,15 @@ export function makeFindingsExportHandler(app: FastifyInstance) {
     const q = req.query as Record<string, string>;
     const format = (q["format"] ?? "md").toLowerCase();
     const scope = q["scope"] ?? "filtered";
-    if (!["md", "md-single", "md-zip", "csv", "json"].includes(format)) {
+    const document = format === "pdf" || format === "docx";
+    const fullReport = q.report_revision !== undefined;
+    if ((fullReport || document) && (
+      (format !== "md-zip" && !document) || scope !== "selected" ||
+      !/^[1-9]\d*$/.test(q.ids ?? "") || !/^[1-9]\d*$/.test(q.report_revision ?? "")
+    )) {
+      return reply.code(400).send({ error: "完整报告需要指定一条发现及其报告版本" });
+    }
+    if (!["md", "md-single", "md-zip", "csv", "json", "pdf", "docx"].includes(format)) {
       return reply.code(400).send({ error: `不支持的 format: ${format}` });
     }
     if (!["filtered", "all", "selected"].includes(scope)) {
@@ -342,8 +351,11 @@ export function makeFindingsExportHandler(app: FastifyInstance) {
       return reply.code(400).send({ error: `一次最多导出 ${exportLimit} 条发现，请缩小筛选范围或勾选要导出的记录。` });
     }
     const currentIDs=rows.rows.filter(r=>Number(r.id)>0).map(r=>Number(r.id));
-    const details=new Map((await db().query('SELECT id,reproduction,report,report_sections,evidence_version,report_evidence_version FROM findings WHERE id=ANY($1::bigint[]) AND finding_readable(id)',[currentIDs])).rows.map(r=>[String(r.id),r]));
-    const imageRows=(await db().query('SELECT finding_id,id,step_id,caption,mime,position,blob_hash FROM finding_step_images WHERE finding_id=ANY($1::bigint[]) ORDER BY finding_id,position,id',[currentIDs])).rows;
+    const details=new Map((await db().query('SELECT id,reproduction,report,report_sections,report_revision,evidence_version,report_evidence_version FROM findings WHERE id=ANY($1::bigint[]) AND finding_readable(id)',[currentIDs])).rows.map(r=>[String(r.id),r]));
+    if (fullReport && !details.has(q.ids!)) return reply.code(404).send({error:"发现不存在或不可访问"});
+    const imageRows=(await db().query<{
+      finding_id:string; id:string; step_id:string|null; caption:string; mime:string; position:number; blob_hash:string;
+    }>('SELECT finding_id,id,step_id,caption,mime,position,blob_hash FROM finding_step_images WHERE finding_id=ANY($1::bigint[]) ORDER BY finding_id,position,id',[currentIDs])).rows;
     const imagesByFinding=new Map<string,typeof imageRows>();for(const image of imageRows){const key=String(image.finding_id),list=imagesByFinding.get(key)??[];list.push(image);imagesByFinding.set(key,list);}
     for(const row of rows.rows)Object.assign(row,details.get(String(row.id)));
     const iso = (v: unknown): string => (v instanceof Date ? v.toISOString() : String(v ?? ""));
@@ -371,8 +383,15 @@ export function makeFindingsExportHandler(app: FastifyInstance) {
       return lines.join("\r\n");
     }
 
-    if (format === "json" || format === "md" || format === "md-zip") {
-      for(const f of rows.rows)f.reproduction=await projectReportReproduction(db(),f.reproduction as Reproduction|null,Number(f.task_id));
+    for(const f of rows.rows)f.reproduction=await projectReportReproduction(db(),f.reproduction as Reproduction|null,Number(f.task_id));
+    if (fullReport) {
+      const f = rows.rows[0]!;
+      const evidence = await findingEvidence(db(),Number(f.id));
+      const proofIDs = evidence.bindings.filter(binding => binding.role === 'proof').map(binding => binding.snapshot.id);
+      const issues = reportEvidenceIssues(f.reproduction as Reproduction|null,proofIDs);
+      if (String(f.report_revision) !== q.report_revision || Number(f.evidence_version) !== evidence.version || !isCompleteReport(f,issues)) {
+        return reply.code(409).send({error:"报告已变化或材料不完整，请刷新后重新导出"});
+      }
     }
     if (format === "json") {
       reply.header("Content-Type", "application/json; charset=utf-8");
@@ -396,7 +415,51 @@ export function makeFindingsExportHandler(app: FastifyInstance) {
       );
     }
 
-    const lines=['# 发现导出',''],files:Array<{name:string;bytes:Buffer}>=[];
+    if (document) {
+      const { prepareReportImage, parseReportDocument } = await import('../../evidence/report-document.js');
+      const f = rows.rows[0]!;
+      const images = imagesByFinding.get(String(f.id)) ?? [];
+      const packets = reportPacketImages(String(f.id),f.reproduction as Reproduction|null);
+      const imagePath = (id: string) => `assets/${id}`;
+      const embedded = new Map<string, Awaited<ReturnType<typeof prepareReportImage>>>();
+      let imageBytes = 0;
+      for (const {image,step} of packets) {
+        const original=await renderReportPacketImage(db(),Number(f.task_id),step);
+        imageBytes+=original.length;
+        if (imageBytes > 120 * 1024 * 1024) {
+          return reply.code(413).send({ error: "报告截图过大，请减少截图后重新导出" });
+        }
+        embedded.set(imagePath(image.id),await prepareReportImage(original));
+      }
+      for (const image of images) {
+        try {
+          const original = await readBlob(db(), String(image.blob_hash));
+          const prepared = await prepareReportImage(original);
+          imageBytes += Math.max(original.length, prepared.bytes.length);
+          embedded.set(imagePath(String(image.id)), prepared);
+        } catch {
+          return reply.code(409).send({ error: "报告截图不可用，请检查附件后重新导出" });
+        }
+        if (imageBytes > 120 * 1024 * 1024) {
+          return reply.code(413).send({ error: "报告截图过大，请减少截图后重新导出" });
+        }
+      }
+      let markdown = assembleReport(f, [...packets.map(entry=>entry.image),...images], imagePath);
+      if ((f.reproduction as Reproduction | null)?.steps.some(step => step.traffic_id && step.packet_state === 'complete')) {
+        markdown += '\n> 完整原始报文可从同一报告的 Markdown ZIP 中获取。\n';
+      }
+      const blocks = parseReportDocument(markdown, embedded);
+      const bytes = format === "pdf"
+        ? await (await import('../../evidence/report-pdf.js')).renderReportPdf(blocks)
+        : await (await import('../../evidence/report-word.js')).renderReportWord(blocks);
+      const type = format === "pdf" ? "application/pdf" : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+      return reply.type(type)
+        .header("Cache-Control", "private, no-store")
+        .header("Content-Disposition", `attachment; filename="finding-${q.ids}-report-${stamp}.${format}"`)
+        .send(bytes);
+    }
+
+    const lines:string[]=rows.rows.length===1?[]:['# 发现导出',''],files:Array<{name:string;bytes:Buffer}>=[];
     let attachmentBytes=0;
     function addAttachment(name:string,bytes:Buffer){
       attachmentBytes+=bytes.length;
@@ -404,12 +467,22 @@ export function makeFindingsExportHandler(app: FastifyInstance) {
       files.push({name,bytes});
     }
     for(const f of rows.rows){
-      const images=imagesByFinding.get(String(f.id))??[];
-      const available:typeof images=[];
-      for(const image of images){
+      if(lines.length)lines.push('---','');
+      const attached=imagesByFinding.get(String(f.id))??[];
+      const packets=reportPacketImages(String(f.id),f.reproduction as Reproduction|null);
+      const images=[...packets.map(entry=>entry.image),...attached];
+      const available:typeof images=packets.map(entry=>entry.image);
+      if(format==='md-zip'){
+        for(const {image,step} of packets) {
+          addAttachment(`assets/${image.id}.png`,await renderReportPacketImage(db(),Number(f.task_id),step));
+        }
+      }
+      for(const image of attached){
         if(format==='md-zip'){
           try{addAttachment('assets/'+image.id+'.'+String(image.mime).split('/')[1],await readBlob(db(),String(image.blob_hash)));available.push(image);}
-          catch(e){if((e as {statusCode?:number}).statusCode===413)throw e;lines.push(`> 截图 ${image.id} 不可用。`);}
+          catch(e){if((e as {statusCode?:number}).statusCode===413)throw e;
+            if(fullReport)return reply.code(409).send({error:"报告截图不可用，请检查附件后重新导出"});
+            lines.push(`> 截图 ${image.id} 不可用。`);}
         }else available.push(image);
       }
       const packetFiles=new Map<string,string>();
@@ -426,9 +499,10 @@ export function makeFindingsExportHandler(app: FastifyInstance) {
         }
       }
       const imageURL=format==='md-zip'?(id:string)=>'assets/'+id+'.'+String(images.find(i=>i.id===id)?.mime).split('/')[1]:undefined;
-      lines.push(assembleReport(f,available as never,imageURL,(id,side)=>packetFiles.get(id+':'+side)),'');
+      lines.push(assembleReport(f,available,imageURL,(id,side)=>packetFiles.get(id+':'+side)),'');
     }
-    if(format==='md-zip')return reply.type('application/zip').header('Content-Disposition',`attachment; filename="findings-export-${stamp}.zip"`).send(reportZip([{name:'report.md',bytes:Buffer.from(lines.join('\n'))},...files]));
+    const filename=fullReport?`finding-${q.ids}-report`:'findings-export';
+    if(format==='md-zip')return reply.type('application/zip').header('Content-Disposition',`attachment; filename="${filename}-${stamp}.zip"`).send(reportZip([{name:'report.md',bytes:Buffer.from(lines.join('\n'))},...files]));
     lines.push('> 离线获取证据附件时，请导出 Markdown ZIP。');
     reply.header("Content-Type", "text/markdown; charset=utf-8");
     reply.header("Content-Disposition", `attachment; filename="findings-export-${stamp}.md"`);

@@ -28,6 +28,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // 以本目录为 schema 与兼容迁移的唯一数据源。
 const humanInputSQL=readFileSync(path.join(__dirname,'sql','human-input.sql'),'utf8');
+const plannerIntentReviewSQL=readFileSync(path.join(__dirname,'sql','planner-intent-reviews.sql'),'utf8');
 const commandGateSQL=readFileSync(path.join(__dirname,'sql','command-gate.sql'),'utf8');
 const schemaSQL = readFileSync(path.join(__dirname, "sql", "schema.sql"), "utf8");
 const dictionariesSQL=readFileSync(path.join(__dirname,'sql','dictionaries.sql'),'utf8');
@@ -239,7 +240,7 @@ export async function openDatabase(): Promise<Database> {
       const ddl = retirementSQL + "\n" + schemaSQL+'\n'+dictionariesSQL+'\n'+streamStorageSQL+'\n'+usageSQL+'\n'+turnReadSQL+'\n'+turnFileChangesSQL+'\n'+taskFileCleanupsSQL+'\n'+usageRollupSQL+'\n'+usageLegacySQL+'\n'+activityRollupSQL+'\n'+toolCallRollupSQL+'\n'+customToolUsageSQL+'\n'+nativeResponseRollupSQL+'\n'+nativeRangeRollupSQL+'\n'+activityOutboxSQL+'\n'+plannerRoundsSQL+'\n'+reproductionSQL+'\n'+graphMaintenanceSQL+'\n'+intentWorkIndexSQL+'\n'+plannerContextDeltasSQL+'\n'+plannerHistorySQL+'\n'+agentHistorySQL+'\n'+graphProjectionSQL+'\n'+assetContextSQL+'\n'+contextSearchSQL+'\n'+goalIntegritySQL+'\n'+resourceUsageSQL+'\n'+findingAmendmentsSQL+'\n'+humanInputSQL+'\n'+commandGateSQL;
       for (let attempt = 0; ; attempt++) {
         try {
-          await client.query(ddl);
+          await client.query(ddl+'\n'+plannerIntentReviewSQL);
           break;
         } catch (err) {
           if (!isDeadlock(err) || attempt >= DEADLOCK_RETRY_DELAYS_MS.length) throw err;

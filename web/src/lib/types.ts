@@ -13,7 +13,21 @@ export interface TaskStorage {
   partial: boolean;
 }
 
+export interface PlannerIntentReview {
+  id: string;
+  blocker: string;
+  next_step: string;
+  created_at: string;
+}
+
+export interface PlannerIntentReviewDecision extends PlannerIntentReview {
+  status: "confirmed" | "dismissed";
+  decided_at: string;
+}
+
 export interface Task {
+  planner_intent_review?: PlannerIntentReview | null;
+  planner_intent_review_history?: PlannerIntentReviewDecision[];
   auto_scenario?: 'breadth'|'depth'|'default'|null;
   target_address?: string;
   report_severities?: ('critical'|'high'|'medium'|'low')[];
@@ -1119,6 +1133,7 @@ export interface TrafficCapture {
 
 export interface TrafficExchange {
   id: string;
+  body_matches?: ("request" | "response")[];
   task_id?: string;
   intent_id?: string;
   ts: string;
@@ -1707,10 +1722,10 @@ export interface EvidenceContentPage { content:string; offset:number; next_offse
 export interface FindingStep {id:string;action:string;request:string;response:string;expected:string;proves:string;traffic_id?:string;source?:"evidence";source_ref?:string;request_source_ref?:string;response_source_ref?:string;verified?:boolean;truncated?:boolean;packet_note?:string;packet_state?:TrafficPacketState|"missing";packet_download?:boolean;response_excerpts?:string[];response_excerpted?:boolean;request_excerpted?:boolean}
 export interface FindingReproduction {entry_point:string;prerequisites:string[];steps:FindingStep[];provenance:string}
 export interface FindingReportSections {description:string;impact:string[];remediation:string[];discovery?:{vulnerability?:string;asset?:string}}
-export interface FindingStepImage {id:string;step_id?:string|null;caption:string;mime:string;position:number}
+export interface FindingStepImage {id:string;step_id?:string|null;caption:string;mime:string;position:number;generated?:boolean}
 export interface FindingTrafficItem {id:string;url:string;method:string;status:number;captured_at:number;capture:TrafficCapture}
 export interface FindingTrafficBinding {snapshot_id:string;role:string;note:string;snapshot:FindingTrafficItem}
-export interface FindingReproductionDetail {reproduction:FindingReproduction|null;report_sections:FindingReportSections|null;report_revision:number;evidence_version:number;markdown:string;images:FindingStepImage[];report_issues?:Array<{step_id:string|null;reason:string}>;traffic?:FindingTrafficBinding[];job?:{id:number;conversation_id:number;status?:string;error?:string}}
+export interface FindingReproductionDetail {report_complete:boolean;reproduction:FindingReproduction|null;report_sections:FindingReportSections|null;report_revision:number;evidence_version:number;markdown:string;images:FindingStepImage[];report_issues?:Array<{step_id:string|null;reason:string}>;traffic?:FindingTrafficBinding[];job?:{id:string|number;conversation_id:number;status?:string;error?:string}}
 
 export type WebSearchSource = "deepseek" | "exa" | "brave" | "tavily" | "bocha" | "jina" | "searxng" | "duckduckgo";
 export type WebSearchSelection = WebSearchSource | "auto";

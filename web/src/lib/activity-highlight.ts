@@ -1,5 +1,5 @@
 // CSS Highlights style ranges without altering React's text nodes or copy data.
-export function highlightActivity(root: HTMLElement, query: string): { ranges: Range[]; clear: () => void } {
+export function highlightActivity(root: HTMLElement, query: string, name = "activity-search", limit = Infinity): { ranges: Range[]; clear: () => void } {
   const registry = (CSS as unknown as { highlights?: Map<string, unknown> }).highlights;
   const HighlightClass = (globalThis as unknown as { Highlight?: new () => { add: (range: Range) => void } }).Highlight;
   const ranges: Range[] = [];
@@ -7,6 +7,7 @@ export function highlightActivity(root: HTMLElement, query: string): { ranges: R
   if (needle) {
     const bodies = root.querySelectorAll<HTMLElement>("[data-search-body]");
     for (const body of bodies.length ? bodies : [root]) {
+      const first = ranges.length;
       const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
       const nodes: Text[] = [];
       let text = "";
@@ -56,6 +57,7 @@ export function highlightActivity(root: HTMLElement, query: string): { ranges: R
         range.setStart(nodes[from], start - offsets[from]);
         range.setEnd(nodes[to], finish - offsets[to]);
         ranges.push(range);
+        if (ranges.length - first >= limit) break;
       }
     }
   }
@@ -63,12 +65,12 @@ export function highlightActivity(root: HTMLElement, query: string): { ranges: R
   const value = HighlightClass ? new HighlightClass() : undefined;
   if (registry && value && ranges.length) {
     for (const range of ranges) value.add(range);
-    registry.set("activity-search", value);
+    registry.set(name, value);
   }
   return {
     ranges,
     clear: () => {
-      if (registry && registry.get("activity-search") === value) registry.delete("activity-search");
+      if (registry && registry.get(name) === value) registry.delete(name);
     },
   };
 }

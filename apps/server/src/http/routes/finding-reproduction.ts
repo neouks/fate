@@ -1,9 +1,11 @@
 import {randomUUID,createHash} from 'node:crypto';
 import type {FastifyInstance} from 'fastify';
 import {cleanupOrphanBlobs,putBlob,readBlob} from '../../evidence/blobs.js';
-import {assembleReport,reportEvidenceIssues,projectReportReproduction,type Reproduction} from '../../evidence/reproduction.js';
+import {assembleReport,isCompleteReport,reportEvidenceIssues,projectReportReproduction,type Reproduction} from '../../evidence/reproduction.js';
 import {reportSectionIssues} from '../../evidence/report-sections.js';
 import {findingEvidence,unbindEvidence} from '../../evidence/store.js';
+import {reportPacketImages,renderReportPacketImage} from '../../evidence/report-packet-image.js';
+import {hasHttpPacket} from '../../evidence/report-http.js';
 const error=(m:string,statusCode=400)=>Object.assign(new Error(m),{statusCode});
 
 export function reportJobState(job:Record<string,unknown>|undefined,finding:Record<string,unknown>,issues=reportEvidenceIssues(finding.reproduction as Reproduction|null)){
@@ -33,14 +35,16 @@ export function registerFindingReproductionRoutes(app:FastifyInstance){
  };
  app.get(base+'/reproduction',async req=>{
   const f=await owner((req.params as {id:string}).id,(req.query as {context_task?:string}).context_task);
-  const images=(await db.query('SELECT id,step_id,mime,caption,position FROM finding_step_images WHERE finding_id=$1 ORDER BY position,id',[f.id])).rows;
+  const attached=(await db.query('SELECT id,step_id,mime,caption,position FROM finding_step_images WHERE finding_id=$1 ORDER BY position,id',[f.id])).rows;
   const traffic=await findingEvidence(db,Number(f.id));
   const reproduction=await projectReportReproduction(db,f.reproduction as Reproduction|null,Number(f.task_id));
+  const images=[...reportPacketImages(String(f.id),reproduction).map(entry=>entry.image),...attached];
   const report_issues=reportEvidenceIssues(reproduction,traffic.bindings.filter(binding=>binding.role==='proof').map(binding=>binding.snapshot.id));
   const job=reportJobState((await db.query(`SELECT j.id,j.conversation_id,j.created_at,j.report_revision,j.evidence_version,
    j.receipt_required,j.saved_report_revision,j.saved_evidence_version,r.status,r.error
    FROM finding_report_jobs j LEFT JOIN conversation_runs r ON r.id=j.run_id WHERE j.finding_id=$1 ORDER BY j.id DESC LIMIT 1`,[f.id])).rows[0],f,report_issues);
   return {reproduction,report_sections:f.report_sections,report_revision:Number(f.report_revision),evidence_version:Number(f.evidence_version),images,job,report_issues,traffic:traffic.bindings,
+   report_complete:isCompleteReport(f,report_issues),
    markdown:assembleReport({...f,reproduction,report_evidence_issues:report_issues},images as never)};
  });
  app.delete(base+'/traffic-bindings/:traffic',async req=>{
@@ -58,7 +62,7 @@ export function registerFindingReproductionRoutes(app:FastifyInstance){
    const triggered=(await tx.query(`SELECT r.id,r.conversation_id FROM conversation_runs r JOIN conversations c ON c.id=r.conversation_id WHERE c.agent_key='reporter' AND r.status IN ('queued','running') AND EXISTS(SELECT 1 FROM agent_trigger_events e WHERE e.event_key=ANY(r.event_keys) AND e.kind='finding' AND (e.payload->>'finding_id')::bigint=$1) ORDER BY r.id LIMIT 1`,[f.id])).rows[0];
    if(triggered)return (await tx.query('INSERT INTO finding_report_jobs(finding_id,conversation_id,run_id,evidence_version,report_revision) VALUES($1,$2,$3,$4,$5) ON CONFLICT(finding_id,run_id) DO UPDATE SET finding_id=EXCLUDED.finding_id RETURNING *',[f.id,triggered.conversation_id,triggered.id,f.evidence_version,f.report_revision])).rows[0]!;
    const c=await app.engine.conversations.create('reporter',`整理漏洞 #${f.id}`,null,Number(f.task_id),tx);
-   const run=await app.engine.conversations.enqueue(Number(c.id),`请读取漏洞 #${f.id}，依据已保存的证据用通俗中文整理并保存精简报告。`,[],randomUUID(),tx);
+   const run=await app.engine.conversations.enqueue(Number(c.id),`请仅依据漏洞 #${f.id} 已保存的材料，用简明中文整理并保存完整报告。材料不足时如实说明，禁止发起新操作。`,[],randomUUID(),tx);
    return (await tx.query('INSERT INTO finding_report_jobs(finding_id,conversation_id,run_id,evidence_version,report_revision) VALUES($1,$2,$3,$4,$5) RETURNING *',[f.id,c.id,run.run_id,f.evidence_version,f.report_revision])).rows[0]!;
   });if(typeof app.engine.conversations.pump==='function')void app.engine.conversations.pump().catch(()=>{});return reply.code(202).send(job);
  });
@@ -78,7 +82,17 @@ export function registerFindingReproductionRoutes(app:FastifyInstance){
   }catch(e){await cleanupOrphanBlobs(db,[hash]);throw e;}
  });
  app.get(base+'/images/:image',async(req,reply)=>{
-  const p=req.params as {id:string;image:string};await owner(p.id,(req.query as {context_task?:string}).context_task);
+  const p=req.params as {id:string;image:string};
+  const f=await owner(p.id,(req.query as {context_task?:string}).context_task);
+  const prefix=`packet-${f.id}-`;
+  if(p.image.startsWith(prefix)){
+   const number=p.image.slice(prefix.length);
+   const step=/^[1-9]\d*$/.test(number)?(f.reproduction as Reproduction|null)?.steps[Number(number)-1]:undefined;
+   if(!step||(!step.traffic_id&&(!step.verified||!hasHttpPacket(step.request,step.response))))throw error('图片不存在',404);
+   const bytes=await renderReportPacketImage(db,Number(f.task_id),step);
+   return reply.type('image/png').header('X-Content-Type-Options','nosniff').header('Cache-Control','private, no-store').send(bytes);
+  }
+  if(p.image.startsWith('packet-'))throw error('图片不存在',404);
   const img=(await db.query('SELECT * FROM finding_step_images WHERE finding_id=$1 AND id=$2',[p.id,p.image])).rows[0];if(!img)throw error('图片不存在',404);
   return reply.type(String(img.mime)).header('X-Content-Type-Options','nosniff').header('Cache-Control','private, no-store').send(await readBlob(db,String(img.blob_hash)));
  });

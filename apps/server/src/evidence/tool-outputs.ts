@@ -8,7 +8,7 @@ export function outputPage(id:string,body:string,offset=0){
  return {ref:`output:${id}`,read:{items:[{ref:`output:${id}`,offset:page.offset}]},output_ref:id,format:'json',offset_unit:'utf16',...page,
   hint:'content 为 JSON 原文片段；用 context_get 的 ref 和 next_offset（传入 offset）续读。'};
 }
-async function authorizationFingerprint(db:Database,taskID:number){
+export async function authorizationFingerprint(db:Database,taskID:number){
  const owners=[taskID,...(await db.query('SELECT source_task_id FROM task_relations WHERE task_id=$1 ORDER BY source_task_id',[taskID])).rows.map(r=>Number(r.source_task_id))];
  const tasks=(await db.query('SELECT id,deleted_at FROM tasks WHERE id=ANY($1::bigint[]) ORDER BY id',[owners])).rows;
  return createHash('sha256').update(JSON.stringify([tasks])).digest('hex');

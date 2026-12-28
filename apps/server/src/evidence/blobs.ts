@@ -78,10 +78,12 @@ export async function readBlobRange(db:Database,hash:string,offset:number,limit:
  return {bytes,total,start};
 }
 /** Search decoded text in bounded windows, including UTF-8 and query boundaries. */
-export async function blobContains(db:Database,hash:string,query:string){
- const needle=query.toLocaleLowerCase(),decoder=new TextDecoder();let offset=0,tail='';
- for(;;){const page=await readBlobRange(db,hash,offset,BLOB_BLOCK),next=page.start+page.bytes.length;
-  const text=tail+decoder.decode(page.bytes,{stream:next<page.total}).toLocaleLowerCase();
+export async function blobContains(db:Database,hash:string,query:string,signal?:AbortSignal){
+ const needle=query.toLowerCase(),decoder=new TextDecoder();let offset=0,tail='';
+ for(;;){
+  signal?.throwIfAborted();
+  const page=await readBlobRange(db,hash,offset,BLOB_BLOCK),next=page.start+page.bytes.length;
+  const text=tail+decoder.decode(page.bytes,{stream:next<page.total}).toLowerCase();
   if(text.includes(needle))return true;if(next>=page.total||next<=offset)return false;
   tail=needle.length>1?text.slice(1-needle.length):'';offset=next;
  }

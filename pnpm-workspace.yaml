@@ -12,6 +12,8 @@ allowBuilds:
   # ssh2 has a pure JavaScript fallback for its optional native optimizations.
   cpu-features: false
   ssh2: false
+  # Sharp uses the prebuilt binary packages for each supported platform.
+  sharp: false
 
 minimumReleaseAgeExclude:
   - '@earendil-works/pi-agent-core@1.11.0'

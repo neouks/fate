@@ -117,7 +117,7 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
   const r = await entryAwareFetch(`/api${path}`, {
     ...init,
     headers: {
-      ...(init?.body ? { "Content-Type": "application/json" } : {}),
+      ...(init?.body && !(init.body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
       ...(token ? { "X-Fate-Token": token } : {}),
       ...(init?.headers as Record<string, string> | undefined),
     },
@@ -194,7 +194,7 @@ export const api = {
   deleteTaskFile:(task:string,ref:string,version:string)=>del<{deleted:boolean}>(`/tasks/${task}/files`,{ref,version}),
   previewTaskFileCleanup:(task:string)=>post<import('./types').TaskFileCleanupPreview>(`/tasks/${task}/files/cleanup/preview`),
   runTaskFileCleanup:(task:string,snapshot:string)=>post<import('./types').TaskFileCleanupResult>(`/tasks/${task}/files/cleanup`,{snapshot}),
-  taskTraffic:(task:string,filters:Record<string,string>)=>get<TrafficResp>(`/traffic?${new URLSearchParams({...filters,task})}`),
+  taskTraffic:(task:string,filters:Record<string,string>,signal?:AbortSignal)=>get<TrafficResp>(`/traffic?${new URLSearchParams({...filters,task})}`,{signal}),
   trafficBody:(task:string,id:string,side:'request'|'response',offset=0)=>get<import('./types').EvidenceContentPage>(`/traffic/exchange/${encodeURIComponent(id)}/body?${new URLSearchParams({task,side,offset:String(offset)})}`),
   trafficPacket:(task:string|undefined,id:string,side:'request'|'response',offset:number,signal:AbortSignal)=>{
     const query=new URLSearchParams({side,format:'packet',offset:String(offset)});
@@ -228,6 +228,8 @@ export const api = {
     get<Record<string, TaskStorage>>(`/tasks/storage?ids=${ids.join(",")}`, { signal }),
   taskSummary:()=>get<{total:number;by_status:Record<string,number>}>("/tasks/summary"),
   task: (id: string) => get<Task>(`/tasks/${encodeURIComponent(id)}`),
+  decidePlannerIntentReview: (task: string, proposal: string, decision: "confirmed" | "dismissed") =>
+    post<{ status: typeof decision }>(`/tasks/${encodeURIComponent(task)}/planner-intent-review/${encodeURIComponent(proposal)}`, { decision }),
   createTask: (input: {
     autoScenario?: 'breadth'|'depth'|'default';
     targetAddress?: string;
@@ -565,14 +567,17 @@ export const api = {
   // exportFindings 触发发现页导出并下载文件。scope=selected 时传 ids(finding_id 列表);
   // scope=filtered 时传当前筛选(沿用 FindingQuery 的筛选字段);scope=all 忽略筛选。
   exportFindings: async (opts: {
-    format: "md-single" | "md-zip" | "csv" | "json";
+    format: "md-single" | "md-zip" | "csv" | "json" | "pdf" | "docx";
     scope: "filtered" | "all" | "selected";
     filters?: Omit<FindingQuery, "page" | "pageSize">;
     ids?: string[];
     contextTask?: string;
     ownership?: "all" | "current" | "inherited";
+    reportRevision?: number;
+    signal?: AbortSignal;
   }) => {
     const p = new URLSearchParams({ format: opts.format, scope: opts.scope });
+    if (opts.reportRevision !== undefined) p.set("report_revision", String(opts.reportRevision));
     if (opts.contextTask) {
       p.set("context_task", opts.contextTask);
       if (opts.ownership) p.set("ownership", opts.ownership);
@@ -585,6 +590,7 @@ export const api = {
     }
     const token = getToken();
     const r = await entryAwareFetch(`/api/exploration/findings/export?${p.toString()}`, {
+      signal: opts.signal,
       headers: token ? { "X-Fate-Token": token } : {},
     });
     if (!r.ok) {
@@ -592,6 +598,7 @@ export const api = {
       throw new Error(typeof body?.error === "string" ? body.error : `HTTP ${r.status}`);
     }
     const blob = await r.blob();
+    opts.signal?.throwIfAborted();
     // 文件名优先取后端 Content-Disposition,取不到则用默认名。
     const disp = r.headers.get("Content-Disposition") ?? "";
     const m = disp.match(/filename="?([^"]+)"?/);

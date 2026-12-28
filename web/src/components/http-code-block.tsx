@@ -29,7 +29,7 @@ function StartLine({ line }: { line: string }) {
     );
   }
 
-  const request = /^([A-Z]+)(\s+)(\S+)(\s+)(HTTP\/\S+)$/.exec(line);
+  const request = /^([A-Z][A-Z0-9-]*)(\s+)(\S+)(\s+)(HTTP\/\S+)$/.exec(line);
   if (request) {
     return (
       <>
@@ -59,7 +59,7 @@ function HeaderLine({ line }: { line: string }) {
 
 function JsonBody({ body }: { body: string }) {
   const parts: React.ReactNode[] = [];
-  const tokens = /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+  const tokens = /("(?:\\.|[^"\\])*(?:"|$))(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
   let cursor = 0;
   for (const match of body.matchAll(tokens)) {
     const index = match.index ?? 0;
@@ -111,14 +111,40 @@ function HighlightedBody({ body, format }: { body: string; format: BodyFormat })
   return body;
 }
 
+function packetLines(value: string) {
+  const lines = value.replaceAll("\r\n", "\n").split("\n");
+  const separator = lines.indexOf("");
+  const bodyFormat = detectBodyFormat(separator >= 0 ? lines.slice(separator + 1).join("\n") : "");
+  return { lines, separator, bodyFormat };
+}
+
+function renderPacketLine(line: string, index: number, separator: number, format: BodyFormat) {
+  if (index === 0) return <StartLine line={line} />;
+  if (separator < 0 || index < separator) return <HeaderLine line={line} />;
+  if (index === separator) return null;
+  return <HighlightedBody body={line} format={format} />;
+}
+
+export const HttpPacketText = React.memo(function HttpPacketText({ raw }: { raw: string }) {
+  const { lines, separator, bodyFormat } = packetLines(raw);
+  return (
+    <code>
+      {lines.map((line, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: Raw packet lines can repeat and have no persistent ID.
+        <React.Fragment key={`${index}-${line}`}>
+          {index > 0 ? "\n" : null}
+          {renderPacketLine(line, index, separator, bodyFormat)}
+        </React.Fragment>
+      ))}
+    </code>
+  );
+});
+
 export function HttpCodeBlock({ raw }: { raw: string }) {
   const [wrapLines, setWrapLines] = React.useState(true);
   const [copied, setCopied] = React.useState(false);
   const value = raw || "（空）";
-  const lines = value.replaceAll("\r\n", "\n").split("\n");
-  const separator = lines.indexOf("");
-  const body = separator >= 0 ? lines.slice(separator + 1).join("\n") : "";
-  const bodyFormat = detectBodyFormat(body);
+  const { lines, separator, bodyFormat } = packetLines(value);
 
   React.useEffect(() => {
     if (!copied) return;
@@ -133,13 +159,6 @@ export function HttpCodeBlock({ raw }: { raw: string }) {
       return;
     }
     toast.error("复制失败，请使用 Ctrl/Cmd+A 后复制");
-  };
-
-  const renderLine = (line: string, index: number) => {
-    if (index === 0) return <StartLine line={line} />;
-    if (separator < 0 || index < separator) return <HeaderLine line={line} />;
-    if (index === separator) return null;
-    return <HighlightedBody body={line} format={bodyFormat} />;
   };
 
   return (
@@ -206,7 +225,7 @@ export function HttpCodeBlock({ raw }: { raw: string }) {
                 wrapLines ? "break-words whitespace-pre-wrap" : "whitespace-pre",
               )}
             >
-              {renderLine(line, index)}
+              {renderPacketLine(line, index, separator, bodyFormat)}
             </code>
           </div>
         ))}

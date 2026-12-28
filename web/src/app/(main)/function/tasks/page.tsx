@@ -9,6 +9,7 @@ import * as React from "react";
 
 import Link from "next/link";
 import { openTaskLauncher } from "@/components/task-launcher-host";
+import { TaskLogExportButton } from "./detail/task-log-export";
 
 import {
   DndContext,
@@ -1307,6 +1308,7 @@ const TaskRow = React.memo(function TaskRow({
           </Button>
           <TaskControlButton task={task} onControl={onControl} />
           <TaskPinAction task={task} onTogglePinned={onTogglePinned} />
+          <TaskLogExportButton task={task} iconOnly />
           <TaskArchiveAction task={task} onArchive={onArchive} />
           <DeleteTaskDialog task={task} onDelete={onDelete} />
         </div>

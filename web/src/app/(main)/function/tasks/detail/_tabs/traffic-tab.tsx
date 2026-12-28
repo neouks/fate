@@ -4,12 +4,14 @@ import Link from "next/link";
 import { RefreshCw, Search, Globe, ChevronRight, X, Copy, Network, Filter } from "lucide-react";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { highlightActivity } from "@/lib/activity-highlight";
 import { appendEvidencePage, type EvidenceText } from "@/lib/evidence-pages";
 import type { TrafficExchange, TrafficResp, TrafficDetail, TrafficHost } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
-import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { TablePagination } from "@/components/table-pagination";
@@ -139,6 +141,7 @@ function TaskNetwork({ taskId }: { taskId: string }) {
     [error, setError] = React.useState("");
   const [q, setQ] = React.useState(""),
     [bodyQuery, setBodyQuery] = React.useState(""),
+    [bodyScope, setBodyScope] = React.useState("both"),
     [method, setMethod] = React.useState(""),
     [status, setStatus] = React.useState(""),
     [statusClass, setStatusClass] = React.useState(""),
@@ -154,6 +157,8 @@ function TaskNetwork({ taskId }: { taskId: string }) {
     [reading, setReading] = React.useState<Partial<Record<Side, boolean>>>({}),
     [bodyErrors, setBodyErrors] = React.useState<Partial<Record<Side, string>>>({});
   const selectedRef = React.useRef<string | null>(null),
+    payloads = React.useRef<HTMLDivElement>(null),
+    bodyInput = React.useRef<HTMLInputElement>(null),
     epoch = React.useRef(0),
     tokens = React.useRef({ request: 0, response: 0 });
   React.useEffect(() => {
@@ -173,8 +178,10 @@ function TaskNetwork({ taskId }: { taskId: string }) {
       live = false;
     };
   }, [taskId, revision]);
+  const keyword = bodyQuery.trim();
   React.useEffect(() => {
     let live = true;
+    const controller = new AbortController();
     setLoading(true);
     const timer = setTimeout(() => {
       void api
@@ -182,13 +189,13 @@ function TaskNetwork({ taskId }: { taskId: string }) {
           page: String(page - 1),
           size: String(size),
           q,
-          body: bodyQuery,
+          ...(keyword ? { body: keyword, body_scope: bodyScope } : {}),
           ...(host ? { host } : {}),
           ...(path ? { path_exact: path } : {}),
           ...(method ? { method } : {}),
           ...(status ? { status } : {}),
           ...(statusClass ? { status_class: statusClass } : {}),
-        })
+        }, controller.signal)
         .then((r) => {
           if (live) {
             setData(r);
@@ -207,9 +214,15 @@ function TaskNetwork({ taskId }: { taskId: string }) {
     }, 200);
     return () => {
       live = false;
+      controller.abort();
       clearTimeout(timer);
     };
-  }, [taskId, page, size, q, bodyQuery, host, path, method, status, statusClass, revision]);
+  }, [taskId, page, size, q, keyword, bodyScope, host, path, method, status, statusClass, revision]);
+  React.useEffect(() => {
+    if (!payloads.current || !keyword || !selected?.body_matches?.length) return;
+    // Bound the number of DOM ranges per side, even for a one-character query.
+    return highlightActivity(payloads.current, keyword, "traffic-search", 500).clear;
+  }, [keyword, selected, bodies]);
   React.useEffect(
     () => () => {
       epoch.current++;
@@ -323,17 +336,58 @@ function TaskNetwork({ taskId }: { taskId: string }) {
               {data && !loading ? `${data.total ?? 0} 条请求` : "加载中…"}
             </span>
           </div>
-          <InputGroup>
-            <InputGroupAddon>
-              <Search />
-            </InputGroupAddon>
-            <InputGroupInput
-              aria-label="搜索流量 URL"
-              placeholder="筛选 URL 或路径…"
-              value={q}
-              onChange={(e) => filter(() => setQ(e.target.value))}
-            />
-          </InputGroup>
+          <div className="flex flex-wrap gap-2">
+            <InputGroup className="flex-1 basis-48">
+              <InputGroupAddon>
+                <Search />
+              </InputGroupAddon>
+              <InputGroupInput
+                aria-label="搜索流量 URL"
+                placeholder="筛选 URL 或路径…"
+                value={q}
+                onChange={(e) => filter(() => setQ(e.target.value))}
+              />
+            </InputGroup>
+            <InputGroup className="flex-1 basis-64">
+              <InputGroupAddon>
+                <Select value={bodyScope} onValueChange={(v) => filter(() => setBodyScope(v))}>
+                  <SelectTrigger size="sm" aria-label="正文搜索范围" className="border-0 px-1 shadow-none">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value="both">全部正文</SelectItem>
+                      <SelectItem value="request">请求正文</SelectItem>
+                      <SelectItem value="response">响应正文</SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </InputGroupAddon>
+              <InputGroupInput
+                ref={bodyInput}
+                aria-label="搜索流量正文关键词"
+                placeholder="搜索正文关键词…"
+                value={bodyQuery}
+                onChange={(e) => filter(() => setBodyQuery(e.target.value))}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && !e.nativeEvent.isComposing && bodyQuery) {
+                    e.stopPropagation();
+                    filter(() => setBodyQuery(""));
+                  }
+                }}
+              />
+              {bodyQuery && (
+                <InputGroupAddon align="inline-end">
+                  <InputGroupButton size="icon-xs" aria-label="清空正文搜索" onClick={() => {
+                    filter(() => setBodyQuery(""));
+                    bodyInput.current?.focus();
+                  }}>
+                    <X />
+                  </InputGroupButton>
+                </InputGroupAddon>
+              )}
+            </InputGroup>
+          </div>
           <div className="network-filters">
             <ToggleGroup
               type="single"
@@ -390,13 +444,6 @@ function TaskNetwork({ taskId }: { taskId: string }) {
                   })
                 }
               />
-              <Input
-                className="min-w-40 flex-1"
-                aria-label="搜索响应正文"
-                placeholder="搜索响应正文"
-                value={bodyQuery}
-                onChange={(e) => filter(() => setBodyQuery(e.target.value))}
-              />
             </div>
           )}
         </header>
@@ -419,7 +466,7 @@ function TaskNetwork({ taskId }: { taskId: string }) {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {data?.exchanges?.map((row, i) => (
+              {!loading && data?.exchanges?.map((row, i) => (
                 <TableRow
                   key={row.id}
                   className="network-row"
@@ -443,6 +490,11 @@ function TaskNetwork({ taskId }: { taskId: string }) {
                       }}
                     >
                       <span className="truncate font-mono">{row.url.replace(/^https?:\/\//, "")}</span>
+                      {row.body_matches?.length && (
+                        <Badge variant="secondary" className="ml-auto shrink-0">
+                          {row.body_matches.length === 2 ? "请求和响应" : row.body_matches[0] === "request" ? "请求" : "响应"}
+                        </Badge>
+                      )}
                     </Button>
                   </TableCell>
                   <TableCell className="network-status" data-class={Math.floor(row.status / 100)}>
@@ -456,10 +508,10 @@ function TaskNetwork({ taskId }: { taskId: string }) {
               ))}
             </TableBody>
           </Table>
-          {!data?.exchanges?.length && !error && (
+          {(loading || !data?.exchanges?.length) && !error && (
             <WorkspaceEmpty
               title={loading ? "正在加载请求…" : "没有匹配的请求"}
-              description="这里只显示实际录制的流量。"
+              description={keyword ? "仅搜索已采集的请求或响应正文，不区分大小写。" : "这里只显示实际录制的流量。"}
             />
           )}
         </div>
@@ -492,11 +544,12 @@ function TaskNetwork({ taskId }: { taskId: string }) {
               </Button>
             </header>
             {detailError && <WorkspaceError error={detailError} onRetry={() => select(selected)} />}
-            <div className="network-payloads">
+            <div className="network-payloads" ref={payloads}>
               {(["request", "response"] as const).map((which) => (
                 <article className="network-payload" key={which}>
                   <header>
                     <span>{which === "request" ? "请求" : "响应"}</span>
+                    {selected.body_matches?.includes(which) && <Badge variant="secondary">正文匹配</Badge>}
                     {detail?.capture && detail.capture[which] !== "complete" && (
                       <span className="text-xs text-muted-foreground">{detail.capture[which] === "truncated" ? "采集不完整" : "完整性未确认"}</span>
                     )}
@@ -523,7 +576,9 @@ function TaskNetwork({ taskId }: { taskId: string }) {
                   <pre>
                     {(which === "request" ? detail?.request_head ?? detail?.req : detail?.response_head ?? detail?.resp)?.split("\r\n\r\n")[0] ?? "正在读取头部…"}
                     {"\n\n"}
-                    {bodies[which]?.text ?? (reading[which] ? "正在读取正文…" : "")}
+                    <span data-search-body={selected.body_matches?.includes(which) ? "" : undefined}>
+                      {bodies[which]?.text ?? (reading[which] ? "正在读取正文…" : "")}
+                    </span>
                   </pre>
                   {bodies[which]?.page.truncated && (
                     <Button

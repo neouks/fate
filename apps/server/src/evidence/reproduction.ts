@@ -7,8 +7,9 @@ import {readBlob,readBlobRange} from './blobs.js';
 import {authorizeEvidence} from './authorization.js';
 import {bindEvidence,evidenceSnapshot} from './store.js';
 import {hasChunkedTransfer,packetHead,packetMetadata} from './packets.js';
-import {DISCOVERY_LABELS,type ReportSections} from './report-sections.js';
+import {DISCOVERY_LABELS,reportSectionIssues,type ReportSections} from './report-sections.js';
 import {ToolResultError} from '../tools/errors.js';
+import {hasHttpPacket} from './report-http.js';
 export type ReportPacketState='complete'|'missing'|'truncated'|'unverified';
 export interface ReproStep {id:string;action:string;request:string;response:string;expected:string;proves:string;traffic_id?:string;source?:'evidence';source_ref?:string;request_source_ref?:string;response_source_ref?:string;verified?:boolean;truncated?:boolean;packet_note?:string;packet_state?:ReportPacketState;packet_download?:boolean;response_excerpts?:string[];response_excerpted?:boolean;request_excerpted?:boolean;}
 export interface Reproduction {entry_point:string;prerequisites:string[];steps:ReproStep[];provenance:string;}
@@ -235,11 +236,22 @@ export function reportEvidenceIssues(repro:Reproduction|null|undefined,proofIDs:
  return issues;
 }
 
+export function isCompleteReport(f:Record<string,unknown>,issues:ReturnType<typeof reportEvidenceIssues>){
+ const sections=f.report_sections as ReportSections|null;
+ return Number(f.report_revision)>0 && f.report_evidence_version!=null &&
+  Number(f.report_evidence_version)===Number(f.evidence_version) && issues.length===0 &&
+  Boolean(sections?.remediation?.length) && reportSectionIssues(sections).length===0;
+}
+
 function fence(value:string,http=false){
  let length=3;
  for(const match of value.matchAll(/`+/g))length=Math.max(length,match[0].length+1);
  const marks='`'.repeat(length);
  return marks+(http?'http':'')+'\n'+value+'\n'+marks;
+}
+function reportImageMarkdown(caption: string, url: string) {
+ const alt = caption.replace(/\\/g, '\\\\').replace(/[\[\]\r\n]/g, ' ');
+ return `![${alt}](${url})`;
 }
 /** One deterministic assembler for the UI's report text and every export. */
 export function assembleReport(f:Record<string,unknown>,images:Array<{id:string;step_id?:string|null;caption:string;mime:string}>=[],imageURL=(id:string)=>`/api/exploration/findings/${f.id}/images/${id}`,packetURL?:(id:string,side:'request'|'response')=>string|undefined){
@@ -252,25 +264,31 @@ export function assembleReport(f:Record<string,unknown>,images:Array<{id:string;
   const value=sections?.discovery?.[key];
   if(value?.trim())out.push(`## ${DISCOVERY_LABELS[key]}`,value,'');
  }
- if(r){out.push('## 复现步骤',`入口：${r.entry_point||'未记录'}`,'',...r.prerequisites.map(p=>`- ${p}`),'');
+ if(r){out.push('## 复现步骤','',`**入口**　${r.entry_point||'未记录'}`,'');
+ if(r.prerequisites.length)out.push('**前置条件**','',...r.prerequisites.map(p=>`- ${p}`),'');
  for(const [i,s]of r.steps.entries()){
-  out.push(`${i+1}. ${s.action||'验证'}`,'',...[s.expected,s.proves].filter(Boolean),'');
+  if(i>0)out.push('---','');
+  out.push(`### 步骤 ${i+1}`,'',s.action||'验证','');
+  if(s.expected)out.push('**预期结果**','',s.expected,'');
+  if(s.proves)out.push('> **结论**','> ',...s.proves.split(/\r?\n/).map(line=>'> '+line),'');
   if(!s.verified)out.push('> Worker 提交的过程；尚未关联可核对的原始证据。','');
   const issue=evidenceIssues.find(item=>item.step_id===s.id);
   if(issue)out.push('> '+issue.reason,'');
   else if(s.packet_note)out.push('> '+s.packet_note,'');
   const partial=s.truncated||Boolean(issue)||s.packet_download;
-  if(s.request)out.push((s.truncated||Boolean(issue)||(s.request_excerpted??s.packet_download))?'请求 / 命令（已保存部分）：':'请求 / 命令：',fence(s.request,Boolean(s.traffic_id)),'');else out.push('缺少原始请求 / 命令。','');
-  if(s.response)out.push(s.response_excerpted?'响应 / 输出（正文节选）：':partial?'响应 / 输出（已保存部分）：':'响应 / 输出：',fence(s.response,Boolean(s.traffic_id)),'');else out.push('缺少原始响应 / 输出。','');
+  const http=Boolean(s.traffic_id)||hasHttpPacket(s.request,s.response);
+  if(s.request)out.push((s.truncated||Boolean(issue)||(s.request_excerpted??s.packet_download))?'**请求 / 命令（已保存部分）**':'**请求 / 命令**','',fence(s.request,http),'');else out.push('缺少原始请求 / 命令。','');
+  if(s.response)out.push(s.response_excerpted?'**响应 / 输出（正文节选）**':partial?'**响应 / 输出（已保存部分）**':'**响应 / 输出**','',fence(s.response,http),'');else out.push('缺少原始响应 / 输出。','');
   if(s.traffic_id&&s.verified&&packetURL){
    const requestURL=packetURL(s.traffic_id,'request'),responseURL=packetURL(s.traffic_id,'response');
    if(requestURL&&responseURL)out.push('[请求报文]('+requestURL+') · [响应报文]('+responseURL+')','');
   }
-  for(const img of images.filter(im=>im.step_id===s.id))out.push(`![${img.caption.replace(/[\[\]\n]/g,' ')}](${imageURL(img.id)})`,'');
+  for(const img of images.filter(im=>im.step_id===s.id))out.push(reportImageMarkdown(img.caption,imageURL(img.id)),'');
  }
  if(!sections?.discovery&&r.provenance)out.push('## 发现来源',r.provenance,'');
  }
- const extra=images.filter(im=>!im.step_id||!r?.steps.some(s=>s.id===im.step_id));if(extra.length)out.push('## 补充证据',...extra.flatMap(img=>[`![${img.caption.replace(/[\[\]\n]/g,' ')}](${imageURL(img.id)})`,'']));
+ const extra=images.filter(im=>!im.step_id||!r?.steps.some(s=>s.id===im.step_id));
+ if(extra.length)out.push('## 补充证据',...extra.flatMap(img=>[reportImageMarkdown(img.caption,imageURL(img.id)),'']));
  if(sections?.impact.length)out.push('## 具体影响',...sections.impact.map(s=>`- ${s}`),'');
  if(sections?.remediation.length)out.push('## 修复建议',...sections.remediation.map(s=>`- ${s}`),'');
  if(!sections&&f.report)out.push('## 详细报告',String(f.report),'');

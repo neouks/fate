@@ -16,6 +16,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
 export type LibraryTemplate = {
   id: number; name: string; created_at: string; updated_at: string; values: Record<string, string>;
 };
@@ -35,7 +36,7 @@ const latestFirst = (a: LibraryTemplate, b: LibraryTemplate) =>
 const templateRowClass = "h-auto min-h-16 w-full justify-start gap-3 rounded-none px-4 py-3 text-left sm:px-5 focus-visible:ring-inset";
 
 /** Shared task/prompt template manager: content is copied into the caller's draft. */
-export function TemplateLibrary({ title, description, applyDescription, fields, storage, currentValues, onApply, disabled = false }: {
+export function TemplateLibrary({ title, description, applyDescription, fields, storage, currentValues, onApply, disabled = false, panelClassName }: {
   title: string;
   description: string;
   applyDescription: string;
@@ -44,6 +45,7 @@ export function TemplateLibrary({ title, description, applyDescription, fields, 
   currentValues: Record<string, string>;
   onApply: (value: Record<string, string>) => void;
   disabled?: boolean;
+  panelClassName?: string;
 }) {
   const emptyDraft: Draft = { name: "", values: Object.fromEntries(fields.map(field => [field.key, ""])) };
   const summary = (row: LibraryTemplate) => row.values[fields[0].key] ?? "";
@@ -161,11 +163,11 @@ export function TemplateLibrary({ title, description, applyDescription, fields, 
           <Button type="button" variant="link" onClick={() => setReload((current) => current + 1)}>重试</Button>
         </AlertDescription></Alert>}
         {loading ? (
-          <div role="status" aria-label="正在加载模板" className="flex flex-col gap-4 rounded-2xl border p-5">
+          <div role="status" aria-label="正在加载模板" className={cn("flex flex-col gap-4 rounded-2xl border p-5", panelClassName)}>
             <Skeleton className="h-5 w-40" /><Skeleton className="h-4 w-3/4" />
           </div>
         ) : templates.length > 0 ? (
-          <ul aria-label={`${title}列表`} className="divide-y overflow-hidden rounded-2xl border bg-card">
+          <ul aria-label={`${title}列表`} className={cn("divide-y overflow-hidden rounded-2xl border bg-card", panelClassName)}>
             {templates.map((template) => <li key={template.id}>
               <Button type="button" variant="ghost" aria-label={`使用模板：${template.name}`}
                 disabled={disabled} className={templateRowClass}
@@ -181,7 +183,7 @@ export function TemplateLibrary({ title, description, applyDescription, fields, 
             </li>)}
           </ul>
         ) : !loadError && (
-          <Empty className="border border-solid bg-card">
+          <Empty className={cn("border border-solid bg-card", panelClassName)}>
             <EmptyHeader><EmptyTitle>暂无{title}</EmptyTitle>
               <EmptyDescription>在管理模板中创建，或将当前草稿另存为模板。</EmptyDescription>
             </EmptyHeader>
@@ -189,7 +191,7 @@ export function TemplateLibrary({ title, description, applyDescription, fields, 
         )}
         <p className="text-sm text-muted-foreground">{applyDescription}</p>
       </section>
-      <DialogContent className="h-[min(44rem,calc(100dvh-2rem))] max-h-none grid-rows-[minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:max-w-3xl"
+      <DialogContent className={cn("h-[min(44rem,calc(100dvh-2rem))] max-h-none grid-rows-[minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:max-w-3xl", panelClassName)}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
           const button = opener.current;

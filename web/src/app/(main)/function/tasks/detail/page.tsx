@@ -1,11 +1,13 @@
 "use client";
 
 import { PlannerTodos } from "./_tabs/planner-todos";
+import { PlannerIntentReviewCard, PlannerIntentReviewHistory } from "./planner-intent-review";
 import type { PlannerTodo } from "@/lib/planner-todos";
 
 import * as React from "react";
 import { ExecutionModeControl, useExecutionMode } from "./execution-control";
 import { TaskSettings } from "./task-settings";
+import { TaskLogExportButton } from "./task-log-export";
 import { TaskStatusControl } from "./task-status-control";
 
 import dynamic from "next/dynamic";
@@ -15,11 +17,6 @@ import { useRouter, useSearchParams } from "next/navigation";
 import {
   PanelLeftIcon,
   FolderIcon,
-  FingerprintIcon,
-  ClipboardListIcon,
-  BugIcon,
-  NetworkIcon,
-  ArrowLeftRightIcon,
   ArchiveIcon,
   ArrowLeftIcon,
   CheckIcon,
@@ -77,11 +74,11 @@ const TrafficTab = dynamic(() => import("./_tabs/traffic-tab").then((m) => m.Tra
   loading: TaskDetailLoading,
 });
 const TABS = [
-  { value: "profiles", label: "画像", icon: FingerprintIcon },
-  { value: "findings", label: "发现", icon: BugIcon },
-  { value: "graph", label: "探索", icon: NetworkIcon },
-  { value: "files", label: "文件", icon: FolderIcon },
-  { value: "traffic", label: "流量", icon: ArrowLeftRightIcon },
+  { value: "profiles", label: "画像" },
+  { value: "findings", label: "发现" },
+  { value: "graph", label: "探索" },
+  { value: "files", label: "文件" },
+  { value: "traffic", label: "流量" },
 ];
 const TASK_SECTIONS = [
   { value: "chat", label: "对话" },
@@ -372,83 +369,53 @@ function TaskDetailInner() {
 
   return (
     <div className="task-workspace flex min-w-0 flex-1 flex-col">
-      <header className="task-header shrink-0 border-b bg-card px-3 lg:px-5">
-        <div className="task-header-title flex min-w-0 items-center gap-2">
-          <SidebarTrigger />
-          <Link href="/function/tasks" aria-label="返回任务列表" className="shrink-0 text-muted-foreground">
-            <FolderIcon className="size-4" />
-          </Link>
-          <span className="text-muted-foreground">/</span>
-          <h1 className="min-w-0 flex-1 truncate text-sm font-medium" title={task.name || task.description}>
+      <header className="task-header shrink-0 border-b bg-card">
+        <div className="task-header-title">
+          <div className="task-header-breadcrumb">
+            <SidebarTrigger />
+            <Button asChild size="icon-sm" variant="ghost">
+              <Link href="/function/tasks" aria-label="返回任务列表" title="返回任务列表">
+                <FolderIcon />
+              </Link>
+            </Button>
+          </div>
+          <h1 className="min-w-0 truncate" title={task.name || task.description}>
             {task.name || task.description || `任务 #${id}`}
           </h1>
         </div>
-        <nav ref={tabNav} aria-label="任务导航" className="task-header-tabs min-w-0 overflow-x-auto">
-          <div className="flex w-max items-center gap-0.5 pl-1">
-            <div className="task-header-task-menu" data-selected={tab === "sessions"}>
-              {tab !== "sessions" && (
-                <Button size="sm" variant="ghost" onClick={() => openTaskSection("chat")}>
-                  <ClipboardListIcon aria-hidden="true" />
-                  任务
-                </Button>
-              )}
-              <Select value={tab === "sessions" ? section : ""} onValueChange={openTaskSection}>
-                <SelectTrigger size="sm" aria-label="选择任务视图">
-                  {tab === "sessions" && <>
-                    <ClipboardListIcon aria-hidden="true" />
-                    <SelectValue />
-                  </>}
-                </SelectTrigger>
-                <SelectContent position="popper" align="end">
-                  <SelectGroup>
-                    {TASK_SECTIONS.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </div>
-            <Tabs value={tab} onValueChange={setTab}>
-              <TabsList aria-label="其他任务视图">
-                {TABS.map(({ value, label, icon: Icon }) => (
-                  <TabsTrigger value={value} key={value}>
-                    <Icon data-icon="inline-start" aria-hidden="true" />
-                    {label}
-                    {value === "findings" && findingCount !== null && (
-                      <span className="ml-1 rounded-md bg-muted px-1.5 text-xs tabular-nums">{findingCount}</span>
-                    )}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </Tabs>
-          </div>
-        </nav>
-        <div className="task-header-actions flex shrink-0 items-center justify-end gap-1">
-          <div className="task-header-settings flex min-w-0 items-center gap-1">
-            {modeControl}
-            <PlannerTodos key={`planner-todos:${id}`} todos={plannerState?.taskId===id?plannerState.todos:null} connected={plannerState?.taskId===id&&plannerState.connected} />
-            <TaskHeaderModel task={task} profiles={profiles} onUpdated={load} />
-          </div>
-          <div className="task-header-controls flex min-w-0 items-center gap-1">
+        <div className="task-header-controls" role="group" aria-label="任务工具栏">
+          <div className="task-header-lifecycle">
             <TaskStatusControl key={`task-status:${id}`} task={task} disabled={controlling} onUpdated={load} />
             {!terminal && <Button
               data-task-pause-control
               size="sm"
               variant={controlVariant}
+              title={controlling ? "等待确认" : controlLabel}
               aria-label={controlling ? "等待确认" : controlLabel}
               onClick={togglePause}
               disabled={terminal || controlling || task.pause_pending}
             >
               {controlling ? <Spinner /> : controlIcon}
-              <span className="hidden sm:inline">{controlling ? "等待确认" : controlLabel}</span>
+              <span>{controlling ? "等待确认" : controlLabel}</span>
             </Button>}
+          </div>
+          <div className="task-header-mode">{modeControl}</div>
+          <div className="task-header-settings">
+            <PlannerTodos key={`planner-todos:${id}`} todos={plannerState?.taskId===id?plannerState.todos:null} connected={plannerState?.taskId===id&&plannerState.connected} />
+            <TaskHeaderModel task={task} profiles={profiles} onUpdated={load} />
+          </div>
+          <div className="task-header-tools">
             <Button asChild variant="ghost" size="icon-sm">
-              <Link href={`/function/llm-records?task=${encodeURIComponent(id)}`} aria-label="任务 LLM 录制">
+              <Link href={`/function/llm-records?task=${encodeURIComponent(id)}`} aria-label="任务 LLM 录制" title="任务 LLM 录制">
                 <RadioIcon />
               </Link>
             </Button>
+            <TaskLogExportButton key={id} task={task} iconOnly />
             <Button
               variant={processOpen && tab === "sessions" && section === "chat" ? "secondary" : "ghost"}
               size="icon-sm"
               aria-label="执行过程"
+              title="执行过程"
               aria-expanded={processOpen && tab === "sessions" && section === "chat" && panel !== "settings"}
               onClick={() => {
                 navigate({ tab: "sessions", section: "chat", panel: null });
@@ -459,7 +426,44 @@ function TaskDetailInner() {
             </Button>
           </div>
         </div>
+        <nav ref={tabNav} aria-label="任务导航" className="task-header-tabs">
+          <div className="task-header-tab-row">
+            <div className="task-header-task-menu" data-selected={tab === "sessions"}>
+              {tab !== "sessions" && (
+                <Button size="sm" variant="ghost" onClick={() => openTaskSection("chat")}>
+                  任务
+                </Button>
+              )}
+              <Select value={tab === "sessions" ? section : ""} onValueChange={openTaskSection}>
+                <SelectTrigger size="sm" aria-label="选择任务视图">
+                  {tab === "sessions" && <SelectValue />}
+                </SelectTrigger>
+                <SelectContent position="popper" align="end">
+                  <SelectGroup>
+                    {TASK_SECTIONS.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </div>
+            <Tabs value={tab} onValueChange={setTab}>
+              <TabsList variant="line" aria-label="其他任务视图">
+                {TABS.map(({ value, label }) => (
+                  <TabsTrigger value={value} key={value}>
+                    {label}
+                    {value === "findings" && findingCount != null && findingCount > 0 && (
+                      <span className="task-header-tab-count">{findingCount}</span>
+                    )}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </Tabs>
+          </div>
+        </nav>
       </header>
+      {task.planner_intent_review && (
+        <PlannerIntentReviewCard key={task.planner_intent_review.id} task={id} review={task.planner_intent_review} onRefresh={loadTask} />
+      )}
+      {tab === "sessions" && section === "chat" && <PlannerIntentReviewHistory items={task.planner_intent_review_history ?? []} />}
       {task.pause_overdue && (
         <div role="status" className="border-b bg-amber-500/10 px-4 py-2 text-xs text-amber-800 dark:text-amber-300">
           停止确认超时，已停止派发，后台仍在检查执行器退出状态。

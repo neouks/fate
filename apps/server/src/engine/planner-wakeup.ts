@@ -17,6 +17,51 @@ export async function pendingPlannerWakeups(db:Database,expID:number){
 
 export const PLANNER_EVENT_BATCH_MS=30_000;
 export const PLANNER_IDLE_REVIEW_MS=120_000;
+export const PLANNER_IDLE_REVIEW_LIMIT=3;
+
+type IdleSnapshot={
+  running:number;goals:number;met:number;goalsReady:boolean;goalsSatisfied:boolean;goalOperator:'AND'|'OR';
+};
+
+/** Only comparable, unfinished, explicit goals with an empty queue are eligible. */
+export function idleReviewKey(counts:IdleSnapshot,revision:number,hasActiveIntent:boolean,autoScenario:boolean){
+  if(autoScenario||hasActiveIntent||counts.running||!counts.goals||counts.goalsSatisfied||counts.met>=counts.goals)return null;
+  return [revision,counts.goalOperator,counts.goals,counts.met,counts.goalsReady].join('/');
+}
+
+export function isIdleReview(triggerCount:number,wakeupCount:number,moreContext:boolean,changes:Record<string,unknown>[]){
+  return !triggerCount&&!wakeupCount&&!moreContext&&changes.every(change=>change.kind==='cold_summaries');
+}
+
+/** Bound model calls, never the durable inbox. A digest refresh is derived
+ * data. Leave it pending for the next delivery, without spending a model call. */
+export class PlannerIdleGuard {
+  private key:string|null=null;
+  private reviews=0;
+
+  // Called only after a successful round and its delivery transaction.
+  completed(before:string|null,after:string|null){
+    if(before===null||before!==after){
+      this.key=null;
+      this.reviews=0;
+      return false;
+    }
+    this.reviews=this.key===before?this.reviews+1:1;
+    this.key=before;
+    return this.reviews===PLANNER_IDLE_REVIEW_LIMIT;
+  }
+
+  async suppressHeartbeat(db:Database,expID:number,key:string|null,hasNotification:boolean){
+    if(hasNotification||key===null||this.key!==key||this.reviews<PLANNER_IDLE_REVIEW_LIMIT)return false;
+    // Linked tasks can publish context without changing our local revision.
+    const result=await db.query(`SELECT EXISTS(
+      SELECT 1 FROM exploration_context_events WHERE exploration_id=$1 AND acknowledged_at IS NULL
+        AND (kind<>'cold_summaries' OR subject_type IS DISTINCT FROM 'index')
+    ) AS pending`,[expID]);
+    return result.rows[0]?.pending===false;
+  }
+}
+
 /** Idle unfinished goals remain schedulable even without a blackboard revision.
  * The caller applies failure backoff; a new priority hint gets one early attempt. */
 export function plannerHeartbeatDue(opts:{now:number;lastPlannedAt:number;heartbeatMs:number;running:number;revisionChanged:boolean;unfinished:boolean;hasActiveIntent:boolean}){

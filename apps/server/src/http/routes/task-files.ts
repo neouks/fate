@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { constants, type Stats } from 'node:fs';
-import { lstat, realpath, readdir, open, unlink } from 'node:fs/promises';
+import { lstat, realpath, readdir, open, unlink, opendir } from 'node:fs/promises';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import type { Database } from '../../db/index.js';
 import { isWindowsFileName } from '../../path-identity.js';
 import { lockTaskWorkspace, taskWorkspaceBusy } from '../../db/task-workspace-lock.js';
 import {canContainTaskTemporary,taskFileScope} from '../../task-workspace.js';
+import type { TemporaryEntry } from './task-log-export.js';
+import { registerLogExports } from './task-log-jobs.js';
 
 const fail = (message: string, statusCode = 400): never => { throw Object.assign(new Error(message), { statusCode }); };
 const status = (error: unknown) => (error as { statusCode?: number }).statusCode;
@@ -103,7 +105,7 @@ function dto(file: FileInfo, intents: Intents, busy: boolean) {
   };
 }
 
-export function registerTaskFileRoutes(app: FastifyInstance) {
+export function taskFileAccess(app: Pick<FastifyInstance, 'dataDir' | 'db'>) {
   async function owner(id: number, db = app.db, lock = false) {
     const row = (await db.query<{ exploration_id: string }>(
       'SELECT exploration_id FROM tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL' + (lock ? ' FOR SHARE' : ''), [id],
@@ -162,15 +164,20 @@ export function registerTaskFileRoutes(app: FastifyInstance) {
     }
   }
 
-  async function* walk(id: number, intents: Intents, after: string, onlyIntent?: string, tempOnly = false, dir = ''): AsyncGenerator<FileInfo> {
+  async function* walk(id: number, intents: Intents, after: string, onlyIntent?: string, tempOnly = false, dir = '', unordered = false): AsyncGenerator<FileInfo> {
     let entries;
     try {
       const absolute = await safeFilePath(app.dataDir, `tasks/${id}${dir ? '/' + dir : ''}`);
-      entries = await readdir(absolute, { withFileTypes: true }).catch(safeFileError);
+      if (unordered) {
+        // Export needs no cursor ordering. Iterate large directories without retaining their names.
+        entries = await opendir(absolute).catch(safeFileError);
+      } else {
+        const sorted = await readdir(absolute, { withFileTypes: true }).catch(safeFileError);
+        const sortKey = (item: typeof sorted[number]) => item.name + (item.isDirectory() ? '/' : '');
+        entries = sorted.sort((a, b) => sortKey(a) < sortKey(b) ? -1 : sortKey(a) > sortKey(b) ? 1 : 0);
+      }
     } catch (error) { allowedEntry(error); return; }
-    const sortKey = (item: typeof entries[number]) => item.name + (item.isDirectory() ? '/' : '');
-    entries.sort((a, b) => sortKey(a) < sortKey(b) ? -1 : sortKey(a) > sortKey(b) ? 1 : 0);
-    for (const item of entries) {
+    for await (const item of entries) {
       if (internal.test(item.name) || (!item.isFile() && !item.isDirectory())) continue;
       const relative = dir ? `${dir}/${item.name}` : item.name, ref = `work:${relative}`;
       const parsed=taskFileScope(relative),intent=parsed.intentID;
@@ -185,13 +192,62 @@ export function registerTaskFileRoutes(app: FastifyInstance) {
         if(tempOnly&&!canContainTaskTemporary(relative))continue;
         const prefix = ref + '/';
         if (after >= prefix && !after.startsWith(prefix)) continue;
-        yield* walk(id, intents, after, onlyIntent, tempOnly, relative);
+        yield* walk(id, intents, after, onlyIntent, tempOnly, relative, unordered);
       } else if (ref > after) {
         if(tempOnly&&!parsed.temporary)continue;
         try { yield await workspaceFile(id, ref, intents); } catch (error) { allowedEntry(error); }
       }
     }
   }
+
+  async function openVerified(file: FileInfo) {
+    if (!file.stat.isFile()) return fail('不是普通文件');
+    const handle = await open(file.absolute, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(safeFileError);
+    try {
+      const stat = await handle.stat();
+      const relative = path.relative(await realpath(app.dataDir), file.absolute).split(path.sep).join('/');
+      const latestPath = await safeFilePath(app.dataDir, relative);
+      if (!stat.isFile() || stat.nlink !== 1 || versionOf(await lstat(latestPath)) !== versionOf(stat)) return fail('文件已变化，请刷新', 409);
+      return { handle, stat };
+    } catch (error) {
+      await handle.close();
+      return safeFileError(error);
+    }
+  }
+
+  async function* temporaryFiles(id: number, exploration: string, estimate = false): AsyncGenerator<TemporaryEntry | null> {
+    const intents = await intentsFor(app.db, id, exploration);
+    for await (const file of walk(id, intents, '', undefined, true, '', true)) {
+      if (file.category !== 'temporary' || !file.stat.isFile()) continue;
+      if (!file.relative_path.split('/').every(isWindowsFileName)) { yield null; continue; }
+      if (estimate) {
+        yield { path: file.relative_path, size: file.stat.size, mtime: file.stat.mtime, open: () => fail('仅预估文件大小') };
+        continue;
+      }
+      let opened;
+      try { opened = await openVerified(file); }
+      catch (error) {
+        if (status(error) !== 409) allowedEntry(error);
+        yield null;
+        continue;
+      }
+      const { handle, stat } = opened;
+      try {
+        if (versionOf(file.stat) !== versionOf(stat)) { yield null; continue; }
+        yield {
+          path: file.relative_path, size: stat.size, mtime: stat.mtime,
+          open: () => handle.createReadStream({ autoClose: false, start: 0, end: stat.size - 1 }),
+        };
+      } finally { await handle.close(); }
+    }
+  }
+
+  return { owner, intentsFor, walk, workspaceFile, attachment, attachments, allowedEntry, openVerified, temporaryFiles };
+}
+
+export function registerTaskFileRoutes(app: FastifyInstance) {
+  const { owner, intentsFor, walk, workspaceFile, attachment, attachments, allowedEntry, openVerified } = taskFileAccess(app);
+  registerLogExports(app, taskID, owner);
 
   app.get('/api/tasks/:id/files', async (req, reply) => {
     const id = taskID((req.params as { id: string }).id), q = req.query as Record<string, string | undefined>;
@@ -247,13 +303,9 @@ export function registerTaskFileRoutes(app: FastifyInstance) {
     const task = await owner(id);
     const ref = typeof q.ref === 'string' ? q.ref : '';
     const file = ref.startsWith('attachment:') ? await attachment(id, ref) : await workspaceFile(id, ref, await intentsFor(app.db, id, task.exploration_id));
-    if (!file.stat.isFile()) return fail('不是普通文件');
-    const handle = await open(file.absolute, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(safeFileError);
+    const { handle, stat } = await openVerified(file);
     let streamed = false;
     try {
-      const stat = await handle.stat();
-      const latestPath = await safeFilePath(app.dataDir, path.relative(await realpath(app.dataDir), file.absolute).split(path.sep).join('/'));
-      if (!stat.isFile() || stat.nlink !== 1 || versionOf(await lstat(latestPath)) !== versionOf(stat)) return fail('文件已变化，请刷新', 409);
       const version = versionOf(stat);
       if (q.version && q.version !== version && q.version !== legacyVersion(stat)) return fail('文件已变化，请刷新', 409);
       reply.header('Cache-Control', 'private, no-store').header('X-Content-Type-Options', 'nosniff');
