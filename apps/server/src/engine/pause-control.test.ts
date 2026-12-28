@@ -136,7 +136,7 @@ test('task resume checks the journal atomically and preserves individual worker 
   assert.equal((await db.query('SELECT * FROM worker_operations')).rowCount,3);
 });
 
-test('lease recovery fences missing receipts before dispatch',{
+test('lease recovery fences missing receipts before dispatch and prevents retrying unknown usage',{
   skip:process.env.FATE_TEST_POSTGRES!=='1',timeout:30000,
 },async t=>{
   const schema='recovery_'+randomUUID().replaceAll('-','');
@@ -145,7 +145,7 @@ test('lease recovery fences missing receipts before dispatch',{
   t.after(async()=>{try{await client.query('ROLLBACK');}finally{client.release();await pool.end();}});
   const db=new Database(pool,client);
   await db.query('BEGIN; CREATE SCHEMA '+schema+'; SET LOCAL search_path='+schema);
-  for(const file of ['schema','finding-reproduction','intent-work-index','planner-context-deltas','graph-projection'])
+  for(const file of ['schema','usage-ledger','finding-reproduction','intent-work-index','planner-context-deltas','graph-projection'])
     await db.query(readFileSync(new URL('../db/sql/'+file+'.sql',import.meta.url),'utf8'));
   await db.query(goalIntegritySQL);
   await migrateOperationJournal(db);
@@ -182,4 +182,21 @@ test('lease recovery fences missing receipts before dispatch',{
   assert.equal(await resume(),true);
   assert.equal(await recover(),true);
   assert.deepEqual(await states(),['open','open','paused','open']);
+  const add=(args:Record<string,unknown>)=>graph.addPlannerIntentDeduplicated({summary:'accounting',...args},1,[],'planner');
+  const first=await add({});
+  await db.query(`UPDATE exploration_nodes SET state='blocked',payload=payload||'{"execution_stop":{"reason":"token_usage_unknown"}}' WHERE id=$1`,[first.id]);
+  await db.query(`INSERT INTO llm_usage_ledger(request_id,task_id,intent_id,scope_key,role,model,status,created_at)
+    VALUES('lost',1,$1,'fixture','worker','fixture','aborted',now())`,[first.id]);
+  const retry={retry_of:first.id,retry_kind:'transient_failure',retry_reason:'fixture'};
+  await assert.rejects(add(retry),/用量仍待核对/);
+  await db.query("UPDATE llm_usage_ledger SET quality='not_sent' WHERE request_id='lost'");
+  const queued=await add(retry);
+  assert.equal(queued.created,true);
+  // Simulate a retry that was already in the queue before the upgrade.
+  await db.query("UPDATE llm_usage_ledger SET quality='unknown' WHERE request_id='lost'");
+  assert.equal(await graph.claimNextWorker('fixture',n=>n.id===queued.id),null);
+  const heldRetry=await graph.getNode(queued.id);
+  assert.equal(heldRetry?.state,'paused');
+  assert.match(heldRetry?.blocked_reason??'',/用量仍待核对/);
+  assert.equal(await graph.claimNextWorker('fixture',n=>n.id===12).then(n=>n?.id),12);
 });

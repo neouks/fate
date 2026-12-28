@@ -1,4 +1,5 @@
 import {workIdentity,directionIdentity} from '../agent/work-identity.js';
+import {retryUsageHold} from './worker-token-budget.js';
 import {GraphWriteDenied,readableTaskSQL} from './graph_view.js';
 import {ensureIntentWorkIndex,workIndexKeys,workAssets,workResourceAsset} from './intent-work-index.js';
 // 探索图 store：节点/边/锚点、意图指纹去重、advisory-lock 队列领取、状态机、activity 写入。
@@ -423,6 +424,8 @@ export class ExplorationStore {
         if(payload.retry_of&&Number(payload.retry_of)===Number(row.id)&&!['open','running','paused'].includes(row.state)){
           const reason=payload.retry_reason;
           if(typeof reason!=='string'||!reason.trim())throw new Error('INTENT_RETRY_REASON_REQUIRED: retry_reason 必须提供非空重试原因');
+          const hold=await retryUsageHold(tx,this.expID,row.id);
+          if(hold)throw new ToolResultError(hold,{error_code:'WORKER_USAGE_REVIEW_REQUIRED'});
           const oldBasis=(existing.contract as {basis?:{node_id:number;version:number;report_revision?:number}[]}|undefined)?.basis??[];
           const transient=payload.retry_kind==='transient_failure'&&['blocked','exhausted','stopped'].includes(row.state);
           const changed=payload.retry_kind==='new_evidence'&&contract.basis.some(ref=>!oldBasis.some(old=>old.node_id===ref.node_id&&old.version-(old.report_revision??0)===ref.version-(ref.report_revision??0)));
@@ -847,6 +850,15 @@ export class ExplorationStore {
         if (q.executionMode === EXECUTION_MANUAL && !nodeDispatchRequested(n)) continue;
         if (eligible && !eligible(n)) continue;
         if(n.payload.needs_replanning===true)continue;
+        // Older releases could already have queued a retry before the restart.
+        const hold=await retryUsageHold(tx,this.expID,n.payload.retry_of);
+        if(hold){
+          await tx.query(`UPDATE exploration_nodes SET state='paused',owner='',blocked_reason=$2,
+            payload=(payload-'resume_requested')||jsonb_build_object('execution_stop',jsonb_build_object(
+              'version',1,'reason','token_usage_unknown','summary',$2::text,'recorded_at',now(),'accepted_result',false))
+            WHERE id=$1 AND state='open'`,[n.id,hold]);
+          continue;
+        }
         const contract=normalizeContract(n.payload.contract,String(n.payload.summary??''));
         let stale='';
         for(const ref of contract.basis){

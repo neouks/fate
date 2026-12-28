@@ -72,6 +72,16 @@ export async function readWorkerUsageBlocker(db: Pick<Database,'query'>, taskID:
   return rows[0];
 }
 
+/** A retry gets a fresh intent ID, but it must not bypass its source's usage hold. */
+export async function retryUsageHold(db:Pick<Database,'query'>,expID:number,retryOf:unknown){
+  if(!retryOf)return;
+  const {rows}=await db.query(`SELECT t.id FROM tasks t JOIN exploration_nodes n ON n.exploration_id=t.exploration_id
+    WHERE t.exploration_id=$1 AND n.id=$2 AND n.kind='intent'
+      AND n.payload#>>'{execution_stop,reason}'='token_usage_unknown'`,[expID,retryOf]);
+  if(rows[0]&&await readWorkerUsageBlocker(db,Number(rows[0].id),Number(retryOf)))
+    return `Worker #${retryOf} 的用量仍待核对，已阻止重复派发。`;
+}
+
 /** Reserve 10%, or three full requests for writeback/compaction with large contexts.
  * Include the next execution request's ceiling so it cannot consume that reserve. */
 export async function readWorkerTokenBudget(tx: Database, scope: UsageScope & {role: string}, requestCeiling = 0): Promise<WorkerTokenBudget | undefined> {
