@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import {once} from 'node:events';
+import {createServer} from 'node:http';
 import test from 'node:test';
 import {ProxyAgent} from 'undici';
 import {literalBaseURL} from './literal-base-url.js';
+import {detectModelOutputLimit} from './model-output-limit.js';
 import {profileFetch} from './profile-fetch.js';
 
 test('direct model requests preserve the caller fetch and validate configured proxies', () => {
@@ -31,4 +34,32 @@ test('model fetchers reuse recent pools and reacquire evicted ones without chang
   await request(1);
   assert.notEqual(seen.at(-1), seen[1]);
   assert.equal(seen[2]!.closed, true);
+});
+
+test('model limit lookup cancels an unsupported detail response and reads the catalogue', {timeout:10000}, async t => {
+  const route = '/relay/../v1/models';
+  const seen: string[] = [];
+  const server = createServer((req, res) => {
+    seen.push(req.url ?? '');
+    if (req.url === route + '/fixture') {
+      res.writeHead(404, {'content-type':'application/json'});
+      res.flushHeaders();
+      res.write('{"error":"Model details are unavailable","padding":"');
+      res.end(' '.repeat(96 * 1024) + '"}');
+      return;
+    }
+    res.end(JSON.stringify({data:[{id:'fixture',max_output_tokens:3072,context_length:32768}]}));
+  });
+  server.listen(0, '127.0.0.1');
+  t.after(() => {server.closeAllConnections(); server.close();});
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const result = await detectModelOutputLimit({
+    baseURL:`http://127.0.0.1:${address.port}/relay/../v1`,model:'fixture',format:'openai',apiKey:'',
+  }, true);
+  assert.deepEqual(seen,[route + '/fixture',route]);
+  assert.equal(result.ok,true);
+  assert.equal(result.max_tokens,3072);
+  assert.equal(result.context_window,32768);
 });

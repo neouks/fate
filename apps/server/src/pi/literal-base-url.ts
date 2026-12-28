@@ -9,6 +9,27 @@ export function literalBaseURL(baseURL:string) {
   return {sdkURL,marker,changed:sdkURL!==baseURL};
 }
 
+// Readable.toWeb can enqueue a buffered Node chunk after Web cancellation.
+// Pull one chunk at a time and let cancellation own the upstream teardown.
+function modelResponseStream(body: Readable) {
+  const chunks = body[Symbol.asyncIterator]();
+  let canceled = false;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const next = await chunks.next();
+      if (canceled) return;
+      if (next.done) controller.close();
+      else controller.enqueue(next.value);
+    },
+    cancel() {
+      canceled = true;
+      // Cancellation may happen before the iterator starts listening for errors.
+      body.once('error', () => {});
+      body.destroy();
+    },
+  }, {highWaterMark: 0});
+}
+
 export function literalFetch(marker:string,fallback:typeof fetch=globalThis.fetch,dispatcher?:Dispatcher):typeof fetch {
   return (async (input,init) => {
     const url=typeof input==='string'?input:input instanceof URL?input.href:input.url;
@@ -17,6 +38,7 @@ export function literalFetch(marker:string,fallback:typeof fetch=globalThis.fetc
     const path=parsed.pathname.replaceAll(marker,'.')+parsed.search;
     const request=input instanceof Request?input:undefined;
     const headers=new Headers(init?.headers??request?.headers);
+    headers.set('accept-encoding','identity');
     const rawBody=init?.body??request?.body;
     const body=rawBody instanceof ReadableStream
       ? Readable.fromWeb(rawBody as import('node:stream/web').ReadableStream)
@@ -32,7 +54,7 @@ export function literalFetch(marker:string,fallback:typeof fetch=globalThis.fetc
     }
     const noBody=[204,205,304].includes(response.statusCode);
     if(noBody)response.body.resume();
-    return new Response(noBody?null:Readable.toWeb(response.body) as ReadableStream,
+    return new Response(noBody?null:modelResponseStream(response.body),
       {status:response.statusCode,headers:resultHeaders});
   }) as typeof fetch;
 }
