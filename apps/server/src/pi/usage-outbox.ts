@@ -61,6 +61,7 @@ class UsageOutbox {
  private cursor?:Dir;
  private retryFile?:string;
  private replaying?:Promise<number>;
+ private readonly pendingSaves = new Set<Promise<boolean>>();
  // Only simultaneous disk AND database failures require memory. Replace each
  // in-flight request's cumulative snapshot; refuse new requests until durable.
  private volatile=new Map<string,UsageReceipt>();
@@ -128,8 +129,8 @@ class UsageOutbox {
   if((this.volatile.get(r.requestID)?.usage._receipt_seq??Infinity)<=r.usage._receipt_seq)this.volatile.delete(r.requestID);
  }
  private deferDatabase(){this.retryAfter=Date.now()+1000;this.counters.db_failures++;}
- async save(r:UsageReceipt):Promise<boolean>{
-  return storageOperation(async()=>{
+ save(r:UsageReceipt):Promise<boolean>{
+  const saving=storageOperation(async()=>{
    let durable=false,committed=false;
    try{await this.persist(r);durable=true;this.counters.saved++;}catch{this.counters.storage_failures++;}
    if(!durable||Date.now()>=this.retryAfter){
@@ -145,6 +146,10 @@ class UsageOutbox {
    if(!previous||previous.usage._receipt_seq<r.usage._receipt_seq)this.volatile.set(r.requestID,r);
    return false;
   });
+  this.pendingSaves.add(saving);
+  const done=()=>{this.pendingSaves.delete(saving);};
+  void saving.then(done,done);
+  return saving;
  }
  private async read(file:string,identity:string){
   const handle=await open(path.join(this.directory,file),constants.O_RDONLY|constants.O_NOFOLLOW);
@@ -218,6 +223,7 @@ class UsageOutbox {
   storage_active:operations,storage_waiters:waiters.length};}
  async close(){
   await this.replaying?.catch(()=>undefined);
+  while(this.pendingSaves.size)await Promise.allSettled(this.pendingSaves);
   if(this.cursor){await this.cursor.close();this.cursor=undefined;}
   // Do not silently throw away the only surviving usage during a double fault.
   if(this.volatile.size)throw new UsageStorageUnavailable();
