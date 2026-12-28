@@ -958,6 +958,10 @@ body { --font-mono: var(--font-jetbrains-mono), ui-monospace, monospace; }
   .task-steps li::after { display: none; }
 }
 .task-wizard textarea { max-height: min(32dvh, 300px); }
+.task-editor section > ul {
+  max-height: min(24dvh, 11rem);
+  overflow-y: auto;
+}
 @media (max-height: 520px) {
   .task-wizard [data-slot="dialog-title"] { padding-top: 12px; }
   .task-wizard .task-steps { padding-block: 4px 10px; }

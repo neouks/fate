@@ -795,6 +795,16 @@ export function TaskLauncher({ onClose }: { onClose: (createdId?: string) => voi
                 <FieldGroup className="gap-5">
                   {isManual ? (
                     <>
+                      <TaskTemplateLibrary
+                        draftDescription={attachments.length ? description.split(UPLOAD_MARKER, 1)[0] : description}
+                        draftGoal={goal}
+                        disabled={creating || uploading}
+                        onApply={(template) => {
+                          setDescription(attachments.length ? appendUploads(template.description, attachments) : template.description);
+                          setGoal(template.goal);
+                          dialogRef.current?.querySelector<HTMLElement>("#description")?.focus();
+                        }}
+                      />
                       <Field>
                         <FieldLabel htmlFor="name">任务名称 <span className="text-muted-foreground">可选</span></FieldLabel>
                         <Input
@@ -861,16 +871,6 @@ export function TaskLauncher({ onClose }: { onClose: (createdId?: string) => voi
                           </InputGroupAddon>
                         </InputGroup>
                       </Field>
-                      <TaskTemplateLibrary
-                        draftDescription={attachments.length ? description.split(UPLOAD_MARKER, 1)[0] : description}
-                        draftGoal={goal}
-                        disabled={creating || uploading}
-                        onApply={(template) => {
-                          setDescription(attachments.length ? appendUploads(template.description, attachments) : template.description);
-                          setGoal(template.goal);
-                          dialogRef.current?.querySelector<HTMLElement>("#description")?.focus();
-                        }}
-                      />
                     </>
                   ) : (
                     <>
