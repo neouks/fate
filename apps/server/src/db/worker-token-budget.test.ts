@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 import pg from 'pg';
 import {Database} from './index.js';
 import {postgresDSN} from '../config/index.js';
-import {readWorkerTokenBudget,workerRequestMaxTokens,WORKER_CACHE_READ_PERCENT} from './worker-token-budget.js';
+import {readWorkerTokenBudget,readWorkerUsageBlocker,workerRequestMaxTokens,WORKER_CACHE_READ_PERCENT} from './worker-token-budget.js';
 
 test('cache budget discounts only verified canonical reads and retains request reservations',
   {skip:process.env.FATE_TEST_POSTGRES!=='1',timeout:15000},async t=>{
@@ -45,6 +45,28 @@ test('cache budget discounts only verified canonical reads and retains request r
     assert.equal(uncertain.unverifiedReserve,990);
     await db.query("UPDATE llm_usage_ledger SET status='running'");
     await assert.rejects(readWorkerTokenBudget(db,scope),/尚未结算/);
+    await db.query(`CREATE TABLE runtime_role_configs(id text PRIMARY KEY,expires_at timestamptz,finished_at timestamptz,effective jsonb);
+      CREATE TABLE llm_request_attempts(id bigint PRIMARY KEY,task_id bigint,request_id text,error text);
+      INSERT INTO runtime_role_configs VALUES('fixture-runtime',now()+interval '5 minutes',NULL,'{}');
+      INSERT INTO llm_request_attempts VALUES(42,1,'partial','供应用量回执缺失');
+      UPDATE llm_usage_ledger SET runtime_id='fixture-runtime',audit_id=42`);
+    assert.deepEqual(await readWorkerUsageBlocker(db,1,2),{audit_id:'42',cause:'pending',error:'供应用量回执缺失'});
+    await db.query("UPDATE runtime_role_configs SET expires_at=now()-interval '1 second'");
+    assert.equal((await readWorkerUsageBlocker(db,1,2))?.cause,'executor_expired');
+    await db.query("UPDATE runtime_role_configs SET finished_at=now()");
+    assert.equal((await readWorkerUsageBlocker(db,1,2))?.cause,'incomplete');
+    await db.query(`UPDATE runtime_role_configs SET effective='{"stop_reason":"executor_expired"}';
+      UPDATE llm_usage_ledger SET status='aborted'`);
+    assert.equal(await readWorkerUsageBlocker(db,1,2),undefined,'A provider receipt with a known budget reserve is covered');
+    await db.query("UPDATE llm_usage_ledger SET source='request_audit',quality='unknown'");
+    assert.equal((await readWorkerUsageBlocker(db,1,2))?.cause,'executor_expired');
+    await assert.rejects(readWorkerTokenBudget(db,scope),/尚未结算/);
+    await db.query('DELETE FROM llm_request_attempts');
+    assert.deepEqual(await readWorkerUsageBlocker(db,1,2),{audit_id:'42',cause:'executor_expired',error:null});
+    assert.equal(await readWorkerUsageBlocker(db,1,3),undefined);
+    await insert('native-first',measured,'completed','complete','native_response');
+    await insert('native-second',measured,'completed','complete','native_response');
+    assert.equal((await readWorkerUsageBlocker(db,1,2))?.cause,'history_gap');
     await db.query('TRUNCATE llm_usage_ledger');
     const budget=(await readWorkerTokenBudget(db,scope))!;
     assert.throws(()=>workerRequestMaxTokens({...budget,remaining:999},{contextWindow:1000,maxTokens:8192}),/不足以容纳/);

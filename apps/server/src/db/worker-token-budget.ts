@@ -37,6 +37,41 @@ export interface WorkerTokenBudget {
   cacheReadDiscount?:number;
 }
 
+const WORKER_BUDGET_LEDGER = `${CANONICAL_USAGE_CTE.replace('/* usage_scope */', 'WHERE task_id=$1 AND intent_id=$2')}, bounded AS (
+  SELECT *, CASE WHEN source='provider' AND status IN ('failed','aborted') AND NOT history_gap
+    AND jsonb_typeof(usage->'_budget_ceiling')='number'
+    AND (usage->>'_budget_ceiling') ~ '^[1-9][0-9]{0,15}$'
+    THEN CASE WHEN (usage->>'_budget_ceiling')::numeric<=9007199254740991 THEN (usage->>'_budget_ceiling')::bigint END END budget_ceiling
+  FROM measured
+)`;
+const UNCERTAIN_USAGE = `history_gap OR (quality NOT IN ('complete','not_sent') AND budget_ceiling IS NULL
+  AND NOT (status='completed' AND COALESCE(usage->>'_input_total_known'='true'
+    AND (usage->'_known_fields') ? 'output',false)))`;
+
+/** Read the same receipts that blocked the budget check, even if their audit logs were deleted. */
+export async function readWorkerUsageBlocker(db: Pick<Database,'query'>, taskID: number, intentID: number) {
+  const {rows} = await db.query<{
+    audit_id: string | null;
+    cause: 'history_gap' | 'executor_expired' | 'pending' | 'incomplete';
+    error: string | null;
+  }>(`WITH ${WORKER_BUDGET_LEDGER}, blocker AS (
+    SELECT audit_id,request_id,task_id,runtime_id,status,history_gap FROM bounded
+    WHERE status='running' OR (${UNCERTAIN_USAGE})
+    ORDER BY created_at DESC,request_id DESC LIMIT 1
+  )
+  SELECT b.audit_id, CASE
+    WHEN b.history_gap THEN 'history_gap'
+    WHEN (b.status='running' AND r.finished_at IS NULL AND r.expires_at<=clock_timestamp())
+      OR (b.status IN ('running','aborted') AND r.effective->>'stop_reason'='executor_expired') THEN 'executor_expired'
+    WHEN b.status='running' AND r.finished_at IS NULL THEN 'pending' ELSE 'incomplete' END AS cause,
+    NULLIF(a.error,'') AS error
+  FROM blocker b
+  LEFT JOIN runtime_role_configs r ON r.id=b.runtime_id
+  LEFT JOIN llm_request_attempts a ON a.id=b.audit_id AND a.task_id=b.task_id
+    AND (a.request_id=b.request_id OR (a.request_id IS NULL AND b.request_id='audit:'||a.id))`, [taskID, intentID]);
+  return rows[0];
+}
+
 /** Reserve 10%, or three full requests for writeback/compaction with large contexts.
  * Include the next execution request's ceiling so it cannot consume that reserve. */
 export async function readWorkerTokenBudget(tx: Database, scope: UsageScope & {role: string}, requestCeiling = 0): Promise<WorkerTokenBudget | undefined> {
@@ -44,19 +79,11 @@ export async function readWorkerTokenBudget(tx: Database, scope: UsageScope & {r
   const limit = await workerTokenLimit(tx);
   if (limit === 0) return;
   const cacheReadPercent=await workerCacheReadPercent(tx);
-  const ledger = CANONICAL_USAGE_CTE.replace('/* usage_scope */', 'WHERE task_id=$1 AND intent_id=$2');
-  const {rows: [row]} = await tx.query<{input_tokens: string; output_tokens: string; pending_calls: string; uncertain: string; unverified_reserve:string; verified_cache_read:string}>(`WITH ${ledger}, bounded AS (
-    SELECT *, CASE WHEN source='provider' AND status IN ('failed','aborted') AND NOT history_gap
-      AND jsonb_typeof(usage->'_budget_ceiling')='number'
-      AND (usage->>'_budget_ceiling') ~ '^[1-9][0-9]{0,15}$'
-      THEN CASE WHEN (usage->>'_budget_ceiling')::numeric<=9007199254740991 THEN (usage->>'_budget_ceiling')::bigint END END budget_ceiling
-    FROM measured
-  ) SELECT ${USAGE_SUM_SQL},${MEASURED_CACHE_READ_SQL} verified_cache_read,
+  const {rows: [row]} = await tx.query<{input_tokens: string; output_tokens: string; pending_calls: string; uncertain: string; unverified_reserve:string; verified_cache_read:string}>(`WITH ${WORKER_BUDGET_LEDGER}
+  SELECT ${USAGE_SUM_SQL},${MEASURED_CACHE_READ_SQL} verified_cache_read,
     COALESCE(sum(GREATEST(0,budget_ceiling-(CASE WHEN usage->>'_input_total_known'='true' THEN (usage->>'inputTotal')::bigint ELSE i+cr+cw END)-o))
       FILTER (WHERE quality NOT IN ('complete','not_sent')),0) unverified_reserve,
-    count(*) FILTER (WHERE history_gap OR (quality NOT IN ('complete','not_sent') AND budget_ceiling IS NULL
-      AND NOT (status='completed' AND COALESCE(usage->>'_input_total_known'='true'
-        AND (usage->'_known_fields') ? 'output',false)))) AS uncertain
+    count(*) FILTER (WHERE ${UNCERTAIN_USAGE}) AS uncertain
     FROM bounded`, [scope.taskID, scope.intentID]);
   const unverifiedReserve=Number(row!.unverified_reserve??0);
   const measured=BigInt(row!.input_tokens)+BigInt(row!.output_tokens);

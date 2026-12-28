@@ -3,7 +3,14 @@ import type {Database} from '../db/index.js';
 import type {Node} from '../db/exploration.js';
 import {OperationUncertainError,operationReviewMessage,pendingWorkerOperations} from '../db/operation-journal.js';
 
-import {TOKEN_LIMIT_REACHED, TOKEN_USAGE_UNCERTAIN, UNSETTLED_WORKER_USAGE} from '../db/worker-token-budget.js';
+import {readWorkerUsageBlocker, TOKEN_LIMIT_REACHED, TOKEN_USAGE_UNCERTAIN, UNSETTLED_WORKER_USAGE} from '../db/worker-token-budget.js';
+
+const usageBlockerDetails = {
+  history_gap: '历史活动的用量记录未能与模型请求完整对应，累计用量无法核对。',
+  executor_expired: '先前模型请求的执行器租约已过期，未取得完整用量回执。',
+  pending: '先前模型请求仍在结算，尚未取得最终用量回执。',
+  incomplete: '先前模型请求已结束，但用量回执缺失或不完整。',
+};
 
 // Keep retired tool-failure codes readable in historical receipts. The runner
 // no longer emits them or uses failure counts to stop execution.
@@ -114,22 +121,30 @@ export async function workerStopReceipt(db:Database,expID:number,node:Node,reaso
   const operations=pending.map(r=>({ref:`operation:${r.id}`,tool:r.tool_name,status:r.status}));
   let error=diagnosticText(detail);
   let summary=error.startsWith(labels[reason])?error:labels[reason]+(error?`：${error}`:'');
-  // The audit contains the redacted provider error. An admission failure has
-  // no new physical request, so look up the unresolved receipt for this intent.
   const unsettled=reason==='token_usage_unknown'&&detail.includes(UNSETTLED_WORKER_USAGE);
-  if(unsettled||reason==='model_connection_error'){
+  if(unsettled){
+    summary=`${TOKEN_USAGE_UNCERTAIN}：${UNSETTLED_WORKER_USAGE}`;
+    const task=(await db.query<{id:string}>('SELECT id FROM tasks WHERE exploration_id=$1',[expID])).rows[0];
+    const blocker=task&&await readWorkerUsageBlocker(db,Number(task.id),node.id);
+    if(blocker){
+      const audit=blocker.audit_id?`模型请求 #${blocker.audit_id}。`:'';
+      const original=diagnosticText(blocker.error);
+      error=diagnosticText(audit+usageBlockerDetails[blocker.cause]+(original?`\n原始错误：${original}`:''));
+    }else if(task){
+      error='停止时累计用量待核对，生成诊断时已找不到仍阻塞该意图的用量记录。';
+    }
+  }else if(reason==='model_connection_error'){
     const failure=(await db.query<{error:string}>(`SELECT a.error FROM llm_usage_ledger l
       JOIN tasks t ON t.id=l.task_id
       JOIN llm_request_attempts a ON a.request_id=l.request_id AND a.task_id=l.task_id
       WHERE t.exploration_id=$1 AND l.intent_id=$2 AND l.role='worker'
         AND l.source IN ('provider','request_audit') AND l.status='failed'
-        AND (CASE WHEN $3::boolean THEN l.quality NOT IN ('complete','not_sent') ELSE l.turn_id=$4 END)
-      ORDER BY l.created_at DESC,l.audit_id DESC LIMIT 1`,[expID,node.id,unsettled,attemptID])).rows[0];
-    if(unsettled)summary=`${TOKEN_USAGE_UNCERTAIN}：${UNSETTLED_WORKER_USAGE}`;
+        AND l.turn_id=$3
+      ORDER BY l.created_at DESC,l.audit_id DESC LIMIT 1`,[expID,node.id,attemptID])).rows[0];
     if(failure?.error){
       const original=diagnosticText(failure.error);
       error=original;
-      summary=unsettled?`模型请求原始错误：${original}\n${summary}`:`${labels[reason]}：${original}`;
+      summary=`${labels[reason]}：${original}`;
     }
   }
   const changedBasis=reason==='basis_changed'||reason==='basis_unavailable';

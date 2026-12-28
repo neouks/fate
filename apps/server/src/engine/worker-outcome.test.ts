@@ -47,3 +47,22 @@ test('stop receipt carries specific evidence change and redacted bounded detail 
   assert.doesNotMatch(text,/hidden/);
   assert.equal(text.length,2000);
 });
+
+test('a token budget stop shows the prior interrupted request in diagnostics',async()=>{
+  let blocker:{audit_id:string;cause:string;error:string}|undefined={audit_id:'42',cause:'executor_expired',error:'Bearer private-token'};
+  const db={query:async(sql:string)=>{
+    if(sql.startsWith('SELECT id FROM tasks'))return {rows:[{id:'2'}]};
+    if(sql.includes('blocker AS'))return {rows:blocker?[blocker]:[]};
+    return {rows:[]};
+  }} as unknown as Database;
+  const node={id:1,payload:{}} as unknown as Node;
+  const receipt=await workerStopReceipt(db,1,node,'token_usage_unknown','turn',
+    'Worker 累计 token 用量待核对：先前请求尚未结算或缺少完整用量',[]);
+  assert.match(receipt.diagnostic.detail!,/#42.*租约已过期/);
+  assert.doesNotMatch(receipt.diagnostic.detail!,/private-token/);
+  assert.equal(receipt.reason,'token_usage_unknown');
+  blocker=undefined;
+  const settled=await workerStopReceipt(db,1,node,'token_usage_unknown','turn',
+    'Worker 累计 token 用量待核对：先前请求尚未结算或缺少完整用量',[]);
+  assert.match(settled.diagnostic.detail!,/停止时.*生成诊断时/);
+});
