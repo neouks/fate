@@ -829,7 +829,7 @@ UPDATE tasks t
 SET active_llm_profile_id = t.llm_profile_id
 WHERE t.active_llm_profile_id IS NULL
   AND t.llm_profile_id IS NOT NULL
-  AND EXISTS (SELECT 1 FROM task_llm_profiles x WHERE x.task_id=t.id AND x.profile_id=t.llm_profile_id);
+  AND EXISTS (SELECT 1 FROM task_llm_profiles x WHERE x.task_id=t.id AND x.profile_id=t.llm_profile_id AND x.status='ready');
 
 -- 任务测试范围（资产分类与覆盖度的分母）。
 --   自动填(source='auto')：insertAssets 顶层按 worker 显式插入的资产类型加保守范围
