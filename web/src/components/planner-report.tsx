@@ -11,11 +11,11 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { api } from "@/lib/api";
 
-type ReportItem = { intent_id: number | null; activity: string; status: string; summary?: string };
+type ReportItem = { intent_id: number | null; activity?: string; status: string; summary?: string };
 type Section = { items: ReportItem[]; total: number; partial: boolean; next_offset: number | null };
 export type PlannerReportData = {
   status: string;
-  dispatch: Section & { created_total: number };
+  dispatch: Section & { created_total: number; rounds_without_intent?: number };
   steering: Section;
   actions: {
     items: { name: string; total: number; succeeded: number; failed: number; unknown: number; activity: string }[];
@@ -25,6 +25,7 @@ export type PlannerReportData = {
 
 const resultBadges = {
   created: ["已提交", "success"],
+  automatic: ["自动下发", "success"],
   submitted: ["已提交", "info"],
   delivered: ["已交付", "success"],
   duplicate: ["去重命中", "secondary"],
@@ -49,8 +50,8 @@ function ReportStatus({ status }: { status: string }) {
   return <Badge variant={variant}>{label}</Badge>;
 }
 
-function ActivityLink({ task, activity }: { task: string; activity: string }) {
-  if (!decimal.test(activity)) return null;
+function ActivityLink({ task, activity }: { task: string; activity?: string }) {
+  if (!activity || !decimal.test(activity)) return null;
   const query = new URLSearchParams({ id: task, tab: "sessions", section: "chat", session: "plan", activity });
   return (
     <Button asChild size="xs" variant="ghost" className="planner-report-source">
@@ -260,6 +261,9 @@ export function PlannerReport({ task, turn, revision }: { task: string; turn?: s
         </CardTitle>
         {data && data.dispatch.total > 0 && (
           <CardDescription>已确认新增 {data.dispatch.created_total} 条意图</CardDescription>
+        )}
+        {data?.dispatch.rounds_without_intent && (
+          <CardDescription>连续 {data.dispatch.rounds_without_intent} 轮未新增意图</CardDescription>
         )}
         {data && abnormalStatuses.has(data.status) && (
           <CardAction>

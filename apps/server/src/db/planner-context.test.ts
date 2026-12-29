@@ -9,6 +9,7 @@ import { runContext } from '../tools/context.js';
 import { goalIntegritySQL } from './goal-integrity-migration.js';
 import { Database } from './index.js';
 import { acknowledgePlannerContext, hasPendingPlannerChanges, pendingPlannerContext } from './planner-context.js';
+import { readPlannerReport } from '../http/routes/planner-report.js';
 
 test('Planner notifications only publish field references backed by stored content', {
   skip: process.env.FATE_TEST_POSTGRES !== '1',
@@ -85,4 +86,19 @@ test('Planner notifications only publish field references backed by stored conte
 
   await db.query(`UPDATE exploration_nodes SET payload=payload||'{"summary":"New catalogue entries"}' WHERE id=5`);
   assert.equal(await hasPendingPlannerChanges(db, 1), true);
+
+  for (const file of ['planner-rounds', 'planner-history']) {
+    const sql=readFileSync(new URL('./sql/' + file + '.sql', import.meta.url), 'utf8');
+    await db.query(sql.replace(/^CREATE EXTENSION IF NOT EXISTS pg_trgm;\n/m, '').replace(/^CREATE INDEX IF NOT EXISTS planner_history_literal .*;\n/m, ''));
+  }
+  await db.query(`
+    INSERT INTO exploration_nodes(id,exploration_id,kind,state,origin,payload) VALUES
+      (10,1,'intent','done','planner','{"summary":"Catalogued historical records","planner_fallback_round":"legacy"}'),
+      (11,2,'intent','done','planner','{"summary":"Separate catalogue","planner_fallback_round":"legacy"}');
+    INSERT INTO activity(exploration_id,worker,kind,metadata) VALUES
+      (1,'planner','round','{"turn_id":"legacy","event_type":"planner_round_start"}'),
+      (1,'planner','result','{"turn_id":"legacy","event_type":"lifecycle","status":"completed"}');`);
+  const { dispatch } = (await readPlannerReport(db, 1, 'legacy', {dispatch:0,steering:0}))!;
+  assert.equal(dispatch.created_total, 1);
+  assert.deepEqual(dispatch.items.map(item => [item.intent_id,item.status]), [[10,'automatic']]);
 });

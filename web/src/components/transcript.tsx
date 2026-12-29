@@ -1000,6 +1000,7 @@ function ExecutionTurn({
   );
   const last = turn.steps.at(-1)!;
   const terminal = turn.steps.findLast((s) => isLifecycle(s) || s.metadata?.event_type === "outcome");
+  const dispatchUpdate = turn.steps.findLast((s) => ["planner_forced_dispatch", "planner_dispatch_stalled"].includes(s.metadata?.event_type ?? ""));
   // A durable terminal activity may arrive before its summary in the same SSE batch.
   const receiptStatus = terminal && (terminal.metadata?.status ?? legacyReceiptStatus(terminal));
   const status =
@@ -1227,7 +1228,7 @@ function ExecutionTurn({
             key={reportTurn ?? turn.key}
             task={props.taskId!}
             turn={reportTurn}
-            revision={summary?.data_revision ?? summary?.revision ?? terminal?.seq}
+            revision={`${summary?.data_revision ?? summary?.revision ?? terminal?.seq ?? ""}:${dispatchUpdate?.seq ?? ""}`}
           />
         )}
         {final &&

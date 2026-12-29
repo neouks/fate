@@ -4,12 +4,15 @@ import { loadToolOutput } from "../../evidence/tool-outputs.js";
 
 type Row = {
   id: string; kind: string; tool: string | null; call_id: string | null; is_error: boolean;
+  node_id: string | null;
+  rounds_without_intent: string | null;
   detail: string | null; event: string | null; status: string | null; stop_reason: string | null;
   receipt: string | null; receipt_count: number; replayed: boolean; round_finished: boolean;
 };
 type Receipt = { intent_id?: unknown; created?: unknown; summary?: unknown };
 type ReportItem = {
-  intent_id: number | null; activity: string; status: "created" | "duplicate" | "replayed" | "failed" | "unknown" | "submitted" | "delivered";
+  intent_id: number | null; activity?: string;
+  status: "created" | "automatic" | "duplicate" | "replayed" | "failed" | "unknown" | "submitted" | "delivered";
   summary?: string;
 };
 type Call = { tool: string; use?: Row; result?: Row };
@@ -60,9 +63,10 @@ export async function readPlannerReport(db: Database, taskID: number, turnID: st
     WITH task AS (
       SELECT exploration_id FROM tasks WHERE id=$1 AND deleted_at IS NULL
     )
-    SELECT a.id::text, a.kind, a.tool, a.tool_use_id AS call_id, a.is_error,
+    SELECT a.id::text, a.kind, a.tool, a.tool_use_id AS call_id, a.is_error, a.node_id::text,
       CASE WHEN a.tool IN ('add_intent','steer_work') AND octet_length(a.detail)<=131072 THEN a.detail END AS detail,
       a.metadata->>'event_type' AS event, a.metadata->>'status' AS status,
+      CASE WHEN a.metadata->>'event_type'='planner_dispatch_stalled' THEN a.metadata->>'rounds_without_intent' END AS rounds_without_intent,
       a.metadata->>'stop_reason' AS stop_reason,
       p.finished_at IS NOT NULL AS round_finished, receipt.body AS receipt, receipt.count AS receipt_count,
       CASE WHEN receipt.count=1 THEN EXISTS (
@@ -84,7 +88,7 @@ export async function readPlannerReport(db: Database, taskID: number, turnID: st
     ) receipt ON a.tool='add_intent' AND a.kind IN ('tool_use','tool_result')
     WHERE a.worker='planner' AND a.metadata->>'turn_id'=$2
       AND (a.kind IN ('tool_use','tool_result') OR a.metadata->>'event_type' IN
-        ('turn_start','planner_round_start','planner_round_title','lifecycle','outcome','runner_settled'))
+        ('turn_start','planner_round_start','planner_round_title','lifecycle','outcome','runner_settled','planner_forced_dispatch','planner_dispatch_stalled'))
       AND exploration_activity_readable(a.exploration_id,a.node_id,a.metadata)
     ORDER BY a.id`, [taskID, turnID]);
 
@@ -157,6 +161,21 @@ export async function readPlannerReport(db: Database, taskID: number, turnID: st
     }
   }
 
+  // Earlier builds created fallback intents in settlement. Preserve their
+  // history even when the accompanying activity notification is missing.
+  const automatic = await db.query<{ id: string }>(`
+    SELECT n.id::text FROM tasks t JOIN exploration_nodes n USING(exploration_id)
+    WHERE t.id=$1 AND t.deleted_at IS NULL AND n.kind='intent' AND n.origin='planner'
+      AND n.payload->>'planner_fallback_round'=$2
+      AND exploration_node_readable(n.exploration_id,n.id)
+    ORDER BY n.id`, [taskID, turnID]);
+  for (const row of automatic.rows) {
+    const id = intentID(Number(row.id));
+    if (id === null || created.has(id)) continue;
+    const event = rows.find(activity => activity.event === "planner_forced_dispatch" && activity.node_id === row.id);
+    dispatch.push({ intent_id: id, status: "automatic", activity: event?.id });
+  }
+
   const ids = [...new Set([...dispatch, ...steering].flatMap(item => item.intent_id === null ? [] : [item.intent_id]))];
   if (ids.length) {
     const nodes = await db.query<{id: string; summary: string | null}>(`
@@ -185,9 +204,11 @@ export async function readPlannerReport(db: Database, taskID: number, turnID: st
       for (const item of steering) if (confirmed.has(JSON.stringify([corrected.get(item), item.intent_id]))) item.status = "delivered";
     }
   }
+  const emptyRounds = Number(rows.find(row => row.event === "planner_dispatch_stalled")?.rounds_without_intent);
   return {
     status,
-    dispatch: { ...page(dispatch, offsets.dispatch, dispatchPartial), created_total: dispatch.filter(item => item.status === "created").length },
+    dispatch: { ...page(dispatch, offsets.dispatch, dispatchPartial), created_total: dispatch.filter(item => item.status === "created" || item.status === "automatic").length,
+      ...(Number.isSafeInteger(emptyRounds) && emptyRounds > 0 ? { rounds_without_intent: emptyRounds } : {}) },
     steering: page(steering, offsets.steering, steeringPartial),
     actions: { items: [...actions.values()], partial: actionsPartial },
   };

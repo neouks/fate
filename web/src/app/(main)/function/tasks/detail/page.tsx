@@ -1,7 +1,6 @@
 "use client";
 
 import { PlannerTodos } from "./_tabs/planner-todos";
-import { PlannerIntentReviewCard, PlannerIntentReviewHistory } from "./planner-intent-review";
 import type { PlannerTodo } from "@/lib/planner-todos";
 
 import * as React from "react";
@@ -460,10 +459,6 @@ function TaskDetailInner() {
           </div>
         </nav>
       </header>
-      {task.planner_intent_review && (
-        <PlannerIntentReviewCard key={task.planner_intent_review.id} task={id} review={task.planner_intent_review} onRefresh={loadTask} />
-      )}
-      {tab === "sessions" && section === "chat" && <PlannerIntentReviewHistory items={task.planner_intent_review_history ?? []} />}
       {task.pause_overdue && (
         <div role="status" className="border-b bg-amber-500/10 px-4 py-2 text-xs text-amber-800 dark:text-amber-300">
           停止确认超时，已停止派发，后台仍在检查执行器退出状态。

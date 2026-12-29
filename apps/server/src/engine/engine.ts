@@ -9,7 +9,6 @@ import {NativeActivityRecovery} from './native-activity-recovery.js';
 import {taskChainExhausted} from '../db/task-model-chain.js';
 import {ContextLimitError} from '../pi/diagnostic.js';
 import {MODEL_CHAIN_CHANGED,pendingPlannerWakeups,plannerWakeupReady,newPriorityHints} from './planner-wakeup.js';
-import {latestTaskIntentID,savePlannerIntentReview} from '../db/planner-intent-review.js';
 import {goalsBootstrap} from '../db/goals-bootstrap.js';
 import {markWorkerReleased,recoverWorkerSettlements} from '../db/worker-drafts.js';
 import {WorkerReleaseQueue} from './worker-release-queue.js';
@@ -632,7 +631,6 @@ export class Engine {
       // that cannot dispatch any work must still be bounded by task timeout.
       if (task) await this.db.tasks().stampFirstRun(rt.taskID, task.timeout_seconds);
       const planningRoundID=randomUUID();
-      const intentBefore = await latestTaskIntentID(this.db, rt.expID).catch(() => null);
       const turn=this.beginActivityTurn(rt,{worker:"planner"},planningRoundID);
       try {
       let planningSucceeded=false;
@@ -674,15 +672,6 @@ export class Engine {
         });
         for(const id of deliveredWakeupIDs)attemptedPriorityHints.delete(Number(id));
         rt.triggers.splice(0,triggerCount);if(moreContext)this.notify(rt.taskID,"继续读取本轮未交付的领域变化");retryAfter=0;
-        const review = await savePlannerIntentReview(this.db, rt.taskID, rt.expID, intentBefore,
-          db => this.coordinator.assert(rt.taskID, rt.lease!, db));
-        if (review !== 'unchanged') this.emitActivity(rt.taskID,{
-          worker:'planner', kind:'status',
-          summary:review === 'created'
-            ? '连续三个完成轮次没有新增意图，已生成待人工确认的复核意图。'
-            : '本轮复核记录未能保存，规划结果已保留。',
-          metadata:{...turn.metadata,event_type:'planner_intent_review',status:review === 'created' ? 'waiting' : 'failed'},
-        });
       }
       } finally { await turn.finish(); }
       rt.plannerBusy = null;

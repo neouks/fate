@@ -29,7 +29,9 @@ export function conversationTurns(items:Activity[]):ConversationTurn[] {
     // Scheduling waits remain in the activity log but are not conversation content.
     if(a.kind==='status' && (a.metadata?.event_type==='resource_wait' ||
       /^(?:收尾规划)?正在等待执行资源(?:；尚未加载模型会话或连接 MCP)?[。.]?$/.test((a.summary || a.detail || '').trim())))continue;
-    const lane=`${a.worker==='main'?'mainagent':a.worker}:${a.intent_id??''}:${a.main_seg??0}:${a.source_task_id??''}`;
+    // The attached intent is the result of this Planner turn, not its session.
+    const intent = a.worker==='planner' && a.metadata?.event_type==='planner_forced_dispatch' ? '' : a.intent_id??'';
+    const lane=`${a.worker==='main'?'mainagent':a.worker}:${intent}:${a.main_seg??0}:${a.source_task_id??''}`;
     if(isSteering(a)&&!turnID(a)){
       turns.push({key:`steering:${a.source_task_id??''}:${a.seq}`,user:false,steps:[a]});continue;
     }
