@@ -27,11 +27,6 @@ export async function findingPublished(db:Database,expID:number,nodeID:number) {
   ) UPDATE explorations SET published_revision=published_revision+1 WHERE id IN (SELECT exploration_id FROM saved)`,[expID,`finding:${nodeID}`,nodeID]);
 }
 
-export async function blackboardRevision(db:Database,expID:number) {
-  // A per-graph counter serializes commits; sequence IDs alone are not commit order.
-  return Number((await db.query('SELECT published_revision FROM explorations WHERE id=$1',[expID])).rows[0]?.published_revision??0);
-}
-
 /** Only release a durable event after the native session and its slot have exited. */
 export async function markWorkerReleased(db:Database,expID:number,intentID:number) {
   await db.transaction(async tx=>{

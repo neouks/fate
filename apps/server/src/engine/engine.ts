@@ -8,11 +8,10 @@ import {ActivityOutbox,type ActivityJournal} from './activity-outbox.js';
 import {NativeActivityRecovery} from './native-activity-recovery.js';
 import {taskChainExhausted} from '../db/task-model-chain.js';
 import {ContextLimitError} from '../pi/diagnostic.js';
-import {MODEL_CHAIN_CHANGED,pendingPlannerWakeups,plannerWakeupReady,plannerHeartbeatDue,newPriorityHints,
-  idleReviewKey,isIdleReview,PlannerIdleGuard,PLANNER_IDLE_REVIEW_LIMIT} from './planner-wakeup.js';
+import {MODEL_CHAIN_CHANGED,pendingPlannerWakeups,plannerWakeupReady,newPriorityHints} from './planner-wakeup.js';
 import {latestTaskIntentID,savePlannerIntentReview} from '../db/planner-intent-review.js';
 import {goalsBootstrap} from '../db/goals-bootstrap.js';
-import {blackboardRevision,markWorkerReleased,recoverWorkerSettlements} from '../db/worker-drafts.js';
+import {markWorkerReleased,recoverWorkerSettlements} from '../db/worker-drafts.js';
 import {WorkerReleaseQueue} from './worker-release-queue.js';
 import {LiveStreamWriter,runnerActivityMetadata} from './live-stream.js';
 import {recoverExpiredRuntimes} from './runtime-config.js';
@@ -24,7 +23,7 @@ import {normalizeContract,validateResult,type IntentResult} from '../agent/inten
 import {correctionIdentity,correctionMessage,stoppedWorkerCriteria,validateWorkerCorrection,type WorkerCorrection} from '../agent/worker-correction.js';
 import {validateResultEvidence} from '../tools/coordination.js';
 import {randomUUID} from 'node:crypto';
-import {pendingPlannerContext,acknowledgePlannerContext} from '../db/planner-context.js';
+import {hasPendingPlannerChanges,pendingPlannerContext,acknowledgePlannerContext} from '../db/planner-context.js';
 import {TriggerScheduler} from './triggers.js';
 import {acquireSessionLease} from './session-lease.js';
 import {leaseWatchdog} from './lease-watchdog.js';
@@ -90,7 +89,6 @@ interface TaskRuntime {
   workerNames:Set<string>;
   executions: Set<Promise<void>>;
   plannerReserved: boolean;
-  idleGuard: PlannerIdleGuard;
   ready: boolean;
   taskID: number;
   expID: number;
@@ -219,7 +217,7 @@ export class Engine {
       if (!task) throw new Error(`任务 #${taskID} 不存在`);
       const rt: TaskRuntime = {
         taskID, ready: false, workerCount: 0, workerNames:new Set(), executions:new Set(), plannerReserved:false, expID: task.exploration_id, triggers: [], work: new Map(),
-        plannerBusy: null, idleGuard:new PlannerIdleGuard(), stopped: false, paused: task.paused === true || task.status === "paused",
+        plannerBusy: null, stopped: false, paused: task.paused === true || task.status === "paused",
         settling: false, loops: [], todos: new TodoStore(this.db), notifyPending: false,
         notifyWaiters: [], workerWaiters: [], started: false, workerRevision: 0, activityTail: Promise.resolve(),
         activityJournal:this.activityOutbox.writer({scope:'task',scopeID:task.exploration_id,taskID}),
@@ -537,14 +535,15 @@ export class Engine {
   // ─── plannerLoop ──────────────────────────────────────────────────────────
 
   private async plannerLoop(rt: TaskRuntime): Promise<void> {
-    let retryAfter=0,lastPlannedAt=0,lastRevision=-1;
+    let retryAfter=0,lastPlannerWakeupAt=Date.now();
     let contextBlocked=false;
     const attemptedPriorityHints=new Set<number>();
     while (!rt.stopped) {
       // Poll the durable inbox without invoking an LLM on each poll. Cross-instance
       // facts/checkpoints become visible even if a process-local notification is lost.
       const settings = await this.db.tasks().getTask(rt.taskID);
-      await this.waitNotify(rt, Math.min(5000,Math.max(1,settings?.plan_heartbeat_seconds ? settings.plan_heartbeat_seconds * 1000 : this.cfg.heartbeatMs)));
+      const heartbeatMs=Math.max(1,settings?.plan_heartbeat_seconds?settings.plan_heartbeat_seconds*1000:this.cfg.heartbeatMs);
+      await this.waitNotify(rt,Math.min(5000,heartbeatMs));
       if (rt.stopped) break;
       // High-priority messages bypass debounce; a new notification can also
       // interrupt a debounce already in progress. Remote events use the inbox.
@@ -582,21 +581,20 @@ export class Engine {
       const newHints=newPriorityHints(wakeups,attemptedPriorityHints);
       if(Date.now()<retryAfter&&!newHints.length)continue;
       if(newHints.length)rt.priorityPending=true;
-      const revision=await blackboardRevision(this.db,rt.expID);
-      const heartbeat=Math.max(1,settings?.plan_heartbeat_seconds?settings.plan_heartbeat_seconds*1000:this.cfg.heartbeatMs);
-      const hasActiveIntent=await s.hasActiveIntent();
-      const inspect=plannerHeartbeatDue({now:Date.now(),lastPlannedAt,heartbeatMs:heartbeat,running:counts.running,
-        revisionChanged:revision!==lastRevision,unfinished:!!settings?.auto_scenario||counts.met<counts.goals,hasActiveIntent});
-      if(!plannerWakeupReady(wakeups,{now:Date.now(),running:counts.running,hasControl:rt.triggers.length>0,heartbeatDue:inspect}))continue;
-      const idleKey=idleReviewKey(counts,revision,hasActiveIntent,!!settings?.auto_scenario);
-      if(await rt.idleGuard.suppressHeartbeat(this.db,rt.expID,idleKey,wakeups.length>0||rt.triggers.length>0))continue;
+      const now=Date.now();
+      const heartbeatDue=now-lastPlannerWakeupAt>=heartbeatMs;
+      if(heartbeatDue){
+        lastPlannerWakeupAt=now;
+        this.graphMaintenance.request(rt.taskID,rt.expID);
+      }
+      const hasControl=rt.triggers.length>0;
+      const hasPendingChanges=heartbeatDue&&!hasControl&&!wakeups.length&&await hasPendingPlannerChanges(this.db,rt.expID);
+      if(!plannerWakeupReady(wakeups,{now,running:counts.running,hasControl,heartbeatDue,hasPendingChanges}))continue;
       // Leave the inbox unacknowledged until a route is available again.
       if(await taskChainExhausted(this.db,rt.taskID))continue;
       if(!await this.acquirePlanner(rt))continue;
       const plannerController=new AbortController();rt.plannerAbort=plannerController;
       let resourceLease:RuntimeResourceLease|undefined;
-      // undefined leaves the budget untouched on abort, failure or a lost lease.
-      let reviewKey:string|null|undefined;
       try{
       if(rt.stopped||rt.paused||rt.settling)continue;
       resourceLease=await acquireRuntimeResources(this.db,{taskID:rt.taskID,role:'planner'},plannerController.signal,
@@ -607,7 +605,6 @@ export class Engine {
       const wakeups=await pendingPlannerWakeups(this.db,rt.expID);
       for(const event of newPriorityHints(wakeups,attemptedPriorityHints))attemptedPriorityHints.add(Number(event.id));
       rt.priorityPending=false;
-      const revision=await blackboardRevision(this.db,rt.expID);
       // Durable settlement/control events are the wakeup authority, including
       // events whose result contains no new fact. Never discard one by a hash.
       await rt.todos.load(rt.expID);
@@ -618,16 +615,17 @@ export class Engine {
       if(!settings?.auto_scenario&&(await s.executionCounts()).goalsSatisfied)continue;
       const goal = task?.goal ?? task?.description ?? "";
 
-      await this.db.query('UPDATE explorations SET round_no=round_no+1 WHERE id=$1',[rt.expID]);
-      this.graphMaintenance.request(rt.taskID,rt.expID);
-      if (rt.stopped || rt.paused || rt.settling) continue;
-      // Maintenance may finish after this snapshot. Only events actually
-      // delivered below are acknowledged; later changes remain durable.
+      // Only events delivered below are acknowledged; later changes stay pending.
       const pending=await pendingPlannerContext(this.db,rt.taskID,rt.expID);
+      const triggerCount=rt.triggers.length;
       const reasons=[...rt.triggers,
         ...(wakeups.length?[`持久化通知：${wakeups.map(w=>`${w.kind} (#${w.id})`).join('、')}`]:[]),
         ...(pending.ids.length?[`待交付领域变化：${pending.ids.length} 条${pending.more?'（后续仍有分页）':''}`]:[])];
-      const triggersText=`【本轮触发】\n${reasons.length?reasons.join('\n'):'心跳巡检（本轮无待交付通知）'}`;
+      if(!reasons.length||rt.stopped||rt.paused||rt.settling)continue;
+      await this.db.query('UPDATE explorations SET round_no=round_no+1 WHERE id=$1',[rt.expID]);
+      this.graphMaintenance.request(rt.taskID,rt.expID);
+      if(rt.stopped||rt.paused||rt.settling)continue;
+      const triggersText=`【本轮触发】\n${reasons.join('\n')}`;
       const model = await this.modelFor(rt, "planner");
       if (!model) { retryAfter=Date.now()+60_000;continue; }
       // Planning itself uses an execution lease and model resources. A Planner
@@ -635,7 +633,6 @@ export class Engine {
       if (task) await this.db.tasks().stampFirstRun(rt.taskID, task.timeout_seconds);
       const planningRoundID=randomUUID();
       const intentBefore = await latestTaskIntentID(this.db, rt.expID).catch(() => null);
-      const triggerCount=rt.triggers.length;
       const turn=this.beginActivityTurn(rt,{worker:"planner"},planningRoundID);
       try {
       let planningSucceeded=false;
@@ -676,8 +673,7 @@ export class Engine {
           await db.query('UPDATE blackboard_wakeups SET acknowledged_at=now() WHERE exploration_id=$1 AND id=ANY($2::bigint[])',[rt.expID,deliveredWakeupIDs]);
         });
         for(const id of deliveredWakeupIDs)attemptedPriorityHints.delete(Number(id));
-        reviewKey=isIdleReview(triggerCount,deliveredWakeupIDs.length,moreContext,pending.changes)?idleKey:null;
-        rt.triggers.splice(0,triggerCount);if(moreContext)this.notify(rt.taskID,"继续读取本轮未交付的领域变化");lastPlannedAt=Date.now();lastRevision=revision;retryAfter=0;
+        rt.triggers.splice(0,triggerCount);if(moreContext)this.notify(rt.taskID,"继续读取本轮未交付的领域变化");retryAfter=0;
         const review = await savePlannerIntentReview(this.db, rt.taskID, rt.expID, intentBefore,
           db => this.coordinator.assert(rt.taskID, rt.lease!, db));
         if (review !== 'unchanged') this.emitActivity(rt.taskID,{
@@ -692,7 +688,7 @@ export class Engine {
       rt.plannerBusy = null;
       }catch(error){
         if(!plannerController.signal.aborted){retryAfter=Date.now()+60_000;this.emitActivity(rt.taskID,{worker:'planner',kind:'result',isError:true,summary:`规划准备失败：${String(error)}`});}
-      }finally{resourceLease?.release();rt.plannerBusy=null;await this.releasePlanner(rt);}
+      }finally{resourceLease?.release();rt.plannerBusy=null;await this.releasePlanner(rt);lastPlannerWakeupAt=Date.now();}
 
       this.wakeWorkers(rt);
 
@@ -701,16 +697,6 @@ export class Engine {
       const after = await s.executionCounts();
       if (!settings?.auto_scenario && after.goalsSatisfied && await this.db.tasks().executionMode(rt.expID)!=='manual') {
         if (await this.finishTask(rt, 'done', GOALS_SATISFIED)) break;
-      }
-      if(reviewKey!==undefined){
-        const afterKey=reviewKey&&!rt.triggers.length
-          ?idleReviewKey(after,await blackboardRevision(this.db,rt.expID),await s.hasActiveIntent(),!!settings?.auto_scenario)
-          :null;
-        if(rt.idleGuard.completed(reviewKey,afterKey)){
-          this.emitActivity(rt.taskID,{worker:'planner',kind:'status',
-            summary:`目标尚未完成。连续 ${PLANNER_IDLE_REVIEW_LIMIT} 次空闲巡检无进展，已停止重复调用模型，等待新消息或任务变化。`,
-            metadata:{event_type:'planner_idle',status:'waiting',idle_reviews:PLANNER_IDLE_REVIEW_LIMIT}});
-        }
       }
     }
   }

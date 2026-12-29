@@ -1,6 +1,15 @@
 import type {Database} from './index.js';
 import {progressSummary,resultSummary,stopSummary} from '../agent/context-projection.js';
 
+/** A derived digest refresh can ride along with a round but cannot wake one. */
+export async function hasPendingPlannerChanges(db:Database,expID:number){
+  const {rows:[row]}=await db.query<{pending:boolean}>(`SELECT EXISTS (
+    SELECT 1 FROM exploration_context_events WHERE exploration_id=$1 AND acknowledged_at IS NULL
+      AND (kind<>'cold_summaries' OR subject_type IS DISTINCT FROM 'index')
+  ) AS pending`,[expID]);
+  return row?.pending===true;
+}
+
 export async function pendingPlannerContext(db:Database,taskID:number,expID:number) {
   const fetched=(await db.query(`SELECT id,node_id,kind,subject_type,subject_id,subject_version,source_task_id,changed_fields
     FROM exploration_context_events WHERE exploration_id=$1 AND acknowledged_at IS NULL

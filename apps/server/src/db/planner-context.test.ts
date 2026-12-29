@@ -8,7 +8,7 @@ import { contextGetTool } from '../tools/context-read.js';
 import { runContext } from '../tools/context.js';
 import { goalIntegritySQL } from './goal-integrity-migration.js';
 import { Database } from './index.js';
-import { pendingPlannerContext } from './planner-context.js';
+import { acknowledgePlannerContext, hasPendingPlannerChanges, pendingPlannerContext } from './planner-context.js';
 
 test('Planner notifications only publish field references backed by stored content', {
   skip: process.env.FATE_TEST_POSTGRES !== '1',
@@ -49,7 +49,7 @@ test('Planner notifications only publish field references backed by stored conte
       (5,1,9,'');
   `);
 
-  const { changes } = await pendingPlannerContext(db, 1, 1);
+  const { changes, ids } = await pendingPlannerContext(db, 1, 1);
   const byRef = new Map(changes.map(change => [change.ref, change]));
   for (const id of [1, 2, 3, 4, 6, 7, 9]) {
     const entry = byRef.get('node:' + id);
@@ -74,4 +74,15 @@ test('Planner notifications only publish field references backed by stored conte
   assert.deepEqual(JSON.parse(block.text).items.map((item: { content: string }) => item.content), [
     'Catalogue has two entries', '{"tested":"catalogue"}', 'Catalogue entry checked',
   ]);
+
+  assert.equal(await hasPendingPlannerChanges(db, 1), true);
+  await acknowledgePlannerContext(db, 1, 'catalogue-fixture', ids);
+  assert.equal(await hasPendingPlannerChanges(db, 1), false);
+  await db.query(`INSERT INTO exploration_context_events(exploration_id,kind,subject_type,subject_id)
+    VALUES(1,'cold_summaries','index',1)`);
+  assert.equal(await hasPendingPlannerChanges(db, 1), false);
+  assert.equal((await pendingPlannerContext(db, 1, 1)).ids.length, 1);
+
+  await db.query(`UPDATE exploration_nodes SET payload=payload||'{"summary":"New catalogue entries"}' WHERE id=5`);
+  assert.equal(await hasPendingPlannerChanges(db, 1), true);
 });
