@@ -6,6 +6,7 @@ import {pendingHumanInputSources} from '../db/human-input.js';
 import {stoppedWorkerCriteria} from './worker-correction.js';
 import {stoppedAcceptanceIndices} from './worker-assignment.js';
 import {plannerConvergenceContext,plannerConvergenceState} from './planner-convergence.js';
+import {PLANNER_FALLBACK_TOOLS} from './planner-continuation.js';
 import {configuredBash,resolveShell} from '../config/execution.js';
 import {targetProxy} from '../egress/upstream.js';
 import {withRuntimeResources,type RuntimeResourceLease} from '../engine/runtime-resources.js';
@@ -259,6 +260,7 @@ async function runWorkerSession(input:WorkerRunInput,active:NativeRunSession):Pr
   if(!intent||intent.state!=='running'||intent.owner!==workerName||intent.payload.cancelled_by_user)throw new Error('当前 Worker 不再持有运行中的意图');
   if (intent.payload.execution_result) return {aborted:false,stopReason:'completed',lastAssistantText:String((intent.payload.execution_result as Record<string,unknown>).summary??''),usage:{input:0,output:0,cacheRead:0,cacheWrite:0}};
   const contract = normalizeContract(intent.payload.contract,String(intent.payload.summary??''));
+  const fallbackReview=typeof intent.payload.planner_fallback_round==='string';
   const runDir = ensureTaskWorkspace(dataDir,taskID,{role:'worker',intentID:intent.id});
   mkdirSync(runDir, { recursive: true });
 
@@ -300,7 +302,7 @@ async function runWorkerSession(input:WorkerRunInput,active:NativeRunSession):Pr
   const {maxTurns,maxDurationMs} = agentBudgets(rc,{maxTurns:input.maxTurns,maxDurationMs:input.maxDurationMs});
   ctx.agentSessionState=active.snapshot;
   // PI retains process execution and output handling for task-tagged Bash.
-  const execution=await executionTools(ctx,runDir,input);
+  const execution=fallbackReview?{tools:[],names:[],extensions:[]}:await executionTools(ctx,runDir,input);
   tools.push(...execution.tools);
   const executionJournal=journalTools(journal,ctx,new Set(['bash','write','edit','http_request','shell_open','shell_send',...execution.tools.map(t=>t.name)]));
   const runner = await createTrackedRunner(db,taskID,"worker",{
@@ -333,9 +335,10 @@ async function runWorkerSession(input:WorkerRunInput,active:NativeRunSession):Pr
     systemPrompt: system,
     customTools: tools,
     extensionFactories:execution.extensions,
-    ...await roleResources(db, "worker", agentEnv.skillsDir),
+    ...(fallbackReview?{}:await roleResources(db, "worker", agentEnv.skillsDir)),
     signal: input.signal, maxTurns, maxDurationMs,
-    toolAllowlist: [...nativeToolNames("worker"), "mcp__*",...execution.names, ...tools.map((t) => t.name)].filter((n) => !disabledBuiltin.has(n)),
+    toolAllowlist: (fallbackReview?PLANNER_FALLBACK_TOOLS:
+      [...nativeToolNames("worker"), "mcp__*",...execution.names, ...tools.map((t) => t.name)]).filter(n=>!disabledBuiltin.has(n)),
     resumeSessionPath: active.file,
     canonicalSessionPath:active.canonical,flushNativeSession:active.flush,
     onSessionCompacted:async manager=>{await active.compact(manager);},

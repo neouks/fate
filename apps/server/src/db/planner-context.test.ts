@@ -5,6 +5,7 @@ import test from 'node:test';
 import pg from 'pg';
 import { postgresDSN } from '../config/index.js';
 import { contextGetTool } from '../tools/context-read.js';
+import { addIntentTool } from '../tools/intents.js';
 import { runContext } from '../tools/context.js';
 import { goalIntegritySQL } from './goal-integrity-migration.js';
 import { Database } from './index.js';
@@ -101,4 +102,15 @@ test('Planner notifications only publish field references backed by stored conte
   const { dispatch } = (await readPlannerReport(db, 1, 'legacy', {dispatch:0,steering:0}))!;
   assert.equal(dispatch.created_total, 1);
   assert.deepEqual(dispatch.items.map(item => [item.intent_id,item.status]), [[10,'automatic']]);
+
+  const planner=addIntentTool(runContext(db,1,1,'planner'));
+  for(const summary of [
+    '核对意图 #10 之后新增的结果能否推进尚未验收的目标 #1，整理剩余缺口和下一步',
+    '核对目标 #1 与最近的已保存结果，整理验收缺口和可执行的下一步',
+  ]){
+    const rejected=await planner.execute('catalogue-template',{intents:[{summary}]});
+    assert.equal(rejected.isError,true);
+    assert.match(JSON.stringify(rejected.content),/PLANNER_REVIEW_TEMPLATE/);
+  }
+  assert.equal(await db.exploration(1).hasOpenIntent(),false);
 });

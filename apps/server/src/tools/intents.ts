@@ -113,6 +113,11 @@ export function addIntentTool(ctx: ToolRunContext) {
           await lockTaskGraph(db,c.taskID,c.expID);
           const receipt=await priorPlannerDispatch(db,c,{intents:items},items.length===1?items[0]:undefined);
           if(receipt?.prior)return {results:receipt.prior,replayed:true};
+          if(c.role==='planner'&&items.some(({summary})=>{
+            const text=summary.normalize('NFKC').replace(/\s+/gu,'');
+            return /^核对意图#\d+之后新增的结果能否推进[^,，。]+[,，]整理剩余缺口和下一步[。.]?$/u.test(text)||
+              /^核对[^,，。]+与最近的已保存结果[,，]整理验收缺口和可执行的下一步[。.]?$/u.test(text);
+          }))throw new ToolResultError('这是历史自动复核模板。更换意图编号不会形成新的工作。',{error_code:'PLANNER_REVIEW_TEMPLATE'});
           const capabilities = await workerCapabilities({...c, db});
           const s = db.exploration(c.expID), originFact = await s.originFactID();
           const submitted: SubmittedIntent[] = [];
