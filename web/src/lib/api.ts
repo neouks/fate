@@ -292,11 +292,9 @@ export const api = {
   deleteTaskTemplate: (id: number) => del<{ deleted: number }>(`/task-templates/${id}`),
   updateTaskLLMProfiles: (id: string, llmProfileIds: number[], activeLLMProfileId?: number) =>
     put<{
-      id: string;
+      ok: boolean;
       llm_profile_ids: number[];
-      active_llm_profile_id?: number;
-      llm_failover_state: string;
-      reopened_intents: number;
+      active_llm_profile_id: number | null;
       switch_event?: Activity;
     }>(`/tasks/${id}/llm`, {
       llm_profile_ids: llmProfileIds,

@@ -151,7 +151,7 @@ export function TaskSettings({
                   setIDs([]);
                   setActive("");
                 } else {
-                  setIDs([id, ...ids.filter((v) => v !== id)]);
+                  if(!ids.includes(id))setIDs([id,...ids]);
                   setActive(id);
                 }
               }}

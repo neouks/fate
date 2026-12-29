@@ -472,6 +472,7 @@ export function SessionsTab({
   visible = true,
   processOpen, onProcessOpenChange,
   onPlannerStateChange,
+  onModelTransition,
   workerExecutionAllowed = true,
   pausePending = false,
 }: {
@@ -482,6 +483,7 @@ export function SessionsTab({
   workerExecutionAllowed?: boolean;
   pausePending?: boolean;
   onPlannerStateChange?: (state:{taskId:string;todos:PlannerTodo[]|null;connected:boolean})=>void;
+  onModelTransition?:()=>void;
 }) {
   const humanInputs=useHumanInputs(taskId);
   const [auditFilter,setAuditFilter]=React.useState<AuditFilter>("all");
@@ -970,6 +972,7 @@ export function SessionsTab({
           }
           if ((a.kind === "llm_switch" || a.kind === "llm_failover") && !llmToastSeqRef.current.has(a.seq)) {
             llmToastSeqRef.current.add(a.seq);
+            onModelTransition?.();
             const transition = a.metadata?.llm_transition;
             if (transition?.mode === "exhausted" || a.is_error) {
               toast.error(a.summary, { id: `task-${taskId}-llm-${a.seq}` });
@@ -1002,7 +1005,7 @@ export function SessionsTab({
       setStreaming([]);
       esRef.current = null;
     };
-  }, [taskId, visible, patchStore, transcriptPositions]);
+  }, [taskId, visible, patchStore, transcriptPositions, onModelTransition]);
 
   const readIntentAssets = React.useCallback(async (signal: AbortSignal) => {
     const assets = await api.taskIntentAssets(taskId, 0, 300, signal);

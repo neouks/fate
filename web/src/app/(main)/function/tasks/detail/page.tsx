@@ -107,45 +107,44 @@ function TaskDetailLoading() {
   );
 }
 
-function TaskHeaderModel({task,profiles,onUpdated}:{task:Task;profiles:LLMProfile[];onUpdated:()=>void}) {
+type TaskModelUpdate = Awaited<ReturnType<typeof api.updateTaskLLMProfiles>>;
+
+function TaskHeaderModel({task,profiles,onUpdated}:{task:Task;profiles:LLMProfile[];onUpdated:(result:TaskModelUpdate)=>void}) {
   const [resolvedId,setResolvedId]=React.useState<number|undefined>();
-  const [savedSelection,setSavedSelection]=React.useState<{taskId:string;id:string}|null>(null);
   const [busy,setBusy]=React.useState(false);
   const [error,setError]=React.useState("");
-  const load=React.useCallback(async()=>{
-    const result=await api.taskLLMResolution(task.id);
-    setResolvedId(result.worker.profile_id);
-    setError("");
-  },[task.id]);
-  React.useEffect(()=>{
-    let active=true;
-    void load().catch(e=>{if(active)setError((e as Error).message);});
-    const timer=setInterval(()=>{if(!document.hidden)void load().catch(()=>{});},30_000);
-    return ()=>{active=false;clearInterval(timer);};
-  },[load]);
   const selection=taskModelSelection(task);
+  const bound=selection.ids.length>0;
+  const exhausted=task.llm_failover_state==='chain_exhausted';
   React.useEffect(()=>{
-    if(savedSelection&&(savedSelection.taskId!==task.id||savedSelection.id===selection.active))setSavedSelection(null);
-  },[savedSelection,task.id,selection.active]);
-  const selected=savedSelection?.taskId===task.id?savedSelection.id:selection.active;
-  const resolved=profiles.find(profile=>String(profile.id)===String(selected||resolvedId));
+    setResolvedId(undefined);
+    setError("");
+    if(bound)return;
+    let active=true;
+    const load=()=>{if(!document.hidden)void api.taskLLMResolution(task.id).then(result=>{
+      if(active){setResolvedId(result.worker.profile_id);setError("");}
+    }).catch(e=>{if(active)setError((e as Error).message);});};
+    load();
+    const timer=setInterval(load,30_000);
+    return ()=>{active=false;clearInterval(timer);};
+  },[bound,task.id]);
+  const selected=exhausted?"":selection.active;
+  const resolved=exhausted?undefined:profiles.find(profile=>String(profile.id)===String(bound?selected:resolvedId));
   async function change(value:string){
     if(busy)return;
     setBusy(true);
     try {
       const chosen=value==="default"?undefined:Number(value);
-      const ids=chosen===undefined?[]:[chosen,...selection.ids.map(Number).filter(id=>id!==chosen)];
-      await api.updateTaskLLMProfiles(task.id,ids,chosen);
-      setSavedSelection({taskId:task.id,id:chosen===undefined?"":String(chosen)});
-      onUpdated();
-      await load();
+      const ids=chosen===undefined?[]:selection.ids.includes(value)?selection.ids.map(Number):[chosen,...selection.ids.map(Number)];
+      const result=await api.updateTaskLLMProfiles(task.id,ids,chosen);
+      onUpdated(result);
       toast.success("任务模型已切换，下一次模型请求生效");
     } catch(e) {toast.error(`切换模型失败：${(e as Error).message}`);}
     finally {setBusy(false);}
   }
   return <div className="task-header-model min-w-0" title={error||"本任务的模型配置；对 Planner、Worker 和 Main Agent 生效"}>
-    <ModelPicker profiles={profiles} value={selected||"default"} resolved={resolved} ariaLabel="任务模型"
-      placeholder={error?"模型暂不可用":"选择模型"} showProfileName side="bottom"
+    <ModelPicker profiles={profiles} value={bound?selected:"default"} resolved={resolved} ariaLabel="任务模型"
+      placeholder={exhausted?"候补模型已耗尽":error?"模型暂不可用":"选择模型"} showProfileName side="bottom"
       disabled={busy} onChange={value=>void change(value)} />
   </div>;
 }
@@ -264,6 +263,15 @@ function TaskDetailInner() {
     loadTask();
     loadStats();
   }, [loadStats, loadTask]);
+  const refreshTaskModels=React.useCallback(()=>{
+    taskLoadInFlight.current=null;
+    loadTask();
+  },[loadTask]);
+  const applyTaskModels=React.useCallback((result:TaskModelUpdate)=>{
+    setTask(current=>current?.id===id?{...current,llm_profile_ids:result.llm_profile_ids,
+      active_llm_profile_id:result.active_llm_profile_id??undefined}:current);
+    refreshTaskModels();
+  },[id,refreshTaskModels]);
   React.useEffect(() => {
     setTask(null);
     setLoaded(false);
@@ -401,7 +409,7 @@ function TaskDetailInner() {
           <div className="task-header-mode">{modeControl}</div>
           <div className="task-header-settings">
             <PlannerTodos key={`planner-todos:${id}`} todos={plannerState?.taskId===id?plannerState.todos:null} connected={plannerState?.taskId===id&&plannerState.connected} />
-            <TaskHeaderModel task={task} profiles={profiles} onUpdated={load} />
+            <TaskHeaderModel task={task} profiles={profiles} onUpdated={applyTaskModels} />
           </div>
           <div className="task-header-tools">
             <Button asChild variant="ghost" size="icon-sm">
@@ -474,6 +482,7 @@ function TaskDetailInner() {
             processOpen={processOpen && tab === "sessions" && section === "chat" && panel !== "settings"}
             onProcessOpenChange={setProcessOpen}
             onPlannerStateChange={setPlannerState}
+            onModelTransition={refreshTaskModels}
             pausePending={task.pause_pending}
             workerExecutionAllowed={!task.paused && !task.queued && !task.pause_pending && task.status === "running"}
           />
@@ -522,7 +531,7 @@ function TaskDetailInner() {
           </section>
         )}
       </div>
-      {panel === "settings" && <TaskSettings task={task} modeControl={modeControl} profiles={profiles} onClose={()=>navigate({tab,panel:null})} onUpdated={load} archive={<>
+      {panel === "settings" && <TaskSettings task={task} modeControl={modeControl} profiles={profiles} onClose={()=>navigate({tab,panel:null})} onUpdated={refreshTaskModels} archive={<>
 {canArchive ? (
                     <AlertDialog>
                       <AlertDialogTrigger asChild>{archiveTrigger}</AlertDialogTrigger>
