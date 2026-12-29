@@ -18,6 +18,7 @@ import {USAGE_STORAGE_ERROR} from './usage-outbox.js';
 import type {UsageScope} from '../db/usage-ledger.js';
 import {readWorkerTokenBudget} from '../db/worker-token-budget.js';
 import {readSessionPreferences,sessionProfile} from '../db/session-preferences.js';
+import {failTaskModelProfile} from '../db/task-model-chain.js';
 
 /** The management DTO and all role sessions use this same precedence and ordered chain. */
 export async function resolveModelProfiles(db:Database,taskID:number,role:string,context?:{conversationID?:number;profileID?:number;sessionKey?:string}) {
@@ -106,6 +107,7 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
     const notifyWindow=()=>{for(const listener of windowListeners)listener(sources[index]!.model.contextWindow);};
     let lastResponse:AssistantMessage|undefined;
     let index=0,lastError='',lastResponseIndex=0,purpose:'conversation'|'compaction'='conversation';
+    const attemptedProfiles=new Set<number>();
     let runtimeID:string|undefined,scope:UsageScope={};
     let observer:CompactionObserver|undefined;
     let outputRecovery=false;
@@ -151,6 +153,7 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
       }
       if(changedProviders.length)await runtime.refresh({providers:changedProviders,allowNetwork:false,signal});
       signal?.throwIfAborted();
+      if(nextResolved.revision!==resolved.revision||nextResolved.source!==resolved.source)attemptedProfiles.clear();
       resolved=nextResolved;profiles=nextProfiles;sources=nextPrepared.map(item=>item.source);
       selectionHash=nextHash;index=nextIndex;lastError='';lastResponse=undefined;lastResponseIndex=0;
     };
@@ -217,7 +220,10 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
         // pi may emit an aborted synthetic message after a host-completed tool turn.
         // It has no provider request and must not affect request retry state.
         if(m.stopReason==='aborted'&&!m.content?.length&&!m.usage?.totalTokens)return;
-        if(m.stopReason!=='error'&&m.stopReason!=='aborted')outputRecovery=false;
+        if(m.stopReason!=='error'&&m.stopReason!=='aborted'){
+          outputRecovery=false;
+          if(purpose==='conversation')attemptedProfiles.clear();
+        }
         const physical=sources.findIndex(s=>s.model.provider===m.provider);
         lastResponseIndex=physical>=0?physical:index;
         lastError=m.stopReason==='error'?cleanError(m.errorMessage??'模型调用失败',profiles):'';
@@ -235,18 +241,12 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
         const hard=isCredentialError(lastError);
         const transient=!!lastResponse&&isRetryableAssistantError(lastResponse);
         if(!hard&&!transient)return false;
-        const next=Math.max(index,lastResponseIndex+1);
-        if(resolved.source==='task_chain'){
-          const current=await db.transaction(async tx=>{
-            const row=(await tx.query('SELECT llm_chain_revision FROM tasks WHERE id=$1 FOR UPDATE',[taskID])).rows[0];
-            if(!row||Number(row.llm_chain_revision)!==resolved.revision)return false;
-            await tx.query(`UPDATE task_llm_profiles SET last_error=$3,status=CASE WHEN $4 THEN 'quota_exhausted' ELSE status END,
-              exhausted_at=CASE WHEN $4 THEN now() ELSE exhausted_at END WHERE task_id=$1 AND profile_id=$2`,[taskID,p.id,lastError,hard]);
-            if(next<sources.length)await tx.query('UPDATE tasks SET active_llm_profile_id=$2 WHERE id=$1',[taskID,profiles[next]!.id]);
-            return true;
-          });
-          if(!current)return true; // A user saved a newer chain; the next route loads it.
+        if(resolved.source==='task_chain'&&resolved.chain.length){
+          attemptedProfiles.add(p.id);
+          const result=await failTaskModelProfile(db,{taskID,revision:resolved.revision,profileID:p.id,error:lastError,hard,attempted:[...attemptedProfiles]});
+          return result.retry;
         }
+        const next=Math.max(index,lastResponseIndex+1);
         if(next>=sources.length)return false;
         index=next;
         notifyWindow();

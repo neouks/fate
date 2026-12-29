@@ -43,20 +43,27 @@ export class Coordinator {
   metrics(){return {worker_lock_contentions:this.lockContentions};}
   constructor(private db:Database,private defaultWorkers:number){}
   async workers(db=this.db){const value=await db.platform().getSetting('workers');return Math.min(128,Math.max(1,Number(value)||this.defaultWorkers));}
+  async lockAdmission(tx:Database){await tx.query('SELECT pg_advisory_xact_lock($1)',[ADMISSION_LOCK]);}
   /** Caller holds the global admission lock before task/node locks. */
-  async admit(tx:Database,taskID:number,mode:'start'|'bootstrap'|'resume'='start'){
+  async admit(tx:Database,taskID:number,mode:'start'|'bootstrap'|'resume'|'model-resume'='start'){
     const bootstrap=mode==='bootstrap';
-    await tx.query('SELECT pg_advisory_xact_lock($1)',[ADMISSION_LOCK]);
+    const modelResume=mode==='model-resume';
+    await this.lockAdmission(tx);
     const task=(await tx.query('SELECT * FROM tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL FOR UPDATE',[taskID])).rows[0];
     if(!task)throw Object.assign(new Error('task not found'),{statusCode:404});
     if(task.paused&&(await tx.query("SELECT 1 FROM runtime_task_commands WHERE task_id=$1 AND command='pause' AND status='pending'",[taskID])).rowCount)
       throw Object.assign(new Error('暂停尚未确认，暂不能恢复任务'),{statusCode:409});
-    if(task.paused && task.status==='running')
-      await reconcileTaskPause(tx,taskID,Number(task.exploration_id),mode==='resume');
+    const explicitResume=mode==='resume';
+    const paused=task.paused&&task.status==='running';
+    // A task can display as needing attention when its executor lease has expired.
+    const unattended=explicitResume&&!paused&&!task.queued&&['running','needs_attention'].includes(String(task.status))&&
+      !(await tx.query('SELECT 1 FROM engine_task_leases WHERE task_id=$1 AND expires_at>now()',[taskID])).rowCount;
+    if(paused||unattended)
+      await reconcileTaskPause(tx,taskID,Number(task.exploration_id),explicitResume);
     const reopening=['done','failed','timeout'].includes(String(task.status));
     // Reopening is an explicit user action. Old accepted goals must not cancel
     // the new work (especially OR), nor restart autonomous exploration.
-    if(reopening){
+    if(reopening&&!modelResume){
       if((await tx.query('SELECT 1 FROM engine_task_leases WHERE task_id=$1 AND expires_at>now()',[taskID])).rowCount)
         throw Object.assign(new Error('上一轮执行尚未退出，请等待停止确认后重新下发'),{statusCode:409});
       await tx.tasks().setExecutionMode(Number(task.exploration_id),'manual','reopen');
@@ -72,8 +79,11 @@ export class Coordinator {
     const queued=!alreadyActive&&(Number(active.rows[0]?.n)>=limit||(limit!==Infinity&&older.rows.length>0));
     await tx.query(`UPDATE tasks SET status='running',paused=false,queued=$2,queued_at=CASE WHEN $2 THEN COALESCE(queued_at,now()) ELSE NULL END,
       queue_mode=CASE WHEN $3 THEN 'bootstrap' WHEN status IN ('done','failed','timeout') THEN '' ELSE queue_mode END,completed_at=NULL,status_reason='',
-      first_run_at=CASE WHEN status IN ('done','failed','timeout') THEN NULL ELSE first_run_at END,
-      deadline_at=CASE WHEN status IN ('done','failed','timeout') THEN NULL WHEN NOT $2 AND paused_at IS NOT NULL THEN deadline_at+(now()-paused_at) ELSE deadline_at END,paused_at=CASE WHEN $2 THEN COALESCE(paused_at,now()) ELSE NULL END WHERE id=$1`,[taskID,queued,bootstrap]);
+      first_run_at=CASE WHEN status IN ('done','failed','timeout') AND NOT $4 THEN NULL ELSE first_run_at END,
+      deadline_at=CASE WHEN $4 AND deadline_at<=now() THEN CASE WHEN $5>0 THEN now()+make_interval(secs=>$5) END
+        WHEN status IN ('done','failed','timeout') AND NOT $4 THEN NULL
+        WHEN NOT $2 AND paused_at IS NOT NULL THEN deadline_at+(now()-paused_at) ELSE deadline_at END,
+      paused_at=CASE WHEN $2 THEN COALESCE(paused_at,now()) ELSE NULL END WHERE id=$1`,[taskID,queued,bootstrap,modelResume,Number(task.timeout_seconds??0)]);
     if(!bootstrap && task.status!=='created')await retryExhaustedChain(tx,taskID);
     return !queued;
   }

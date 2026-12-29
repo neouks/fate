@@ -2,6 +2,7 @@ import {workIdentity,directionIdentity} from '../agent/work-identity.js';
 import {retryUsageHold} from './worker-token-budget.js';
 import {GraphWriteDenied,readableTaskSQL} from './graph_view.js';
 import {ensureIntentWorkIndex,workIndexKeys,workAssets,workResourceAsset} from './intent-work-index.js';
+import {hasDeferredOperationReview} from './operation-journal.js';
 // 探索图 store：节点/边/锚点、意图指纹去重、advisory-lock 队列领取、状态机、activity 写入。
 // 忠实平移自 Go 版 db/exploration.go + db/worker_queue.go 的核心路径；
 // 列表/统计类只读方法按需在后续模块补充。
@@ -343,7 +344,8 @@ export class ExplorationStore {
     try {
       if (requireManaged) {
         const modeRes = await tx.query<{ mode: string; satisfied: boolean; paused: boolean }>(
-          `SELECT execution_mode AS mode, paused, task_goals_satisfied(exploration_id) AS satisfied
+          `SELECT execution_mode AS mode, paused, CASE WHEN auto_scenario IS NULL THEN task_goals_satisfied(exploration_id)
+             ELSE auto_finish_requested_at IS NOT NULL END AS satisfied
            FROM tasks WHERE exploration_id=$1 AND deleted_at IS NULL FOR SHARE SKIP LOCKED`,
           [this.expID],
         );
@@ -820,14 +822,16 @@ export class ExplorationStore {
   async claimNextWorker(owner: string, eligible?: (n: Node) => boolean): Promise<Node | null> {
     const { tx, release } = await this.beginQueue();
     try {
-      const meta=(await tx.query<{manual:boolean;mode:string;met:boolean;goal_operator:string|null}>(`SELECT e.worker_queue_manual manual,
-        task_goals_satisfied(e.id) met, COALESCE(t.execution_mode,'managed') mode,t.goal_operator
+      const meta=(await tx.query<{task_id:string;manual:boolean;mode:string;met:boolean;goal_operator:string|null;auto_scenario:string|null}>(`SELECT t.id task_id,e.worker_queue_manual manual,
+        CASE WHEN t.auto_scenario IS NULL THEN task_goals_satisfied(e.id) ELSE false END met,
+        COALESCE(t.execution_mode,'managed') mode,t.goal_operator,t.auto_scenario
         FROM explorations e JOIN tasks t ON t.exploration_id=e.id AND t.deleted_at IS NULL
         WHERE e.id=$1 AND t.archived_at IS NULL AND t.status='running' AND NOT t.paused AND NOT t.queued
         FOR SHARE OF t SKIP LOCKED`,[this.expID])).rows[0];
       if(!meta){await tx.commit();return null;}
       if(meta.mode!==EXECUTION_MANUAL&&meta.goal_operator==='OR'&&meta.met){await tx.commit();return null;}
-      const q={executionMode:meta.mode};
+      // Saving managed mode during review must not dispatch work that still lacks a grant.
+      const requiresDispatch=meta.mode===EXECUTION_MANUAL||await hasDeferredOperationReview(tx,Number(meta.task_id),this.expID);
       // Keep UI reordering's complete snapshot separate from execution. Keyset
       // pages cap decoded payloads; all eligibility/fencing predicates still run
       // in the original queue transaction. Production stops after a stale page
@@ -843,11 +847,11 @@ export class ExplorationStore {
         AND ($2::bigint IS NULL OR (${rank},id)>($2::bigint,$3::bigint))
         AND ${INTENT_ASSETS_ALLOWED}
         ${INTENT_DISPATCH_PREDICATE}
-        ORDER BY ${rank},id LIMIT 64`,[this.expID,cursor?.rank??null,cursor?.id??null,meta.mode!==EXECUTION_MANUAL&&meta.met]);
+        AND (NOT $5::boolean OR payload->>'dispatch_requested'='true')
+        ORDER BY ${rank},id LIMIT 64`,[this.expID,cursor?.rank??null,cursor?.id??null,meta.mode!==EXECUTION_MANUAL&&meta.met,requiresDispatch]);
       if(!page.rows.length)break;
       for (const row of page.rows) {
         const n=this.mapNode(row);cursor={rank:Number(row.claim_rank),id:n.id};
-        if (q.executionMode === EXECUTION_MANUAL && !nodeDispatchRequested(n)) continue;
         if (eligible && !eligible(n)) continue;
         if(n.payload.needs_replanning===true)continue;
         // Older releases could already have queued a retry before the restart.
@@ -876,7 +880,7 @@ export class ExplorationStore {
           await tx.query("INSERT INTO blackboard_wakeups(exploration_id,event_key,kind,node_id) VALUES($1,'basis-stale:'||$2::bigint::text||':'||txid_current()::text,'control_changed',$2::bigint) ON CONFLICT DO NOTHING",[this.expID,n.id]);
           continue;
         }
-        if(q.executionMode!==EXECUTION_MANUAL&&n.origin==='planner'&&n.payload.resume_requested!==true&&n.payload.dispatch_source!=='mainagent'){
+        if(!meta.auto_scenario&&meta.mode!==EXECUTION_MANUAL&&n.origin==='planner'&&n.payload.resume_requested!==true&&n.payload.dispatch_source!=='mainagent'){
           // Serialize the final goal proof with the actual claim, not only the
           // earlier reservation. No new automatic work after goal completion.
           const met=await tx.query("SELECT 1 WHERE task_goals_satisfied($1)",[this.expID]);

@@ -755,10 +755,11 @@ export function registerCompatRoutes(app: FastifyInstance): void {
     const b = (req.body ?? {}) as Record<string, unknown>;
     const mode = b["execution_mode"];
     if(mode!=="manual"&&mode!=="managed")throw Object.assign(new Error('execution_mode 必须是 manual 或 managed'),{statusCode:400});
-    const expID = await expOf(Number(p["id"]));
-    const res = await db().tasks().setExecutionMode(expID, mode);
-    app.engine.notify(Number(p["id"]), '执行模式已更新');
-    return { id: p["id"], execution_mode: mode, changed: res };
+    const taskID = Number(p["id"]);
+    const expID = await expOf(taskID);
+    const changed = await db().tasks().setExecutionMode(expID, mode);
+    app.engine.notify(taskID, '执行模式已更新');
+    return { id: p["id"], execution_mode: mode, changed };
   });
 
   app.get("/api/tasks/:id/llm", async (req) => {

@@ -1,7 +1,7 @@
 import {diagnosticText,isRequestTimeout} from '../pi/diagnostic.js';
 import type {Database} from '../db/index.js';
 import type {Node} from '../db/exploration.js';
-import {OperationUncertainError,operationReviewMessage,pendingWorkerOperations} from '../db/operation-journal.js';
+import {OperationUncertainError,interruptedOperationMessage,pendingWorkerOperations} from '../db/operation-journal.js';
 
 import {readWorkerUsageBlocker, TOKEN_LIMIT_REACHED, TOKEN_USAGE_UNCERTAIN, UNSETTLED_WORKER_USAGE} from '../db/worker-token-budget.js';
 
@@ -155,9 +155,9 @@ export async function workerStopReceipt(db:Database,expID:number,node:Node,reaso
   const history=reason==='completed'?null:{intent_id:node.id,activity_search:{types:['activity'],intent_id:node.id},
     note:'已保存事实为空仅表示未发布到图谱；前次工具调用和回执可能仍在活动记录及原生会话中。检索并核对后再判断。'};
   const activityRecovery=history?`先用 context_search(types=["activity"],intent_id=${node.id}) 核对前次工具回执；无已发布事实不等于无执行记录。`:'';
-  const review=reason==='completed'&&pending.length
-    ? `待人工核对：${operations.map(o=>o.ref).join(', ')}。会话结束不代表已确认这些操作的结果，不自动重放。`
-    :pending.length?operationReviewMessage(pending):'';
+  const interruption=reason==='completed'&&pending.length
+    ? `操作结果未知：${operations.map(o=>o.ref).join(', ')}。会话已结束，未确认的操作仍保持停止。`
+    :pending.length?interruptedOperationMessage(pending):'';
   // A summary request can itself be rejected by the model service. Show both
   // the failed stage and its cause without reclassifying a checkpoint as a turn.
   const nested=reason==='compaction_error'&&error.includes('摘要模型请求失败')
@@ -171,6 +171,6 @@ export async function workerStopReceipt(db:Database,expID:number,node:Node,reaso
   return {version:1,attempt_id:attemptID,reason,summary,diagnostic,
     recorded_at:new Date().toISOString(),progress_at:progress?.updated_at??null,
     fact_refs:refs.rows.map(r=>({node_id:Number(r.id),version:Number(r.content_version)})),
-    recovery:(review||activityRecovery+recovery).trim().slice(0,2000),
+    recovery:(interruption||activityRecovery+recovery).trim().slice(0,2000),
     history,operations,accepted_result:false};
 }

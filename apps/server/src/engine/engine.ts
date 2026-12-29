@@ -6,23 +6,26 @@ import {ExecutionControlStop,executionControlReason} from '../agent/execution-co
 import {streamChanges} from './stream-changes.js';
 import {ActivityOutbox,type ActivityJournal} from './activity-outbox.js';
 import {NativeActivityRecovery} from './native-activity-recovery.js';
-import {taskChainExhausted} from '../db/task-model-chain.js';
+import {MODEL_CHAIN_STOP_REASON,replaceTaskModelChain,taskChainExhausted} from '../db/task-model-chain.js';
 import {ContextLimitError} from '../pi/diagnostic.js';
-import {MODEL_CHAIN_CHANGED,pendingPlannerWakeups,plannerWakeupReady,newPriorityHints} from './planner-wakeup.js';
-import {goalsBootstrap} from '../db/goals-bootstrap.js';
+import {pendingPlannerWakeups,plannerWakeupReady,newPriorityHints} from './planner-wakeup.js';
+import {pendingPlannerDispatchRound,settlePlannerDispatchRound} from '../db/planner-dispatch-progress.js';
+import type {PlannerRoundSettlement} from '../db/planner-rounds.js';
+import {recoverPlannerRoundSettlement} from '../agent/planner-round-recovery.js';
+import {goalsBootstrap,restoreConfiguredGoal} from '../db/goals-bootstrap.js';
 import {markWorkerReleased,recoverWorkerSettlements} from '../db/worker-drafts.js';
 import {WorkerReleaseQueue} from './worker-release-queue.js';
 import {LiveStreamWriter,runnerActivityMetadata} from './live-stream.js';
 import {recoverExpiredRuntimes} from './runtime-config.js';
 import {workerStopReceipt,workerStopIsError,workerReceiptDisposition,failureReason,persistedWorkerAbortCause,type WorkerStopReason} from './worker-outcome.js';
-import {operationReviewMessage,pendingWorkerOperations} from '../db/operation-journal.js';
+import {interruptedOperationMessage,pendingWorkerOperations} from '../db/operation-journal.js';
 import {retryUsageHold} from '../db/worker-token-budget.js';
 import {ConversationService} from './conversations.js';
 import {normalizeContract,validateResult,type IntentResult} from '../agent/intent-contract.js';
 import {correctionIdentity,correctionMessage,stoppedWorkerCriteria,validateWorkerCorrection,type WorkerCorrection} from '../agent/worker-correction.js';
 import {validateResultEvidence} from '../tools/coordination.js';
 import {randomUUID} from 'node:crypto';
-import {hasPendingPlannerChanges,pendingPlannerContext,acknowledgePlannerContext} from '../db/planner-context.js';
+import {hasPendingPlannerChanges,pendingPlannerContext} from '../db/planner-context.js';
 import {TriggerScheduler} from './triggers.js';
 import {acquireSessionLease} from './session-lease.js';
 import {leaseWatchdog} from './lease-watchdog.js';
@@ -71,6 +74,7 @@ export type AbortCause = "pause" | "cancel" | "kill" | "task-timeout" | "stop" |
 
 type SteeringRunner = {readonly phase?:'running'|'closing'|'completed';steer(message:string):Promise<'queued'|'handled'>};
 const GOALS_SATISFIED = '目标完成条件已满足（有效证据验收通过）';
+const MODEL_RETRY_MS = 60_000;
 
 interface WorkHandle {
   turnID: string;
@@ -107,6 +111,7 @@ interface TaskRuntime {
   started: boolean;
   workerRevision: number;
   plannerAbort?: AbortController;
+  bootstrapRetryAt?: number;
   activityTail: Promise<unknown>;
   activityJournal: ActivityJournal;
 }
@@ -197,7 +202,8 @@ export class Engine {
   }
   private async evictIdleRuntimes(){
     for(const [id,rt] of this.tasks){
-      if((rt.started&&!rt.stopped)||rt.loops.length||rt.executions.size||rt.plannerReserved||this.starting.has(id)||[...this.chats.keys()].some(k=>k.startsWith(`${id}:`)))continue;
+      if((rt.started&&!rt.stopped)||rt.loops.length||rt.executions.size||rt.plannerReserved||this.starting.has(id)||
+        (rt.bootstrapRetryAt??0)>Date.now()||[...this.chats.keys()].some(k=>k.startsWith(`${id}:`)))continue;
       const tail=rt.activityTail;await tail.catch(()=>{});
       if(tail===rt.activityTail&&!rt.started&&!rt.executions.size&&!this.starting.has(id)&&![...this.chats.keys()].some(k=>k.startsWith(`${id}:`))){
         this.tasks.delete(id);await rt.activityJournal.close().catch(()=>{});
@@ -294,6 +300,7 @@ export class Engine {
     if (!persisted || persisted.paused || persisted.queued || persisted.status !== 'running') return;
     if(!opts.decompose && persisted.execution_mode!=='manual' && (persisted.queue_mode==='bootstrap'||['constraints','objectives'].includes((await goalsBootstrap(this.db,taskID))?.phase??'')))opts={decompose:{description:persisted.description}};
     if (rt.started && !rt.stopped) { this.notify(taskID); return; }
+    if(opts.decompose&&(rt.bootstrapRetryAt??0)>Date.now())return;
     if (rt.stopped) await Promise.allSettled(rt.loops);
     rt.lease = await this.coordinator.acquire(taskID);
     if (!rt.lease) return;
@@ -314,7 +321,8 @@ export class Engine {
     const ready=await this.db.transaction(async db=>{
       await this.coordinator.assert(rt.taskID,rt.lease!,db);
       if(!await recoverTaskQueue(db,taskID,rt.expID))return false;
-      await db.query("INSERT INTO blackboard_wakeups(exploration_id,event_key,kind) VALUES($1,$2,'bootstrap') ON CONFLICT DO NOTHING",[rt.expID,`bootstrap:${rt.lease}`]);
+      const startupKey=opts.decompose?'bootstrap:goals':`bootstrap:${rt.lease}`;
+      await db.query("INSERT INTO blackboard_wakeups(exploration_id,event_key,kind) VALUES($1,$2,'bootstrap') ON CONFLICT DO NOTHING",[rt.expID,startupKey]);
       return true;
     });
     if(!ready){
@@ -337,24 +345,23 @@ export class Engine {
       }).then(result=>{this.emitActivity(taskID,{worker:'goals',kind:'result',metadata:{...turn.metadata,event_type:'lifecycle',status:result.aborted?'stopped':'completed'},summary:result.aborted?'目标分解已停止':'目标分解完成'});return result;})
       .catch(error=>{this.emitActivity(taskID,{worker:'goals',kind:'result',metadata:{...turn.metadata,event_type:'lifecycle',status:'failed'},isError:true,summary:String(error)});throw error;})
       .finally(()=>turn.finish());
-      },()=>this.emitActivity(taskID,{worker:'goals',kind:'status',summary:'正在等待执行资源',metadata:{event_type:'resource_wait',status:'waiting'}})).catch(async (err) => {
-        this.emitActivity(taskID, { kind: "result", worker: "system", summary: `目标分解失败：${err instanceof Error ? err.message : String(err)}` });
-        if(await goalsBootstrap(this.db,taskID)){
-          if(!rt.stopped&&!rt.plannerAbort?.signal.aborted)await this.db.tasks().applyTaskPause(taskID);
-          rt.paused=true;
-        }
+      },()=>this.emitActivity(taskID,{worker:'goals',kind:'status',summary:'正在等待执行资源',metadata:{event_type:'resource_wait',status:'waiting'}})).catch((err) => {
+        if(!rt.stopped&&!rt.plannerAbort?.signal.aborted)this.emitActivity(taskID, { kind: "result", worker: "system", isError:true, summary: `目标分解失败：${err instanceof Error ? err.message : String(err)}` });
       });
-      if(rt.stopped||rt.paused||rt.plannerAbort?.signal.aborted){rt.started=false;rt.stopped=true;stopLeaseWatchdog();if(rt.lease)await this.coordinator.release(taskID,rt.lease);return;}
-      // ARTEX 同款兜底：分解失败/空产出时规则拆分——goal 节点必须存在，
-      // 否则 goalless 判定会把任务立即误判为「frontier 已抽干」而结束。
-      const s = this.db.exploration(rt.expID);
-      const goalCount = (await s.listByKind("goal", 5)).length;
-      if (goalCount === 0 && !(await goalsBootstrap(this.db,taskID))) {
-        const fallbackGoal = await s.addGoal({ text: (await this.db.tasks().getTask(taskID))?.goal ?? opts.decompose.description }, "system");
-        const origin = await s.originFactID();
-        if (origin > 0) await s.link(origin, "spawns", fallbackGoal);
-        this.emitActivity(taskID, { kind: "result", worker: "system", summary: "目标分解未产出，已回退规则拆分（整体目标兜底）" });
+      const interrupted=rt.stopped||rt.paused||rt.plannerAbort.signal.aborted;
+      const bootstrap=interrupted?undefined:await goalsBootstrap(this.db,taskID);
+      const incomplete=bootstrap&&bootstrap.phase!=='completed';
+      if(interrupted||incomplete){
+        if(incomplete){
+          rt.bootstrapRetryAt=Date.now()+MODEL_RETRY_MS;
+          this.emitActivity(taskID,{worker:'goals',kind:'status',summary:'目标初始化尚未完成，将自动重试并保留已保存的约束和目标。'});
+        }
+        rt.started=false;rt.stopped=true;stopLeaseWatchdog();
+        if(rt.lease)await this.coordinator.release(taskID,rt.lease);
+        return;
       }
+      rt.bootstrapRetryAt=undefined;
+      await this.restorePlannerGoal(rt);
     }
 
     await this.db.query("UPDATE tasks SET queue_mode='' WHERE id=$1",[taskID]);
@@ -400,7 +407,8 @@ export class Engine {
       const rows=await this.db.query(`SELECT id,description,queue_mode FROM tasks WHERE status='running' AND NOT paused AND NOT queued AND deleted_at IS NULL ORDER BY created_at,id`);
       for(const row of rows.rows){
         const id=Number(row.id);
-        if(this.starting.size<4&&(!this.rt(id)?.started||this.rt(id)?.stopped)&&!this.starting.has(id))void this.run(id,row.queue_mode==='bootstrap'?{decompose:{description:String(row.description??'')}}:{}).catch(()=>{});
+        const rt=this.rt(id);
+        if(this.starting.size<4&&(!rt?.started||rt.stopped)&&!this.starting.has(id)&&(rt?.bootstrapRetryAt??0)<=Date.now())void this.run(id,row.queue_mode==='bootstrap'?{decompose:{description:String(row.description??'')}}:{}).catch(()=>{});
       }
       const pending=await this.db.query('SELECT DISTINCT task_id FROM worker_feedback_delivery WHERE NOT published');
       for(const row of pending.rows)await this.publishFeedback(Number(row.task_id));
@@ -425,7 +433,7 @@ export class Engine {
     this.maintaining.add(rt.taskID);
     try{
       const task=(await this.db.control().query(`SELECT status,paused,queued,execution_mode,
-        CASE WHEN status='running' AND NOT paused AND NOT queued AND execution_mode='managed' AND goal_operator='OR'
+        CASE WHEN status='running' AND NOT paused AND NOT queued AND execution_mode='managed' AND goal_operator='OR' AND auto_scenario IS NULL
              THEN task_goals_satisfied(exploration_id) ELSE false END AS stop_on_goal
         FROM tasks WHERE id=$1 AND deleted_at IS NULL`,[rt.taskID])).rows[0];
       if(!task||['done','failed','timeout'].includes(String(task.status))){
@@ -533,9 +541,25 @@ export class Engine {
 
   // ─── plannerLoop ──────────────────────────────────────────────────────────
 
+  private async settlePlannerRound(rt:TaskRuntime,roundID:string,settlement?:PlannerRoundSettlement){
+    await this.db.transaction(async db=>{
+      await this.coordinator.assert(rt.taskID,rt.lease!,db);
+      if(rt.stopped||rt.paused||rt.settling)return;
+      await settlePlannerDispatchRound(db,rt.taskID,rt.expID,roundID,settlement);
+    });
+  }
+
+  private async restorePlannerGoal(rt:TaskRuntime){
+    const restored=await this.db.transaction(async tx=>{
+      await this.coordinator.assert(rt.taskID,rt.lease!,tx);
+      return restoreConfiguredGoal(tx,rt.taskID,rt.expID);
+    });
+    if(restored)this.emitActivity(rt.taskID,{worker:'system',kind:'status',summary:'规划目标记录缺失，已根据任务目标原文恢复。'});
+    return restored;
+  }
+
   private async plannerLoop(rt: TaskRuntime): Promise<void> {
     let retryAfter=0,lastPlannerWakeupAt=Date.now();
-    let contextBlocked=false;
     const attemptedPriorityHints=new Set<number>();
     while (!rt.stopped) {
       // Poll the durable inbox without invoking an LLM on each poll. Cross-instance
@@ -554,7 +578,18 @@ export class Engine {
 
       const s = this.db.exploration(rt.expID);
       if (await this.db.tasks().executionMode(rt.expID) === 'manual') continue;
-      if(priority.some(event=>event.kind===MODEL_CHAIN_CHANGED))contextBlocked=false;
+      // Repair a finished (or interrupted) round before admitting another one,
+      // even when the inbox is empty or the model route is now unavailable.
+      const pendingRoundID=await pendingPlannerDispatchRound(this.db,rt.expID);
+      if(pendingRoundID){
+        const settlement=await recoverPlannerRoundSettlement(this.db,{taskID:rt.taskID,expID:rt.expID,dataDir:this.dataDir,roundID:pendingRoundID});
+        await this.settlePlannerRound(rt,pendingRoundID,settlement);
+        if(settlement?.status==='completed'||settlement?.status==='replayed'){
+          for(const id of settlement.wakeupIDs)attemptedPriorityHints.delete(Number(id));
+          retryAfter=0;
+        }
+        continue;
+      }
       const counts = await s.executionCounts();
       if(settings?.auto_scenario && (await this.db.query('SELECT auto_finish_requested_at FROM tasks WHERE id=$1',[rt.taskID])).rows[0]?.auto_finish_requested_at){
         if(await this.finishTask(rt,'done','Planner 已完成自动场景并提交收尾决定'))break;
@@ -568,18 +603,14 @@ export class Engine {
         continue;
       }
 
-      // Keep the inbox intact and let existing work settle. A heartbeat or
-      // another fact cannot make an oversized prompt fit the same model.
-      if ((!settings?.auto_scenario && counts.goals === 0) || contextBlocked) {
-        if (!(await s.hasActiveIntent())) {
-          if (await this.holdUnfinishedTask(rt,contextBlocked?{attemptedPriorityHints}:'no_goals')) break;
-        }
-        continue;
-      }
       const wakeups=await pendingPlannerWakeups(this.db,rt.expID);
       const newHints=newPriorityHints(wakeups,attemptedPriorityHints);
       if(Date.now()<retryAfter&&!newHints.length)continue;
       if(newHints.length)rt.priorityPending=true;
+      if(!settings?.auto_scenario&&counts.goals===0){
+        if(!await this.restorePlannerGoal(rt))retryAfter=Date.now()+MODEL_RETRY_MS;
+        continue;
+      }
       const now=Date.now();
       const heartbeatDue=now-lastPlannerWakeupAt>=heartbeatMs;
       if(heartbeatDue){
@@ -611,7 +642,7 @@ export class Engine {
       const task = await this.db.tasks().getTask(rt.taskID);
       if(!task||task.status!=='running'||task.paused||task.queued||task.execution_mode==='manual'||
         (task.deadline_at&&Date.now()>=new Date(task.deadline_at).getTime()))continue;
-      if(!settings?.auto_scenario&&(await s.executionCounts()).goalsSatisfied)continue;
+      if(!task.auto_scenario&&(await s.executionCounts()).goalsSatisfied)continue;
       const goal = task?.goal ?? task?.description ?? "";
 
       // Only events delivered below are acknowledged; later changes stay pending.
@@ -626,15 +657,13 @@ export class Engine {
       if(rt.stopped||rt.paused||rt.settling)continue;
       const triggersText=`【本轮触发】\n${reasons.join('\n')}`;
       const model = await this.modelFor(rt, "planner");
-      if (!model) { retryAfter=Date.now()+60_000;continue; }
+      if (!model) { retryAfter=Date.now()+MODEL_RETRY_MS;continue; }
       // Planning itself uses an execution lease and model resources. A Planner
       // that cannot dispatch any work must still be bounded by task timeout.
-      if (task) await this.db.tasks().stampFirstRun(rt.taskID, task.timeout_seconds);
+      await this.db.tasks().stampFirstRun(rt.taskID, task.timeout_seconds);
       const planningRoundID=randomUUID();
       const turn=this.beginActivityTurn(rt,{worker:"planner"},planningRoundID);
       try {
-      let planningSucceeded=false;
-      let deliveredContextIDs=pending.ids,deliveredWakeupIDs=wakeups.map(w=>w.id),moreContext=pending.more;
       const round = runPlannerRound({
         resourceLease,planningRoundID,contextEventIDs:pending.ids,changes:pending.changes,events:wakeups.map(w=>({id:Number(w.id),kind:w.kind,ref:w.node_id?`node:${w.node_id}`:null})),egressAddr:this.egressAddr,egressScope:`planner:${rt.lease}`,
         db: this.db, taskID: rt.taskID, expID: rt.expID, goal, model,
@@ -643,40 +672,35 @@ export class Engine {
         onActivity: turn.onActivity,nativeActivity:turn.nativeActivity,
       });
       rt.plannerBusy = round;
-      await round.then(async (r) => {
+      const result=await round.then((r) => {
         const u = r.usage;
         this.emitActivity(rt.taskID, {
           kind: "result", worker: "planner", metadata:{...turn.metadata,event_type:"lifecycle",status:r.aborted?"stopped":"completed"},
           summary: (r.lastAssistantText || (r.aborted ? "规划轮已停止" : "规划轮完成")).slice(0, 2000),
           ...(u ? { inputTokens: u.input, outputTokens: u.output, cacheReadTokens: u.cacheRead, cacheWriteTokens: u.cacheWrite } : {}),
         });
-        if(!r.aborted && r.stopReason==='completed'){
-          planningSucceeded=true;
-          deliveredContextIDs=r.deliveredContextIDs??pending.ids;
-          deliveredWakeupIDs=r.deliveredWakeupIDs??wakeups.map(w=>w.id);
-          moreContext=moreContext||r.moreContext===true;
-        }else retryAfter=plannerController.signal.aborted?0:Date.now()+60_000;
+        if(r.aborted||r.stopReason!=='completed'){
+          retryAfter=plannerController.signal.aborted?0:Date.now()+MODEL_RETRY_MS;
+        }
+        return r;
       }).catch((err) => {
         const reason=executionControlReason(err,plannerController.signal),detail=err instanceof Error?err.message:String(err);
-        contextBlocked=!reason&&err instanceof ContextLimitError;
-        retryAfter=reason||contextBlocked?0:Date.now()+60_000;
-        const stopReason=reason||(contextBlocked?'model_context_limit':undefined);
+        retryAfter=reason?0:Date.now()+MODEL_RETRY_MS;
+        const stopReason=reason||(err instanceof ContextLimitError?'model_context_limit':undefined);
         this.emitActivity(rt.taskID, { kind: "result", worker: "planner", metadata:{...turn.metadata,event_type:"lifecycle",status:reason?'stopped':'failed',...(stopReason?{stop_reason:stopReason}:{})},
           isError:!reason,summary:reason?'规划轮已停止；未确认的变化保留待恢复':`规划轮失败：${detail}`,detail });
       });
-      if(planningSucceeded){
-        await this.db.transaction(async db=>{
-          await this.coordinator.assert(rt.taskID,rt.lease!,db);
-          await acknowledgePlannerContext(db,rt.expID,planningRoundID,deliveredContextIDs);
-          await db.query('UPDATE blackboard_wakeups SET acknowledged_at=now() WHERE exploration_id=$1 AND id=ANY($2::bigint[])',[rt.expID,deliveredWakeupIDs]);
-        });
-        for(const id of deliveredWakeupIDs)attemptedPriorityHints.delete(Number(id));
-        rt.triggers.splice(0,triggerCount);if(moreContext)this.notify(rt.taskID,"继续读取本轮未交付的领域变化");retryAfter=0;
+      if(result?.settlement){
+        await this.settlePlannerRound(rt,planningRoundID,result.settlement);
+        if(result.settlement.status==='completed'||result.settlement.status==='replayed'){
+          for(const id of result.settlement.wakeupIDs)attemptedPriorityHints.delete(Number(id));
+          rt.triggers.splice(0,triggerCount);if(pending.more||result.moreContext)this.notify(rt.taskID,"继续读取本轮未交付的领域变化");retryAfter=0;
+        }
       }
       } finally { await turn.finish(); }
       rt.plannerBusy = null;
       }catch(error){
-        if(!plannerController.signal.aborted){retryAfter=Date.now()+60_000;this.emitActivity(rt.taskID,{worker:'planner',kind:'result',isError:true,summary:`规划准备失败：${String(error)}`});}
+        if(!plannerController.signal.aborted){retryAfter=Date.now()+MODEL_RETRY_MS;this.emitActivity(rt.taskID,{worker:'planner',kind:'result',isError:true,summary:`规划准备失败：${String(error)}`});}
       }finally{resourceLease?.release();rt.plannerBusy=null;await this.releasePlanner(rt);lastPlannerWakeupAt=Date.now();}
 
       this.wakeWorkers(rt);
@@ -930,6 +954,17 @@ export class Engine {
   }
 
   // ─── 控制面 ───────────────────────────────────────────────────────────────
+
+  async changeTaskModelChain(taskID:number,ids:number[],activeID:number|null){
+    const result=await this.db.transaction(async tx=>{
+      await this.coordinator.lockAdmission(tx);
+      return replaceTaskModelChain(tx,taskID,ids,activeID,db=>this.coordinator.admit(db,taskID,'model-resume'));
+    });
+    this.notify(taskID,undefined,{priority:true});
+    const rt=this.rt(taskID);
+    if(result.resumed&&!result.queued&&(!rt?.started||rt.stopped))void this.run(taskID).catch(()=>{});
+    return result;
+  }
 
   /** All explicit starts/resumes/dispatches share admission and task-clock semantics. */
   async admitTask(taskID: number, opts: { decompose?: { description: string }; resumePausedWorkers?: boolean } = {}): Promise<boolean> {
@@ -1219,7 +1254,7 @@ export class Engine {
       if(active||rt?.work.has(intentID))throw Object.assign(new Error('旧 Worker 尚未退出'),{statusCode:409});
       if(node.state!=='paused'||node.payload.cancelled_by_user===true)throw Object.assign(new Error('仅允许恢复已暂停的 Worker'),{statusCode:409});
       const pending=await pendingWorkerOperations(db,intentID,true);
-      if(pending.length)throw Object.assign(new Error(operationReviewMessage(pending)),{statusCode:409,code:'WORKER_OPERATION_REVIEW_REQUIRED'});
+      if(pending.length)throw Object.assign(new Error(interruptedOperationMessage(pending)),{statusCode:409,code:'WORKER_OPERATION_REVIEW_REQUIRED'});
       const hold=await retryUsageHold(db,expID,node.payload.retry_of);
       if(hold)throw Object.assign(new Error(hold),{statusCode:409,code:'WORKER_USAGE_REVIEW_REQUIRED'});
       const existing=(await db.query("SELECT id FROM runtime_worker_resumes WHERE task_id=$1 AND intent_id=$2 AND status='pending'",[taskID,intentID])).rows[0];
@@ -1258,12 +1293,12 @@ export class Engine {
     const inserted=await this.db.control().transaction(async db=>{
       if(!await this.coordinator.lockWorkerCapacity(db))return false;
       await this.coordinator.assert(rt.taskID,rt.lease!,db);
-      const task=(await db.query('SELECT status,paused,queued,goal_operator,execution_mode FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR SHARE',[rt.taskID])).rows[0];
+      const task=(await db.query('SELECT status,paused,queued,goal_operator,execution_mode,auto_scenario FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR SHARE',[rt.taskID])).rows[0];
       if(!task||task.paused||task.queued||task.status!=='running')return false;
       await db.query('SELECT pg_advisory_xact_lock($1)',[-rt.expID]);
       const request=(await db.query("SELECT status FROM runtime_worker_resumes WHERE id=$1 AND task_id=$2 AND intent_id=$3 FOR UPDATE",[commandID,rt.taskID,intentID])).rows[0];
       if(request?.status!=='pending')return false;
-      if(task.execution_mode==='managed'&&task.goal_operator==='OR'&&
+      if(!task.auto_scenario&&task.execution_mode==='managed'&&task.goal_operator==='OR'&&
          (await db.query('SELECT task_goals_satisfied($1) AS satisfied',[rt.expID])).rows[0]?.satisfied===true)return false;
       const node=await db.exploration(rt.expID).getNode(intentID);
       if(!node||node.kind!=='intent'||node.state!=='paused'||node.payload.cancelled_by_user===true){
@@ -1271,11 +1306,16 @@ export class Engine {
       }
       if(rt.work.has(intentID)||(await db.query(`SELECT 1 FROM engine_worker_slots s JOIN engine_task_leases l ON l.task_id=s.task_id AND l.token=s.token
         WHERE s.intent_id=$1 AND l.expires_at>clock_timestamp()`,[intentID])).rowCount)return false;
+      // The journal may have changed after the HTTP request was accepted.
+      if((await pendingWorkerOperations(db,intentID,true)).length){
+        await db.query("UPDATE runtime_worker_resumes SET status='superseded',settled_at=now(),detail='operation review required' WHERE id=$1",[commandID]);
+        return false;
+      }
       slot=await this.coordinator.reserveWorkerSlot(db,rt.taskID,rt.lease!,true,intentID);
       if(!slot)return false; // Capacity may have changed since HTTP acceptance; retry next pass.
       await db.query("UPDATE runtime_worker_resumes SET status='accepted',settled_at=now(),executor_owner=$2 WHERE id=$1",[commandID,this.coordinator.owner]);
       await db.query(`UPDATE exploration_nodes SET state='running',owner=$3,completed_at=NULL,blocked_reason=NULL,content_version=content_version+1,
-        payload=(CASE WHEN payload ? 'execution_result' THEN (payload-'execution_result'-'execution_result_basis')||jsonb_build_object('previous_result',payload->'execution_result') ELSE payload END)
+        payload=(CASE WHEN payload ? 'execution_result' THEN (payload-'execution_result'-'execution_result_basis')||jsonb_build_object('previous_result',payload->'execution_result') ELSE payload END)-'operation_review_deferred'
           ||'{"resume_requested":true}'::jsonb WHERE exploration_id=$1 AND id=$2`,[rt.expID,intentID,name]);
       await db.exploration(rt.expID).appendActivity({node_id:intentID,worker:'system',kind:'text',summary:'通过按钮恢复当前 Worker',metadata:{event_type:'lifecycle',status:'resume_started',source:'user',command_id:commandID}});
       return true;
@@ -1372,48 +1412,17 @@ export class Engine {
     await Promise.allSettled(rt.executions);
   }
 
-  private async holdUnfinishedTask(rt:TaskRuntime,cause:'no_goals'|{attemptedPriorityHints:Set<number>}):Promise<boolean>{
-    const message=cause!=='no_goals'
-      ?'Planner 输入达到模型上限，已停止自动重试。请检查请求大小、切换更大窗口的模型或允许压缩后恢复任务。'
-      :'当前没有可验收目标，需要补充目标';
-    const changed=await this.db.transaction(async db=>{
-      await this.coordinator.assert(rt.taskID,rt.lease!,db);
-      const task=await db.query(`SELECT id FROM tasks WHERE id=$1 AND status='running' AND execution_mode='managed'
-        AND NOT paused AND NOT queued AND deleted_at IS NULL AND archived_at IS NULL
-        AND (deadline_at IS NULL OR deadline_at>now())
-        AND NOT EXISTS(SELECT 1 FROM runtime_task_commands WHERE task_id=$1 AND command='pause' AND status='pending')
-        FOR UPDATE`,[rt.taskID]);
-      if(!task.rowCount)return false;
-      await db.query('SELECT pg_advisory_xact_lock($1)',[-rt.expID]);
-      const counts=await db.exploration(rt.expID).executionCounts();
-      if(counts.goalsSatisfied||cause==='no_goals'&&counts.goals>0)return false;
-      // A model selection can commit between the inbox poll and this task lock.
-      if(cause!=='no_goals'){
-        const fresh=newPriorityHints(await pendingPlannerWakeups(db,rt.expID),cause.attemptedPriorityHints);
-        if(fresh.some(event=>event.kind===MODEL_CHAIN_CHANGED))return false;
-      }
-      if(rt.work.size||rt.executions.size||await db.exploration(rt.expID).hasActiveIntent())return false;
-      if((await db.query("SELECT 1 FROM engine_worker_slots WHERE task_id=$1 UNION ALL SELECT 1 FROM runtime_worker_resumes WHERE task_id=$1 AND status='pending' LIMIT 1",[rt.taskID])).rowCount)return false;
-      const row=await db.query("UPDATE tasks SET status='needs_attention',status_reason=$2,completed_at=NULL WHERE id=$1 AND status='running' AND NOT paused AND NOT queued RETURNING id",[rt.taskID,message]);
-      return !!row.rowCount;
-    });
-    if(!changed)return false;
-    rt.stopped=true;rt.started=false;this.graphMaintenance.cancel(rt.taskID);
-    this.emitActivity(rt.taskID,{kind:'status',worker:'system',summary:'任务待处理：'+message});
-    this.notify(rt.taskID);this.wakeWorkers(rt);
-    if(rt.lease)await this.coordinator.release(rt.taskID,rt.lease);
-    return true;
-  }
-
   private async finishTask(rt: TaskRuntime, status: "done" | "timeout", note: string): Promise<boolean> {
     // Commit under the execution lease before publishing success or stopping
     // the runtime. A failed write remains retryable; pause/delete and a newer
     // owner cannot be overwritten by a stale Planner finishing its last turn.
     const committed = await this.db.transaction(async db => {
       await this.coordinator.assert(rt.taskID, rt.lease!, db);
-      const task = (await db.query('SELECT status,paused,queued,deleted_at,execution_mode,auto_scenario,auto_finish_requested_at FROM tasks WHERE id=$1 FOR UPDATE', [rt.taskID])).rows[0];
+      const task = (await db.query(`SELECT status,paused,queued,deleted_at,execution_mode,auto_scenario,auto_finish_requested_at,
+        deadline_at<=clock_timestamp() AS timed_out FROM tasks WHERE id=$1 FOR UPDATE`, [rt.taskID])).rows[0];
       if (!task || task.deleted_at || task.paused || task.queued) return null;
       if(status==='done'&&task.execution_mode==='manual')return null;
+      if(status==='timeout'&&task.timed_out!==true)return null;
       if (['done','failed','timeout'].includes(String(task.status))) return {won:false};
       if(status==='done'){
         await db.query('SELECT pg_advisory_xact_lock($1)', [-rt.expID]);
@@ -1432,7 +1441,8 @@ export class Engine {
         }
         if(!task.auto_scenario)await db.query("UPDATE exploration_nodes SET state='stopped',completed_at=now(),payload=payload||'{\"close_reason\":\"goal_satisfied\"}'::jsonb WHERE exploration_id=$1 AND kind='intent' AND state='open'",[rt.expID]);
       }
-      const won = await db.tasks().setTaskStatusGuarded(rt.taskID, status);
+      const reason=status==='timeout'&&await taskChainExhausted(db,rt.taskID)?MODEL_CHAIN_STOP_REASON:undefined;
+      const won = await db.tasks().setTaskStatusGuarded(rt.taskID, status,reason);
       return won ? {won} : null;
     });
     if (!committed) return false;
@@ -1524,8 +1534,9 @@ export class Engine {
     }
     if (rt.stopped || rt.paused) return;
     }catch(error){if(plannerController.signal.aborted)return;throw error;}finally{resourceLease?.release();await this.releasePlanner(rt);}
-    const counts = await s.executionCounts();
-    const status = counts.goalsSatisfied ? "done" : "timeout";
+    const completion=(await this.db.query(`SELECT CASE WHEN auto_scenario IS NULL THEN task_goals_satisfied(exploration_id)
+      ELSE auto_finish_requested_at IS NOT NULL END AS satisfied FROM tasks WHERE id=$1`,[rt.taskID])).rows[0];
+    const status = completion?.satisfied ? "done" : "timeout";
     try {
       await this.finishTask(rt, status, status === "done" ? "任务超时前目标完成条件已满足" : "任务超时结束");
     } finally {

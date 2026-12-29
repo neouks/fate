@@ -18,6 +18,7 @@ import {readAssetRefPage,readGraphFull,readGraphPage,readBroadcastPage} from './
 import {recordFactTool} from '../tools/graph.js';
 import {writeOrigin} from '../tools/write-origin.js';
 import {assembleReport,reportEvidenceIssues} from '../evidence/reproduction.js';
+import {migrateOperationJournal} from './operation-journal.js';
 
 test('graph access and write ownership', {skip:process.env.FATE_TEST_POSTGRES!=='1', timeout:30000},async t=>{
  const schema='graph_test_'+randomUUID().replaceAll('-',''),dsn=postgresDSN().dsn;
@@ -62,6 +63,7 @@ test('graph access and write ownership', {skip:process.env.FATE_TEST_POSTGRES!==
   INSERT INTO findings(id,task_id,node_id,summary) VALUES (1,1,null,'legacy'),(2,2,201,'linked'),(3,1,200,'invalid-kind'),(4,2,101,'wrong-owner');
   UPDATE findings SET evidence=summary;
  `);
+ await migrateOperationJournal(db);
  const sql=readFileSync(new URL('./sql/schema.sql',import.meta.url),'utf8');
  await db.query(sql.slice(sql.indexOf('CREATE OR REPLACE FUNCTION task_asset_linked('),sql.indexOf('CREATE TABLE IF NOT EXISTS tool_output_artifacts (')));
  await db.query(readFileSync(new URL('./sql/asset-context.sql',import.meta.url),'utf8'));

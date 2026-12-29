@@ -138,7 +138,7 @@ function TaskHeaderModel({task,profiles,onUpdated}:{task:Task;profiles:LLMProfil
       const ids=chosen===undefined?[]:selection.ids.includes(value)?selection.ids.map(Number):[chosen,...selection.ids.map(Number)];
       const result=await api.updateTaskLLMProfiles(task.id,ids,chosen);
       onUpdated(result);
-      toast.success("任务模型已切换，下一次模型请求生效");
+      toast.success(result.queued?"模型已切换，任务已进入恢复队列":result.resumed?"模型已切换，任务已恢复":"任务模型已切换，下一次模型请求生效");
     } catch(e) {toast.error(`切换模型失败：${(e as Error).message}`);}
     finally {setBusy(false);}
   }
@@ -268,10 +268,10 @@ function TaskDetailInner() {
     loadTask();
   },[loadTask]);
   const applyTaskModels=React.useCallback((result:TaskModelUpdate)=>{
-    setTask(current=>current?.id===id?{...current,llm_profile_ids:result.llm_profile_ids,
-      active_llm_profile_id:result.active_llm_profile_id??undefined}:current);
+    setTask(current=>current?.id===result.id?{...current,llm_profile_ids:result.llm_profile_ids,
+      active_llm_profile_id:result.active_llm_profile_id,llm_failover_state:result.llm_failover_state}:current);
     refreshTaskModels();
-  },[id,refreshTaskModels]);
+  },[refreshTaskModels]);
   React.useEffect(() => {
     setTask(null);
     setLoaded(false);

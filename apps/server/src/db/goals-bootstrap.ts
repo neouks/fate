@@ -9,6 +9,23 @@ export type GoalsPhase='constraints'|'objectives'|'combined';
 export interface GoalsBootstrap {policy:string;pending_errors:Record<string,string>;task_id:number;goal:string;description:string;phase:GoalsPhase|'completed';goal_ids:number[];fallback:boolean}
 export const goalHash=(text:string)=>createHash('sha256').update(text).digest('hex');
 export async function goalsBootstrap(db:Database,taskID:number):Promise<GoalsBootstrap|undefined>{return (await db.query('SELECT * FROM goals_bootstrap WHERE task_id=$1',[taskID])).rows[0] as GoalsBootstrap|undefined;}
+
+/** Caller holds the execution lease and transaction. Never skip unfinished initialization. */
+export async function restoreConfiguredGoal(tx:Database,taskID:number,expID:number):Promise<boolean>{
+ const {rows:[task]}=await tx.query<{goal:string}>(`SELECT t.goal FROM tasks t
+   WHERE t.id=$1 AND t.exploration_id=$2 AND t.status='running' AND t.execution_mode='managed'
+   AND NOT t.paused AND NOT t.queued AND t.deleted_at IS NULL AND t.archived_at IS NULL
+   AND (t.deadline_at IS NULL OR t.deadline_at>clock_timestamp())
+   AND NOT EXISTS (SELECT 1 FROM goals_bootstrap b WHERE b.task_id=t.id AND b.phase<>'completed')
+   FOR UPDATE`,[taskID,expID]);
+ if(!task?.goal.trim())return false;
+ const graph=tx.exploration(expID);
+ if((await graph.listByKind('goal',1)).length)return false;
+ const fallbackGoal=await graph.addGoal({text:task.goal.trim()},'system');
+ const origin=await graph.originFactID();
+ if(origin)await graph.link(origin,'spawns',fallbackGoal);
+ return true;
+}
 /** Lock lifecycle first, then bootstrap, matching task control's ownership order. */
 export async function activeBootstrap(ctx:ToolRunContext,db:Database){
  ctx.signal?.throwIfAborted();await ctx.hooks.assertOwnership?.(db);

@@ -13,21 +13,7 @@ export interface TaskStorage {
   partial: boolean;
 }
 
-export interface PlannerIntentReview {
-  id: string;
-  blocker: string;
-  next_step: string;
-  created_at: string;
-}
-
-export interface PlannerIntentReviewDecision extends PlannerIntentReview {
-  status: "confirmed" | "dismissed";
-  decided_at: string;
-}
-
 export interface Task {
-  planner_intent_review?: PlannerIntentReview | null;
-  planner_intent_review_history?: PlannerIntentReviewDecision[];
   auto_scenario?: 'breadth'|'depth'|'default'|null;
   target_address?: string;
   report_severities?: ('critical'|'high'|'medium'|'low')[];
@@ -51,7 +37,6 @@ export interface Task {
   paused?: boolean;
   pause_pending?: boolean;
   pause_overdue?: boolean;
-  unconfirmed_workers?: string[];
   status_reason?: string;
   execution_status?: string;
   queued?: boolean;
@@ -68,7 +53,7 @@ export interface Task {
   storage?: TaskStorage | null; // included in pages ordered by storage
   llm_profile_id?: number; // LLM profile used; absent = default profile
   llm_profile_ids?: number[]; // ordered task-level failover chain
-  active_llm_profile_id?: number; // profile used by the next LLM call
+  active_llm_profile_id?: number | null; // profile used by the next LLM call
   llm_failover_state?: "default" | "ready" | "chain_exhausted" | string;
   llm_failover_reason?: string;
   source_task_ids?: string[]; // directly related tasks inherited as read-only context

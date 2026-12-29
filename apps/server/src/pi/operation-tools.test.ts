@@ -12,7 +12,7 @@ import {runnerActivityMetadata} from '../engine/live-stream.js';
 import {Database} from '../db/index.js';
 import {postgresDSN} from '../config/index.js';
 import {configuredBash,runProgram} from '../config/execution.js';
-import {WorkerOperationJournal,migrateOperationJournal,OperationUncertainError,pendingWorkerOperations,resolveOperation} from '../db/operation-journal.js';
+import {WorkerOperationJournal,migrateOperationJournal,OperationUncertainError,pendingWorkerOperations} from '../db/operation-journal.js';
 import {runContext} from '../tools/context.js';
 import {journalTools} from './operation-tools.js';
 import {AgentRunner} from './runner.js';
@@ -48,10 +48,11 @@ test('Worker steering preserves cancellation receipts without poisoning later ca
  const db=new Database(new pg.Pool({connectionString:dsn,options:`-c search_path=${schema}`}));
  t.after(async()=>{await db.close();await admin.query(`DROP SCHEMA ${schema} CASCADE`);await admin.end();});
  await db.query(`CREATE TABLE tasks(id BIGINT PRIMARY KEY,exploration_id BIGINT,status TEXT,paused BOOLEAN DEFAULT false,deleted_at TIMESTAMPTZ);
- CREATE TABLE exploration_nodes(id BIGINT PRIMARY KEY,exploration_id BIGINT,state TEXT,owner TEXT);
+ CREATE TABLE exploration_nodes(id BIGINT PRIMARY KEY,exploration_id BIGINT,state TEXT,owner TEXT,
+   kind TEXT DEFAULT 'intent',payload JSONB DEFAULT '{}'::jsonb);
  CREATE TABLE task_relations(task_id BIGINT,source_task_id BIGINT);
  CREATE TABLE engine_task_leases(task_id BIGINT,expires_at TIMESTAMPTZ);
- CREATE TABLE engine_worker_slots(task_id BIGINT);
+ CREATE TABLE engine_worker_slots(task_id BIGINT,intent_id BIGINT);
  CREATE TABLE tool_output_artifacts(id UUID,task_id BIGINT,conversation_id BIGINT,node_id BIGINT,tool TEXT,tool_call_id TEXT,body TEXT,authorization_hash TEXT);`);
  await migrateOperationJournal(db);
  let sequence=0;
@@ -66,7 +67,7 @@ test('Worker steering preserves cancellation receipts without poisoning later ca
  type StoredOperation={status:string;replayed:boolean;result:{details?:{outcome?:string};content?:{text:string}[]}};
  const rows=async(id:number)=>(await db.query<StoredOperation>('SELECT * FROM worker_operations WHERE intent_id=$1 ORDER BY id',[id])).rows;
 
- for(const state of ['running','uncertain','volatile'])await t.test(`recovery waits for operator review before opening a model turn (${state})`,async()=>{
+ for(const state of ['running','uncertain','volatile'])await t.test(`interrupted operations prevent another model turn (${state})`,async()=>{
   const f=await fixture(),op=await f.journal.begin(state==='volatile'?'shell_open':'fixture','first',{});
   if(state==='volatile')await f.journal.finish(op.id,{content:[{type:'text',text:'{"running":true,"session_id":"fixture"}'}]},false);
   if(state==='uncertain')await f.journal.uncertain(op.id);
@@ -77,12 +78,7 @@ test('Worker steering preserves cancellation receipts without poisoning later ca
   assert.equal((await rows(f.id))[0]!.status,'uncertain');
   assert.equal(resumed.recoveryBlocked,true);
   await assert.rejects(f.journal.finish(op.id,{},false),/代次已失效/);
-  await assert.rejects(resolveOperation(db,f.id,op.id,'confirmed','fixture','operator'),/已暂停/);
-  await db.query('UPDATE tasks SET paused=true WHERE id=$1',[f.id]);
-  await resolveOperation(db,f.id,op.id,'confirmed','fixture','operator');
-  await db.query('UPDATE tasks SET paused=false WHERE id=$1',[f.id]);
-  assert.equal((await pendingWorkerOperations(db,f.id,true)).length,0);
-  await new WorkerOperationJournal(f.ctx).start();
+  await assert.rejects(new WorkerOperationJournal(f.ctx).start(),OperationUncertainError);
   assert.equal((await rows(f.id)).length,1);
  });
 

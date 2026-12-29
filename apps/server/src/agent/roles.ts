@@ -13,7 +13,7 @@ import {withRuntimeResources,type RuntimeResourceLease} from '../engine/runtime-
 import {ConstraintBoundary} from './constraint-boundary.js';
 import {plannerContextPolicy} from './planner-context-policy.js';
 import {roleContextPolicy} from './context-policy.js';
-import {beginPlannerDisplayRound,finishPlannerDisplayRound} from '../db/planner-rounds.js';
+import {beginPlannerDisplayRound,finishPlannerDisplayRound,PLANNER_ROUND_SETTLEMENT_ENTRY,type PlannerRoundSettlement} from '../db/planner-rounds.js';
 import {goalsBootstrap,activeBootstrap,saveBootstrapGoals,noteGoalsToolResult,usesCombinedGoals,type GoalsPhase} from '../db/goals-bootstrap.js';
 import {scenarioInstructions,parseAutoScenario,parseReportSeverities} from './task-scenario.js';
 import {GOALS_STAGE_TOOLS,goalsStageVariables} from './goals-policy.js';
@@ -27,7 +27,7 @@ import {contextNeedBoundary} from './context-needs.js';
 import {terminalExtension,TERMINAL_TOOLS} from '../pi/terminal.js';
 import { applyToolBindings, disabledBuiltinTools } from './tool-bindings.js';
 import { CONTEXT_LAYOUT_VERSION } from './prompt-context.js';
-import {plannerSessionFile,lockPlannerSession,selectPlannerDelivery,selectIndexedPlannerDelivery,plannerCurrentState,plannerInvalidations} from './planner-memory.js';
+import {plannerSessionFile,lockPlannerSession,selectPlannerDelivery,selectIndexedPlannerDelivery,plannerCurrentState,plannerInvalidations,type PlannerRoundJournal} from './planner-memory.js';
 import {syncPlannerHistory,type PlannerHistorySnapshot} from '../db/planner-history.js';
 import {recoverPlannerActiveSession,preparePlannerActiveSession,type PlannerActiveSession} from './planner-active-session.js';
 import {prepareAgentRunSession,acquireNativeWriter,type NativeRunSession} from './native-run-session.js';
@@ -45,7 +45,9 @@ export { applyToolBindings, disabledBuiltinTools } from './tool-bindings.js';
 // 角色不感知引擎的调度细节，引擎不感知提示词内容——只经由本文件的四个入口函数交互。
 
 import { mkdirSync } from "node:fs";
+import { open } from 'node:fs/promises';
 import path from "node:path";
+import {syncDirectory} from '../durable-fs.js';
 import { ModelResponseError } from '../pi/diagnostic.js';
 import { AgentRunner, type RunnerActivity, type ToolGuard, type ToolGuardContext } from "../pi/runner.js";
 import { type ModelRuntime } from "@earendil-works/pi-coding-agent";
@@ -423,8 +425,7 @@ export interface PlannerRoundResult {
   stopReason?: "completed" | "aborted" | "budget";
   lastAssistantText: string | undefined;
   usage: RunUsage;
-  deliveredContextIDs?:number[];
-  deliveredWakeupIDs?:number[];
+  settlement?:PlannerRoundSettlement;
   moreContext?:boolean;
 }
 
@@ -446,7 +447,7 @@ async function runPlannerRoundAdmitted(input: PlannerRoundInput): Promise<Planne
     const active=await preparePlannerActiveSession(input.db,history,original);
     const planningRoundID=input.planningRoundID??randomUUID();
     try {
-      await beginPlannerDisplayRound(input.db,input.expID,planningRoundID);
+      await beginPlannerDisplayRound(input.db,input.expID,planningRoundID,input.terminalOnly?undefined:input.taskID);
       const result=await runPlannerSession({...input,planningRoundID,signal:unlock.signal},history,active);
       await finishPlannerDisplayRound(input.db,input.expID,planningRoundID,result.planningTitle??null);
       return {...result,sessionRestore:{projected:active.projected,sourceEntries:active.sourceEntries,activeEntries:active.activeEntries}};
@@ -569,8 +570,22 @@ async function runPlannerSession(input:PlannerRoundInput,history?:PlannerHistory
     ctx.plannerDelivery={sessionID:runner.sessionId,deliveryID:delivery.id};
     const moreContext=(input.contextEventIDs??[]).some(id=>!delivery.contextIDs.includes(id))||
       (input.events??[]).some(e=>!delivery.wakeupIDs.includes(Number((e as {id:number}).id)));
-    const receipt={deliveredContextIDs:delivery.contextIDs,deliveredWakeupIDs:delivery.wakeupIDs,moreContext};
+    const journalSettlement=async(status:PlannerRoundSettlement['status'],completion?:PlannerRoundJournal['completion'])=>{
+      if(input.terminalOnly)return;
+      const settlement={roundID:planningRoundID,status,contextIDs:delivery.contextIDs,wakeupIDs:delivery.wakeupIDs};
+      runner.appendSessionEntry(PLANNER_ROUND_SETTLEMENT_ENTRY,{settlement,completion} satisfies PlannerRoundJournal);
+      // Make the outcome recoverable before grounded receipts, UI updates, or
+      // queue settlement issue further database queries.
+      await active?.flush();
+      if(active&&!active.projected){
+        const file=await open(active.file,'r+');
+        try{await file.sync();}finally{await file.close();}
+        await syncDirectory(path.dirname(active.file));
+      }
+      return settlement;
+    };
     if(recovered){
+      const settlement=await journalSettlement('replayed');
       const indexed=history?(await plannerHostValues<Awaited<ReturnType<typeof plannerReceipt>>>(db,history,'result',[delivery.id])).get(delivery.id):undefined;
       const prior=runner.sessionEntries.findLast(e=>e.type==='custom'&&e.customType==='planner_grounded_result'&&
         (e.data as {delivery_id?:string}).delivery_id===delivery.id);
@@ -578,23 +593,29 @@ async function runPlannerSession(input:PlannerRoundInput,history?:PlannerHistory
         await plannerReceipt(ctx,runner.sessionEntries,delivery.id,recovered.stopReason??'completed'));
       if(!prior&&!indexed)runner.appendSessionEntry('planner_grounded_result',saved);
       await runner.acknowledgeNativeActivities();
-      return {...recovered,lastAssistantText:saved.summary,planningTitle:saved.planning_title??null,...receipt,usage:plannerCounter.usage()};
+      return {...recovered,lastAssistantText:saved.summary,planningTitle:saved.planning_title??null,settlement,moreContext,usage:plannerCounter.usage()};
     }
     const savedInput=await ctx.plannerState();
     if(!savedInput||!(await readPlannerDispatchPage(db,savedInput,delivery.id,{leafID:runner.sessionLeafId})).input_saved)
       await runner.appendContextOnce(`planner:${delivery.id}`,delivery.input);
-    const res = await runner.prompt('按最新宿主状态处理本轮变化。');
+    const res = await runner.prompt('按最新宿主状态处理本轮变化。').catch(async error=>{
+      if(error instanceof ModelResponseError&&!input.signal?.aborted)await journalSettlement('failed');
+      throw error;
+    });
+    const completed=!res.aborted&&res.stopReason==='completed';
+    const settlement=completed?await journalSettlement('completed',{deliveryID:delivery.id,result:{aborted:false,stopReason:'completed',lastAssistantText:undefined}}):
+      res.stopReason==='budget'&&!input.signal?.aborted?await journalSettlement('budget'):undefined;
     const checked=await plannerReceipt(ctx,runner.sessionEntries,delivery.id,res.stopReason??'completed');
     runner.appendSessionEntry('planner_grounded_result',checked);
     res.lastAssistantText=checked.summary;
     await plannerCounter.wrapped({...finalActivity,kind:'assistant_message_end',text:checked.summary,final:true}, {worker:'planner'});
-    if(!res.aborted&&res.stopReason==='completed'){
+    if(completed){
       await input.hooks.assertOwnership?.(db);
       await runner.appendContextOnce(`planner-receipt:${delivery.id}`,plannerReceiptContext(checked));
-      runner.appendSessionEntry('planner_delivery_completed',{deliveryID:delivery.id,result:{aborted:res.aborted,stopReason:res.stopReason,lastAssistantText:res.lastAssistantText}});
+      if(input.terminalOnly)runner.appendSessionEntry('planner_delivery_completed',{deliveryID:delivery.id,result:{aborted:false,stopReason:'completed',lastAssistantText:res.lastAssistantText}});
     }
     await runner.acknowledgeNativeActivities();
-    return { ...res,...receipt,planningTitle:checked.planning_title??null,usage: plannerCounter.usage() };
+    return { ...res,settlement,moreContext,planningTitle:checked.planning_title??null,usage: plannerCounter.usage() };
   } finally { await runner.dispose(); }
 }
 

@@ -6,10 +6,12 @@ import {readCoverageEntry,type ReadCoverage} from '../agent/planner-grounding.js
 import {continuationEntry,type ContextNeed} from '../agent/context-needs.js';
 import {TASK_GRAPH_CTE} from './graph_view.js';
 import {createHash} from 'node:crypto';
+import type {PlannerRoundJournal} from '../agent/planner-memory.js';
+import {PLANNER_ROUND_SETTLEMENT_ENTRY} from './planner-rounds.js';
 
 /** Metadata is a rebuildable projection of host-generated native entries/tool
  * results. Model prose is never interpreted as a delivery or read receipt. */
-export const PLANNER_HOST_INDEX_VERSION=6;
+export const PLANNER_HOST_INDEX_VERSION=7;
 type Change={namespace:string;key:string;data:string;ordinal:number;subject_ref:string|null;content_version:number|null;incomplete:boolean|null;context_ids:number[]|null;wakeup_ids:number[]|null;need_data:string|null;need_key:string|null;need_hash:string|null;need_priority:number|null};
 export const plannerNeedKey=(n:ContextNeed)=>createHash('sha256').update(JSON.stringify([n.ref,n.reason,n.intent_id,n.read])).digest('hex');
 export function unreadNeed(r:ReadCoverage):ContextNeed{
@@ -27,7 +29,7 @@ class Changes<T> extends Map<string,T>{
  * and the byte cursor cannot commit ahead of its metadata. */
 export async function indexPlannerHostEntries(client:{query(text:string,values?:unknown[]):Promise<{rows:Record<string,any>[]}>},expID:number|string,batch:{ordinal:number;entry:SessionEntry}[],store:keyof typeof HOST_STORES='planner'){
  const {table,column}=HOST_STORES[store];
- if(!batch.some(({entry:e})=>e.type==='custom'&&['planner_delivery','planner_delivery_completed','planner_grounded_result'].includes(e.customType)||
+ if(!batch.some(({entry:e})=>e.type==='custom'&&['planner_delivery','planner_delivery_completed','planner_grounded_result',PLANNER_ROUND_SETTLEMENT_ENTRY].includes(e.customType)||
    e.type==='custom_message'&&e.customType==='fate_context'||
    e.type==='message'&&(e.message.role==='toolResult'&&['context_get','context_search'].includes(e.message.toolName)||
      e.message.role==='assistant'&&e.message.content.some(b=>b.type==='toolCall'&&['context_get','context_search'].includes(b.name)))))return;
@@ -72,6 +74,11 @@ export async function indexPlannerHostEntries(client:{query(text:string,values?:
    deliveryIDs.add(d.id);
    for(const [key,value] of Object.entries(d.seen??{}))put('seen',key,value,ordinal);
   }else if(entry.customType==='planner_delivery_completed'&&typeof d.deliveryID==='string'){put('completion',d.deliveryID,d,ordinal);deliveryIDs.add(d.deliveryID);}
+  else if(entry.customType===PLANNER_ROUND_SETTLEMENT_ENTRY&&store==='planner'){
+   const {settlement,completion}=entry.data as PlannerRoundJournal;
+   put('round_settlement',settlement.roundID,settlement,ordinal);
+   if(completion){put('completion',completion.deliveryID,completion,ordinal);deliveryIDs.add(completion.deliveryID);}
+  }
   else if(entry.customType==='planner_grounded_result'&&typeof d.delivery_id==='string')put('result',d.delivery_id,d,ordinal);
  }
  if(deleted.size)await client.query(`DELETE FROM ${table} s USING jsonb_to_recordset($2::jsonb) x(namespace text,key text)

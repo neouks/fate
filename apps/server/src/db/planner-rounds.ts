@@ -1,5 +1,12 @@
 import type {Database} from './index.js';
 export type PlannerRoundDisplay = {number:number;title:string|null};
+export const PLANNER_ROUND_SETTLEMENT_ENTRY='planner_round_settled';
+export type PlannerRoundSettlement = {
+  roundID:string;
+  status:'completed'|'budget'|'replayed'|'failed';
+  contextIDs:number[];
+  wakeupIDs:number[];
+};
 
 // Only the old host's explicit boundary is reliable; prose and page order are not.
 export function legacyPlannerNumber(row:{worker?:unknown;kind?:unknown;summary?:unknown}):number|null {
@@ -9,8 +16,14 @@ export function legacyPlannerNumber(row:{worker?:unknown;kind?:unknown;summary?:
   return Number.isSafeInteger(n)&&n>0?n:null;
 }
 
-export async function beginPlannerDisplayRound(db:Database,expID:number,turnID:string):Promise<PlannerRoundDisplay>{
+export async function beginPlannerDisplayRound(db:Database,expID:number,turnID:string,managedTaskID?:number):Promise<PlannerRoundDisplay>{
   return db.transaction(async tx=>{
+    if(managedTaskID!==undefined){
+      const task=await tx.query(`SELECT id FROM tasks WHERE id=$1 AND exploration_id=$2 AND status='running'
+        AND execution_mode='managed' AND NOT paused AND NOT queued AND deleted_at IS NULL AND archived_at IS NULL
+        AND first_run_at IS NOT NULL AND auto_finish_requested_at IS NULL FOR SHARE`,[managedTaskID,expID]);
+      if(!task.rowCount)throw new Error('任务状态已变化，无法开始托管规划轮');
+    }
     // Same lock/order as appendActivity, serializing allocation and its marker.
     await tx.query('SELECT pg_advisory_xact_lock($1)',[-expID]);
     const existing=(await tx.query('SELECT number,title FROM planner_display_rounds WHERE exploration_id=$1 AND turn_id=$2',[expID,turnID])).rows[0];
@@ -21,7 +34,10 @@ export async function beginPlannerDisplayRound(db:Database,expID:number,turnID:s
       for(const row of old)last=Math.max(last,legacyPlannerNumber(row)??0);
     }
     const display={number:last+1,title:null};
-    await tx.query('INSERT INTO planner_display_rounds(exploration_id,turn_id,number) VALUES($1,$2,$3)',[expID,turnID,display.number]);
+    await tx.query(`INSERT INTO planner_display_rounds(exploration_id,turn_id,number,dispatch_run_started_at,dispatch_intent_before)
+      VALUES($1,$2,$3,(SELECT first_run_at FROM tasks WHERE id=$4),CASE WHEN $4::bigint IS NOT NULL THEN
+        COALESCE((SELECT max(id) FROM exploration_nodes WHERE exploration_id=$1 AND kind='intent' AND origin='planner'),0) END)`,
+    [expID,turnID,display.number,managedTaskID??null]);
     await tx.exploration(expID).appendActivity({worker:'planner',kind:'round',summary:`第 ${display.number} 轮规划`,metadata:{turn_id:turnID,event_type:'planner_round_start',planner_round:display}});
     return display;
   });

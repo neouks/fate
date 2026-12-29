@@ -9,6 +9,7 @@ import {mergePlannerChanges} from './planner-context-policy.js';
 import {compactPlannerInput} from './planner-input.js';
 import {assertPlannerHostState,plannerHostValues} from '../db/planner-host-state.js';
 import type {PlannerHistorySnapshot} from '../db/planner-history.js';
+import {PLANNER_ROUND_SETTLEMENT_ENTRY,type PlannerRoundSettlement} from '../db/planner-rounds.js';
 import {todoVersion,type TodoItem} from '../tools/context.js';
 
 export const PLANNER_READING_RULES = `本任务使用持续规划会话。历史对话和压缩摘要用于追溯判断，不代表当前图状态或执行授权。
@@ -67,6 +68,7 @@ export interface PlannerDelivery {
   seen:Record<string,string>;currentState:ObjectValue;
 }
 interface Completion {deliveryID:string;result:Pick<RunResult,'aborted'|'stopReason'|'lastAssistantText'>;}
+export type PlannerRoundJournal={settlement:PlannerRoundSettlement;completion?:Completion};
 export function plannerDeliveries(entries:readonly SessionEntry[]){
   const deliveries:PlannerDelivery[]=[],completed=new Map<string,Completion>(),seen=new Map<string,string>();
   for(const e of entries)if(e.type==='custom'){
@@ -76,6 +78,10 @@ export function plannerDeliveries(entries:readonly SessionEntry[]){
     }
     if(e.customType==='planner_delivery_completed'){
       const c=e.data as Completion;completed.set(c.deliveryID,c);
+    }
+    if(e.customType===PLANNER_ROUND_SETTLEMENT_ENTRY){
+      const {completion}=e.data as PlannerRoundJournal;
+      if(completion)completed.set(completion.deliveryID,completion);
     }
   }
   return {deliveries,completed,seen};

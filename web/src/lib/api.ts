@@ -228,8 +228,6 @@ export const api = {
     get<Record<string, TaskStorage>>(`/tasks/storage?ids=${ids.join(",")}`, { signal }),
   taskSummary:()=>get<{total:number;by_status:Record<string,number>}>("/tasks/summary"),
   task: (id: string) => get<Task>(`/tasks/${encodeURIComponent(id)}`),
-  decidePlannerIntentReview: (task: string, proposal: string, decision: "confirmed" | "dismissed") =>
-    post<{ status: typeof decision }>(`/tasks/${encodeURIComponent(task)}/planner-intent-review/${encodeURIComponent(proposal)}`, { decision }),
   createTask: (input: {
     autoScenario?: 'breadth'|'depth'|'default';
     targetAddress?: string;
@@ -292,10 +290,13 @@ export const api = {
   deleteTaskTemplate: (id: number) => del<{ deleted: number }>(`/task-templates/${id}`),
   updateTaskLLMProfiles: (id: string, llmProfileIds: number[], activeLLMProfileId?: number) =>
     put<{
-      ok: boolean;
+      id: string;
       llm_profile_ids: number[];
       active_llm_profile_id: number | null;
-      switch_event?: Activity;
+      llm_failover_state: string;
+      resumed: boolean;
+      queued: boolean;
+      reopened_intents: number;
     }>(`/tasks/${id}/llm`, {
       llm_profile_ids: llmProfileIds,
       active_llm_profile_id: activeLLMProfileId ?? null,

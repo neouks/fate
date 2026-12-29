@@ -17,7 +17,7 @@ export function nativeRetrySettings(local?:SavedRetry,global?:SavedRetry):Return
 /** Account routing is a Fate capability, separate from PI's transient retries. */
 export function isCredentialError(error:string) {
   const status=Number(error.match(/(?:HTTP\s*|status(?:\s*code)?[\s:=]*|^)([45]\d\d)\b/i)?.[1]);
-  return /invalid.?api.?key|unauthori|insufficient|quota|credit|balance|billing|out of budget/i.test(error)||[401,402,403,404].includes(status);
+  return /invalid.?api.?key|unauthori|insufficient[ _-]?(?:quota|balance|funds|credits?)|quota.{0,25}(?:exhaust|not enough|exceed)|exceed.{0,25}quota|credit balance|billing.hard.limit|out of budget|余额不足|额度不足|配额不足|欠费/i.test(error)||[401,402,403,404].includes(status);
 }
 
 // Only optional, threshold-triggered maintenance may be deferred. The model

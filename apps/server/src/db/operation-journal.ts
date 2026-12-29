@@ -36,12 +36,7 @@ export async function migrateOperationJournal(db:Database){
   ALTER TABLE worker_operations ADD COLUMN IF NOT EXISTS volatile BOOLEAN NOT NULL DEFAULT false;
   ALTER TABLE worker_operations ADD COLUMN IF NOT EXISTS terminal_id TEXT;
   CREATE INDEX IF NOT EXISTS worker_operations_lookup ON worker_operations(intent_id,fingerprint,id DESC);
-  CREATE INDEX IF NOT EXISTS worker_operations_task ON worker_operations(task_id,id);
-  CREATE TABLE IF NOT EXISTS worker_operation_resolutions (
-    id BIGSERIAL PRIMARY KEY, operation_id BIGINT NOT NULL REFERENCES worker_operations(id) ON DELETE CASCADE,
-    actor TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT NOT NULL,
-    previous_status TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-  );`);
+  CREATE INDEX IF NOT EXISTS worker_operations_task ON worker_operations(task_id,id);`);
 }
 type Row={id:string;execution_id:string;tool_name:string;fingerprint:string;status:string;result:unknown;is_error:boolean|null;intent_id:string;[key:string]:unknown};
 const RESULT_ENCODING='fate.operation-result.json-string.v1';
@@ -62,6 +57,28 @@ export class OperationUncertainError extends Error {
   constructor(public operationID:number,detail?:string){super(detail??`operation:${operationID} 的实际执行结果未知，本次调用未执行。请核对已有记录，不自动重放。`);}
 }
 
+const TASK_OPERATION_REVIEW_SQL = `
+    SELECT o.intent_id,o.id,n.state='paused' AND COALESCE(n.payload->>'operation_review_deferred'='true',false) deferred
+    FROM worker_operations o JOIN exploration_nodes n ON n.id=o.intent_id
+    WHERE o.task_id=$1 AND n.exploration_id=$2 AND n.kind='intent'
+      AND (n.state IN ('running','open') OR (n.state='paused' AND
+        (n.payload->>'operation_review_deferred'='true' OR
+         n.payload#>>'{execution_stop,reason}' IN ('operation_uncertain','task_paused','lease_lost','service_shutdown'))))
+      AND n.payload->>'cancelled_by_user' IS DISTINCT FROM 'true'
+      AND n.payload#>>'{execution_stop,accepted_result}' IS DISTINCT FROM 'true'
+      AND (o.status IN ('running','uncertain') OR (o.status='returned' AND o.volatile))`;
+
+export async function pendingTaskOperations(db:Database,taskID:number,expID:number){
+  const {rows}=await db.query<{intent_id:string;id:string;deferred:boolean}>(
+    `${TASK_OPERATION_REVIEW_SQL} ORDER BY o.intent_id,o.id`,[taskID,expID]);
+  return rows;
+}
+
+export async function hasDeferredOperationReview(db:Pick<Database,'query'>,taskID:number,expID:number){
+  const result=await db.query(`SELECT 1 FROM (${TASK_OPERATION_REVIEW_SQL}) pending WHERE deferred LIMIT 1`,[taskID,expID]);
+  return (result.rowCount??0)>0;
+}
+
 // A live terminal is still usable by its owner, but cannot survive a new execution epoch.
 export async function pendingWorkerOperations(db:Database,intentID:number,recovering:boolean){
   const {rows}=await db.query<{id:string;tool_name:string;status:string}>(`SELECT id,tool_name,status FROM worker_operations
@@ -70,8 +87,8 @@ export async function pendingWorkerOperations(db:Database,intentID:number,recove
   return rows;
 }
 
-export function operationReviewMessage(operations:{id:string}[]){
-  return `操作 ${operations.map(o=>'operation:'+o.id).join(', ')} 的结果待核对。请暂停任务，等待执行器退出，由操作员核对并登记处理结论后再恢复 Worker。读取记录不会解除暂停。`;
+export function interruptedOperationMessage(operations:{id:string}[]){
+  return `上次执行中断，操作 ${operations.map(o=>'operation:'+o.id).join(', ')} 的结果未知，该 Worker 保持停止。`;
 }
 
 async function operationInterruption(db:Database,row:Row):Promise<OperationInterruption>{
@@ -123,7 +140,7 @@ export class WorkerOperationJournal {
     // Commit the new epoch and the uncertain status before stopping admission.
     if(pending.length){
       this.recoveryBlocked=true;
-      throw new OperationUncertainError(Number(pending[0]!.id),operationReviewMessage(pending));
+      throw new OperationUncertainError(Number(pending[0]!.id),interruptedOperationMessage(pending));
     }
   }
   async begin(tool:string,callID:string,args:unknown):Promise<{id:number;replay?:unknown}>{
@@ -212,25 +229,4 @@ export async function readOperations(ctx:ToolRunContext,args:{asset_id?:number;s
   }));
   return {items,next_cursor:rows.length>limit?items.at(-1)!.id:null,
     note:'工具返回与事实发布是不同状态。uncertain 不会结束当前会话，可继续读取已有记录。外部结果核对前不得重放或推断成功。'};
-}
-
-/** Explicit operator action, never called by an Agent. Requires a quiescent paused task. */
-export async function resolveOperation(db:Database,taskID:number,id:number,outcome:'confirmed'|'retry_allowed',reason:string,actor:string){
-  if(!['confirmed','retry_allowed'].includes(outcome)||!reason?.trim()||reason.length>2000)throw new Error('核对需要有效结论及不超过 2000 字的理由');
-  return db.transaction(async tx=>{
-    const task=(await tx.query('SELECT * FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR UPDATE',[taskID])).rows[0];
-    if(!task?.paused)throw new Error('仅可核对已暂停且执行器退出的任务');
-    const active=await tx.query(`SELECT 1 FROM engine_task_leases WHERE task_id=$1 AND expires_at>now()
-      UNION ALL SELECT 1 FROM engine_worker_slots WHERE task_id=$1 LIMIT 1`,[taskID]);
-    if(active.rowCount)throw new Error('等待执行器退出后再核对');
-    const row=(await tx.query<Row>('SELECT * FROM worker_operations WHERE task_id=$1 AND id=$2 FOR UPDATE',[taskID,id])).rows[0];
-    if(!row)throw new Error('当前任务没有该操作记录');
-    if(row.status===outcome)return {ref:`operation:${id}`,status:outcome,changed:false};
-    if(!['running','uncertain','returned'].includes(row.status))throw new Error('操作已核对，不能覆盖后续状态');
-    if((await tx.query('SELECT 1 FROM worker_operations WHERE intent_id=$1 AND fingerprint=$2 AND id>$3 LIMIT 1',[row.intent_id,row.fingerprint,id])).rowCount)
-      throw new Error('已有更新的操作记录，请读取最新记录后核对');
-    await tx.query('INSERT INTO worker_operation_resolutions(operation_id,actor,outcome,reason,previous_status) VALUES($1,$2,$3,$4,$5)',[id,actor,outcome,reason.trim(),row.status]);
-    await tx.query('UPDATE worker_operations SET status=$2,finished_at=now() WHERE id=$1',[id,outcome]);
-    return {ref:`operation:${id}`,status:outcome,changed:true,resumed:false};
-  });
 }

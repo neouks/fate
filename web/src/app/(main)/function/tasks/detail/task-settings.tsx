@@ -67,7 +67,7 @@ export function TaskSettings({
     try {
       const result = await api.updateTaskLLMProfiles(task.id, ids.map(Number), active ? Number(active) : undefined);
       setSaved(JSON.stringify([ids, active]));
-      toast.success(result.switch_event?.summary ?? "模型配置已保存");
+      toast.success(result.queued?"模型配置已保存，任务已进入恢复队列":result.resumed?"模型配置已保存，任务已恢复":"模型配置已保存");
       onUpdated();
     } catch (e) {
       setError((e as Error).message);

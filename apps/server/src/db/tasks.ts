@@ -10,7 +10,6 @@ import type {taskStorageReader} from './task-storage.js';
 // 说明：AssetIDs/CompanyIDs 建任务选项依赖 assets/companies store（ensureManualDerivedParents、
 // seedTaskCompanyAssets），随对应模块平移后再并入；SourceTaskIDs 为只读继承（task_relations）。
 
-import type { PoolClient } from "pg";
 import { Database } from "./index.js";
 import { EXECUTION_MANAGED, EXECUTION_MANUAL, jsonbClean, QueueTx } from "./exploration.js";
 
@@ -173,25 +172,6 @@ export const TASK_DISPLAY_STATUS=`task_display_status(tasks.id)`;
 
 export class TaskStore {
   constructor(private db: Database) {}
-
-  /** 探索级队列锁（与 ExplorationStore.beginQueue 同 key：pg_advisory_xact_lock(-expID)）。 */
-  private async beginQueue(expID: number): Promise<{ tx: QueueTx; release: () => void }> {
-    if(this.db.transactionClient){
-      await this.db.query('SELECT pg_advisory_xact_lock($1)',[-expID]);
-      return {tx:new QueueTx(this.db.transactionClient,false),release:()=>{}};
-    }
-    const client: PoolClient = await this.db.pool.connect();
-    try {
-      await client.query("BEGIN");
-      await client.query("SELECT pg_advisory_xact_lock($1)", [-expID]);
-      const tx = new QueueTx(client);
-      return { tx, release: () => client.release() };
-    } catch (err) {
-      try { await client.query('ROLLBACK');client.release(); }
-      catch { client.release(true); }
-      throw err;
-    }
-  }
 
   // ─── 创建（Go CreateTask/CreateTaskWithOptions，单事务）────────────────────
 
@@ -465,15 +445,15 @@ export class TaskStore {
    * 已被其他终态钉住时返回 won=false（非错误），调用方应放弃改写。
    * 非终态迁移/重跑仍走 setTaskStatus。
    */
-  async setTaskStatusGuarded(id: number, status: string): Promise<boolean> {
+  async setTaskStatusGuarded(id: number, status: string, reason?:string): Promise<boolean> {
     const res = await this.db.query(
       `UPDATE tasks
          SET status = $1,
              completed_at = CASE WHEN $1 IN ('done','failed','timeout') THEN COALESCE(completed_at, now()) ELSE NULL END,
-             status_reason=CASE WHEN $1='needs_attention' THEN '目标完成条件尚未满足，等待处理' ELSE '' END
+             status_reason=COALESCE($3,CASE WHEN $1='needs_attention' THEN '目标完成条件尚未满足，等待处理' ELSE '' END)
        WHERE id = $2 AND deleted_at IS NULL AND status NOT IN ('done','failed','timeout')
          AND ($1<>'done' OR (tasks.auto_scenario IS NOT NULL AND tasks.auto_finish_requested_at IS NOT NULL) OR task_goals_satisfied(tasks.exploration_id))`,
-      [status, id],
+      [status, id, reason??null],
     );
     return (res.rowCount ?? 0) > 0;
   }
@@ -685,17 +665,15 @@ export class TaskStore {
     if (mode !== EXECUTION_MANAGED && mode !== EXECUTION_MANUAL) {
       throw new Error("execution_mode must be managed|manual");
     }
-    const { tx, release } = await this.beginQueue(expID);
-    try {
+    return this.db.transaction(async tx=>{
       const before = await tx.query<{ execution_mode: string }>(
         `SELECT execution_mode FROM tasks WHERE exploration_id=$1 AND deleted_at IS NULL FOR UPDATE`,
         [expID],
       );
       if (before.rows.length === 0) throw new Error(`no live task for exploration ${expID}`);
-      if (before.rows[0]!.execution_mode === mode) {
-        await tx.commit();
-        return false;
-      }
+      const task=before.rows[0]!;
+      if (task.execution_mode === mode) return false;
+      await tx.query('SELECT pg_advisory_xact_lock($1)',[-expID]);
       if (mode === EXECUTION_MANUAL) {
         await tx.query(
           `UPDATE exploration_nodes SET payload=payload || jsonb_build_object('dispatch_requested',true)
@@ -712,18 +690,12 @@ export class TaskStore {
       await tx.query(`UPDATE explorations SET worker_queue_version=worker_queue_version+1 WHERE id=$1`, [expID]);
       await tx.query(`INSERT INTO activity(exploration_id,worker,kind,summary,metadata)
         VALUES($1,'system','status',$2,$3::jsonb)`,[expID,
-        `执行模式：${before.rows[0]!.execution_mode==='manual'?'手工':'托管'} → ${mode==='manual'?'手工（Planner 不再自动规划）':'托管（恢复自动规划）'}${source==='reopen'?'；已结束任务重新打开':''}`,
-        JSON.stringify({event_type:'execution_mode',source,previous_mode:before.rows[0]!.execution_mode,execution_mode:mode})]);
+        `执行模式：${task.execution_mode==='manual'?'手工':'托管'} → ${mode==='manual'?'手工':'托管'}${source==='reopen'?'；已结束任务重新打开':''}`,
+        JSON.stringify({event_type:'execution_mode',source,previous_mode:task.execution_mode,execution_mode:mode})]);
       await tx.query(`INSERT INTO blackboard_wakeups(exploration_id,event_key,kind)
         VALUES($1,'execution-mode:'||gen_random_uuid()::text,'execution_mode_changed')`,[expID]);
-      await tx.commit();
       return true;
-    } catch (err) {
-      await tx.rollback();
-      throw err;
-    } finally {
-      release();
-    }
+    });
   }
 }
 

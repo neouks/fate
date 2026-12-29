@@ -7,6 +7,7 @@ import {assertPlannerHostState} from '../db/planner-host-state.js';
 import {assertAgentSessionScope} from '../db/agent-history.js';
 import {assertPlannerHistorySnapshot,readPlannerBytes,plannerHistoryLines,type PlannerHistorySnapshot} from '../db/planner-history.js';
 import {PLANNER_RECEIPT_INDEX_VERSION} from '../db/planner-receipts.js';
+import {PLANNER_ROUND_SETTLEMENT_ENTRY} from '../db/planner-rounds.js';
 import {syncDirectory} from '../durable-fs.js';
 
 interface Journal {version:1;canonical:string;active:string;sessionID:string;ownerPid:number;archiveBytes:number;archiveTail:string;activeBytes:number;activeHash:string;}
@@ -154,12 +155,12 @@ async function createProjection(db:Database,s:HostSnapshot|undefined,canonical:s
    SELECT 1 FROM branch WHERE ordinal>=(SELECT first FROM boundary) AND runtime_meta ? 'model'))
   , selected AS (SELECT b.*,(SELECT first FROM boundary) first,true in_branch FROM branch b WHERE
    b.ordinal>=COALESCE((SELECT first FROM boundary),0) OR b.entry_id IN (SELECT entry_id FROM settings) OR
-   (b.entry_type='custom' AND COALESCE(b.runtime_meta->>'customType','') NOT IN ('planner_delivery','planner_delivery_completed','planner_grounded_result','fate_native_activity_run_v1')))
+   (b.entry_type='custom' AND COALESCE(b.runtime_meta->>'customType','') NOT IN ('planner_delivery','planner_delivery_completed','planner_grounded_result','${PLANNER_ROUND_SETTLEMENT_ENTRY}','fate_native_activity_run_v1')))
   SELECT *,(SELECT model FROM previous_model) projection_model,(SELECT entry_id FROM previous_model) projection_model_source FROM selected WHERE first IS NOT NULL UNION ALL
   SELECT e.ordinal,e.entry_id,e.parent_id,e.entry_type,e.runtime_meta,e.byte_offset,e.byte_length,e.raw_hash,(SELECT first FROM boundary),false
    ,(SELECT model FROM previous_model),(SELECT entry_id FROM previous_model)
    FROM ${store.entries} e WHERE e.${store.column}=$1 AND e.ordinal<$2 AND e.entry_type='custom' AND EXISTS(SELECT 1 FROM boundary)
-    AND COALESCE(e.runtime_meta->>'customType','') NOT IN ('planner_delivery','planner_delivery_completed','planner_grounded_result','fate_native_activity_run_v1')
+    AND COALESCE(e.runtime_meta->>'customType','') NOT IN ('planner_delivery','planner_delivery_completed','planner_grounded_result','${PLANNER_ROUND_SETTLEMENT_ENTRY}','fate_native_activity_run_v1')
     -- Both ordinals are NOT NULL and unique within this source. The
     -- uncorrelated membership test avoids a badly estimated nested-loop anti
     -- join over every retained extension entry and the complete native branch.

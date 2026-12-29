@@ -1,9 +1,8 @@
 import {taskStorageReader} from '../../db/task-storage.js';
-import {replaceTaskModelChain} from '../../db/task-model-chain.js';
+import {MODEL_CHAIN_STOP_REASON} from '../../db/task-model-chain.js';
 import {PAUSE_CONFIRM_MS} from '../../engine/pause-control.js';
 import {parseTaskGateMode} from '../../safety/task-gate-policy.js';
 import {registerHumanInputRoutes} from './human-input.js';
-import { decidePlannerIntentReview, listPlannerIntentReviewDecisions, pendingPlannerIntentReview } from '../../db/planner-intent-review.js';
 import {registerGoalAcceptanceRoutes} from './goal-acceptance.js';
 import {taskListUsage} from '../../db/usage-ledger.js';
 import {pendingHumanInputTaskIDs} from '../../db/human-input.js';
@@ -62,11 +61,6 @@ export function registerTaskRoutes(app: FastifyInstance): void {
     dto.pause_overdue=dto.pause_pending&&statusRow?.pause_overdue===true;
     if(dto.pause_overdue)dto.execution_status='stop_unconfirmed';
     dto.paused=dto.status==='paused';
-    if(!batch&&(dto.paused||dto.pause_pending)){
-      const pending=await app.db.query(`SELECT DISTINCT intent_id FROM worker_operations
-        WHERE task_id=$1 AND status='uncertain' ORDER BY intent_id LIMIT 10`,[task.id]);
-      dto.unconfirmed_workers=pending.rows.map(row=>String(row.intent_id));
-    }
     dto.queued=dto.status==='queued';
     if (statusRow?.archive_blocker != null) dto.archive_blocked_by_task_id = String(statusRow.archive_blocker);
     dto.scheduling=batch?batch.snapshot(task.id):await executionSnapshot(app.db,task.id);
@@ -180,44 +174,26 @@ export function registerTaskRoutes(app: FastifyInstance): void {
     const task = await tasks().getTask(id);
     if (!task) return reply.code(404).send({ error: "task not found" });
     const s = app.db.exploration(task.exploration_id);
-    const [goals, counts, coverage, modelChain, plannerReview, plannerReviewHistory] = await Promise.all([
+    const [goals, counts, coverage, modelChain] = await Promise.all([
       app.db.query("SELECT id,payload,goal_display_state(id) state FROM exploration_nodes WHERE exploration_id=$1 AND kind='goal' ORDER BY id LIMIT 500",[task.exploration_id]).then(r=>r.rows),
       s.executionCounts(),
       app.db.taskScope().taskCoverage(id, task.exploration_id).catch(() => null),
-      app.db.query('SELECT profile_id FROM task_llm_profiles WHERE task_id=$1 ORDER BY position', [id]),
-      pendingPlannerIntentReview(app.db, id).catch(error => {
-        req.log.warn({ err: error, taskID: id }, 'Failed to load pending Planner review');
-        return null;
-      }),
-      listPlannerIntentReviewDecisions(app.db, id).catch(error => {
-        req.log.warn({ err: error, taskID: id }, 'Failed to load Planner review history');
-        return [];
-      }),
+      app.db.query(`SELECT c.profile_id,c.status,t.active_llm_profile_id FROM task_llm_profiles c
+        JOIN tasks t ON t.id=c.task_id WHERE c.task_id=$1 ORDER BY c.position`, [id]),
     ]);
+    const ready=modelChain.rows.filter(row=>row.status==='ready');
+    const active=ready.find(row=>row.profile_id===row.active_llm_profile_id)??ready[0];
+    const exhausted=modelChain.rows.length>0&&!ready.length;
     return {
       ...await serializeTask(task),
       llm_profile_ids: modelChain.rows.map((row) => Number(row.profile_id)),
-      planner_intent_review: plannerReview,
-      planner_intent_review_history: plannerReviewHistory,
+      active_llm_profile_id:active?Number(active.profile_id):null,
+      llm_failover_state:exhausted?'chain_exhausted':modelChain.rows.length?'ready':'default',
+      ...(exhausted?{llm_failover_reason:MODEL_CHAIN_STOP_REASON}:{}),
       goals: goals.map((g) => ({ id: g.id, text: (g.payload as Record<string,unknown>)["text"] ?? "", vulnclass: (g.payload as Record<string,unknown>)["vulnclass"] ?? "", state: g.state })),
       counts,goals_total:counts.goals,goals_met:counts.met,
       coverage: coverage ?? { enabled: false, scope_rows: 0, denominator: 0, tested: 0, pct: null, by_type: [] },
     };
-  });
-
-  app.post("/api/tasks/:id/planner-intent-review/:proposalID", async (req, reply) => {
-    const { id, proposalID } = req.params as { id: string; proposalID: string };
-    const taskID = Number(id);
-    const { decision } = (req.body ?? {}) as { decision?: unknown };
-    if (!/^\d+$/.test(id) || !Number.isSafeInteger(taskID) || taskID < 1 ||
-        !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(proposalID) ||
-        (decision !== "confirmed" && decision !== "dismissed")) {
-      return reply.code(400).send({ error: "无效的复核意图或操作" });
-    }
-    if (!await decidePlannerIntentReview(app.db, taskID, proposalID, decision)) {
-      return reply.code(409).send({ error: "该复核意图已处理或已失效" });
-    }
-    return { status: decision };
   });
 
   // PATCH /api/tasks/:id — 名称/置顶等元数据。
@@ -292,12 +268,9 @@ export function registerTaskRoutes(app: FastifyInstance): void {
     if (action !== "pause" && action !== "resume" && action !== "finish") {
       return reply.code(400).send({ error: "action must be pause|resume|finish" });
     }
-    let lifecycle:Record<string,unknown>|undefined;
-    if (action === "pause") lifecycle=await pauseTask(id);
-    else if (action === "resume") lifecycle=await resumeTask(id);
-    else await stopTask(id);
-    const t = await tasks().getTask(id);
-    return {...(t?await serializeTask(t):{id}),...(lifecycle?.command_id===undefined?{}:{command_id:lifecycle.command_id})};
+    if (action === "pause") return pauseTask(id);
+    if (action === "resume") return resumeTask(id);
+    return stopTask(id);
   });
 
   app.delete("/api/tasks/:id", async (req, reply) => {
@@ -451,8 +424,7 @@ export function registerTaskRoutes(app: FastifyInstance): void {
 
   // ─── 任务总览：LLM 绑定 / 资产引用 ──────────────────────────────────────────
 
-  // PUT /api/tasks/:id/llm — 更新任务 LLM 绑定（单绑定：tasks.llm_profile_id 存第一项，
-  // 链序同步 task_llm_profiles，active 缺省回落第一项）。
+  // PUT /api/tasks/:id/llm — 更新任务候补链与当前模型，并恢复因模型额度停止的任务。
   app.put("/api/tasks/:id/llm", async (req, reply) => {
     const taskID = Number((req.params as { id: string }).id);
     const task = await tasks().getTask(taskID);
@@ -464,9 +436,8 @@ export function registerTaskRoutes(app: FastifyInstance): void {
     const activeRaw = Number(b["active_llm_profile_id"]);
     const activeID = Number.isInteger(activeRaw) && activeRaw > 0 ? activeRaw : null;
     if(new Set(ids).size!==ids.length || (activeID && !ids.includes(activeID)))return reply.code(400).send({error:'模型链不能重复，激活模型必须属于模型链'});
-    const first = ids[0] ?? null;
-    await replaceTaskModelChain(app.db,taskID,ids,activeID);
-    return { ok: true, llm_profile_ids: ids, active_llm_profile_id: activeID ?? first };
+    const result=await app.engine.changeTaskModelChain(taskID,ids,activeID);
+    return { ok:true,id:String(taskID),llm_profile_ids:ids,...result };
   });
 
   app.get("/api/tasks/:id/profiles", async (req, reply) => {

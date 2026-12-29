@@ -10,7 +10,7 @@ import {makeModelResolver,resolveModelProfiles} from '../pi/modelResolver.js';
 import {goalIntegritySQL} from './goal-integrity-migration.js';
 import {Database} from './index.js';
 import {migrateOperationJournal} from './operation-journal.js';
-import {replaceTaskModelChain,taskChainExhausted} from './task-model-chain.js';
+import {failTaskModelProfile,MODEL_CHAIN_STOP_REASON,replaceTaskModelChain,taskChainExhausted} from './task-model-chain.js';
 
 test('task model recovery after a hard failure', {skip:process.env.FATE_TEST_POSTGRES!=='1',timeout:30000},async t=>{
   // One uncommitted schema, including NOTIFY. No model requests or task executors.
@@ -100,6 +100,52 @@ test('task model recovery after a hard failure', {skip:process.env.FATE_TEST_POS
     const routed=await source.modelRuntime.resolveModel(source.model,[],{reason:'continuation',thinkingLevel:'off'});
     assert.equal(routed.model.provider,'fate-p'+alternate);
     assert.equal((await resolveModelProfiles(db,1,'worker')).resolution.profile_id,alternate);
+  });
+  await check('failover uses current candidate health and publishes the model from the configured chain',async()=>{
+    const third=await db.platform().saveProfile({...input,name:'third',baseURL:'https://third.invalid/v1'});
+    const outside=await db.platform().saveProfile({...input,name:'outside'});
+    await db.platform().setSetting('llm_pool_enabled','true');
+    await replaceTaskModelChain(db,1,[id,alternate,third],id);
+    const revision=(await resolve()).revision;
+    source=await makeSource(1,'planner');
+    await failTaskModelProfile(db,{taskID:1,revision,profileID:alternate,error:'429 insufficient_quota',hard:true,attempted:[]});
+    assert.equal(await fail(),true);
+    assert.equal((await resolve()).resolution.profile_id,third);
+    assert.equal((await source.modelRuntime.resolveModel(source.model,[],{reason:'continuation',thinkingLevel:'off'})).model.provider,'fate-p'+third);
+    assert.equal((await resolveModelProfiles(db,1,'worker')).resolution.profile_id,third);
+    assert.equal((await db.query("SELECT count(*) FROM activity WHERE kind='llm_failover' AND metadata#>>'{llm_transition,mode}'='automatic'")).rows[0]?.count,'1');
+    await source.modelPolicy!.onResponse({stopReason:'error',errorMessage:'429 配额不足',provider:'fate-p'+third});
+    assert.equal(await source.modelPolicy!.failover(),false);
+    assert.equal(await taskChainExhausted(db,1),true);
+    assert.equal((await db.query('SELECT active_llm_profile_id FROM tasks WHERE id=1')).rows[0]?.active_llm_profile_id,null);
+    assert.equal((await resolve()).chain.some(entry=>entry.profile_id===outside),false);
+  });
+  await check('switching models resumes a budget-stopped task without reopening affected work indiscriminately',async()=>{
+    const graph=db.exploration(1);
+    await graph.addGoal({text:'Check the catalogue'},'system');
+    const resumable=await graph.addNode('intent',{summary:'Check catalogue entries',dispatch_requested:true,execution_stop:{reason:'model_quota'}},5,'blocked','planner',[]);
+    const held=await graph.addNode('intent',{summary:'Unknown receipt',dispatch_requested:true,execution_stop:{reason:'operation_uncertain'}},5,'paused','planner',[]);
+    const localBudget=await graph.addNode('intent',{summary:'Local token limit',dispatch_requested:true,execution_stop:{reason:'token_limit'}},5,'exhausted','planner',[]);
+    await db.query(`UPDATE tasks SET status='timeout',status_reason=$1,timeout_seconds=60,
+      first_run_at=now()-interval '10 minutes',deadline_at=now()-interval '1 minute',completed_at=now() WHERE id=1`,[MODEL_CHAIN_STOP_REASON]);
+    const change=(ids:number[],chosen:number)=>db.transaction(async tx=>{
+      await coordinator.lockAdmission(tx);
+      return replaceTaskModelChain(tx,1,ids,chosen,inner=>coordinator.admit(inner,1,'model-resume'));
+    });
+    const saved=await change([id,alternate],alternate);
+    assert.deepEqual(saved,{active_llm_profile_id:alternate,llm_failover_state:'ready',resumed:true,queued:false,reopened_intents:1});
+    const task=(await db.query(`SELECT status,execution_mode,deadline_at>now() deadline_reset,completed_at FROM tasks WHERE id=1`)).rows[0];
+    assert.deepEqual(task,{status:'running',execution_mode:'managed',deadline_reset:true,completed_at:null});
+    assert.equal((await graph.getNode(resumable))?.state,'open');
+    assert.equal((await graph.getNode(held))?.state,'paused');
+    assert.equal((await graph.getNode(localBudget))?.state,'exhausted');
+    assert.equal((await resolve()).chain[0]?.status,'quota_exhausted');
+    await db.query("UPDATE tasks SET status='timeout',status_reason='人工修改任务状态为 timeout',completed_at=now() WHERE id=1");
+    assert.equal((await change([id,alternate],alternate)).resumed,false);
+    assert.equal((await display()).status,'timeout');
+    await db.query("UPDATE tasks SET status='running',paused=true,status_reason='' WHERE id=1");
+    assert.equal((await change([id,alternate],id)).resumed,false);
+    assert.equal((await display()).status,'paused');
   });
   await check('a new failure after recovery closes the chain again until another explicit action',async()=>{
     await coordinator.admit(db,1);
