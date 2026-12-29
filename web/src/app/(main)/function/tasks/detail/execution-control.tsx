@@ -32,12 +32,7 @@ export function useExecutionMode(task: Task | null, onSaved: (mode: ExecutionMod
     try {
       const result = await api.setExecutionMode(task.id, mode);
       onSaved(result.execution_mode);
-      const inactive = task.status !== "running" || task.paused || task.queued;
-      toast.success(
-        result.execution_mode === "manual"
-          ? "已切换到手工模式，等待下发意图"
-          : inactive ? "已切换到托管模式，任务恢复后开始自动规划" : "已切换到托管模式，Planner 将自动规划与调度",
-      );
+      toast.success(result.execution_mode === "manual" ? "已切换到手工模式" : "已切换到托管模式");
     } catch (e) {
       toast.error((e as Error).message);
     } finally {

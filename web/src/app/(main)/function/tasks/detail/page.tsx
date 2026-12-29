@@ -301,9 +301,13 @@ function TaskDetailInner() {
     setControlling(true);
     const next = task?.status !== 'paused' && task?.status !== 'needs_attention';
     try {
-      await api.controlTask(id, next ? "pause" : "resume");
+      const result = await api.controlTask(id, next ? "pause" : "resume");
+      taskLoadInFlight.current = null;
       load();
-      toast.info(next ? "暂停请求已提交，等待执行器确认" : "恢复请求已提交");
+      if (next) toast.info("暂停请求已提交，等待执行器确认");
+      else if (result.queued) toast.info("恢复请求已进入队列");
+      else if (result.execution_mode === "manual") toast.success("任务已恢复（手工模式）");
+      else toast.success("任务已恢复");
     } catch (e) {
       toast.error(`操作失败：${(e as Error).message}`);
     } finally {
