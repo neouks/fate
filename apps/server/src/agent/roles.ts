@@ -884,7 +884,6 @@ async function runCombinedGoals(input:GoalsRunInput):Promise<WorkerRunResult>{
  const disabled=await disabledBuiltinTools(db,'goals');
  const file=path.join(cwd,'session.jsonl');
  const prematureGoalCalls=new Set<string>();
- await input.onActivity?.({kind:'host_status',phase:'combined',text:'目标初始化：同一会话提取约束、登记资产，再保存目标'}, {worker:'goals'});
  const runner=await createTrackedRunner(db,taskID,'goals',{
     resourceLease:input.resourceLease,nativeActivity:input.nativeActivity,
   turnID:input.turnID,...model,cwd,agentDir:path.join(dataDir,'pi-agent'),goalsPhase:'combined',

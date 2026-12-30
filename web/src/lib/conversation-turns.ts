@@ -24,6 +24,9 @@ export function conversationTurns(items:Activity[]):ConversationTurn[] {
   const legacy=new Map<string,ConversationTurn>();
   for(const a of items){
     if(a.kind==='usage')continue;
+    // Retired initialization notice: older activity records stay hidden.
+    if(a.kind==='status' && a.worker==='goals' &&
+      (a.summary || a.detail || '').trim()==='目标初始化：同一会话提取约束、登记资产，再保存目标')continue;
     // Keep constraint fingerprints in the audit trail, not in the conversation UI.
     if(a.kind==='status' && /^本次模型上下文采用操作约束版本 [0-9a-f]{64}$/.test((a.summary || a.detail || '').trim()))continue;
     // Scheduling waits remain in the activity log but are not conversation content.
