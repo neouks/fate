@@ -4,8 +4,16 @@ export function createReadCache<T>(ttlMs:number,maxEntries=8,now=Date.now){
  return (key:string,read:()=>Promise<T>):Promise<T>=>{
   let entry=entries.get(key);
   if(entry?.pending)return entry.pending;
-  if(entry&&entry.expires>now())return Promise.resolve(entry.value!);
-  if(!entry){entry={expires:0};entries.set(key,entry);}
+  if(entry&&entry.expires>now()){
+   entries.delete(key);
+   entries.set(key,entry);
+   return Promise.resolve(entry.value!);
+  }
+  if(!entry)entry={expires:0};
+  entry.value=undefined;
+  entry.expires=0;
+  entries.delete(key);
+  entries.set(key,entry);
   const current=entry;
   const pending=Promise.resolve().then(read).then(value=>{
    current.value=value;current.expires=now()+ttlMs;return value;

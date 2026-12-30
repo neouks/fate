@@ -43,7 +43,7 @@ export async function conversationReadable(db:Database,id:number){
 }
 /** A client retains only its cursor and latest projection, never a history queue. */
 class StreamClient {
- busy=false;closed=false;initial=true;previousSnapshots='';previousStatus='';previousRevision='';previousInputs='';previousTodos='';
+ busy=false;closed=false;initial=true;previousSnapshots='';previousStatus='';previousInputs='';previousTodos='';
  finalized=new Set<string>();delivered=new Map<string,{offset:number;hash:string;start:number}>();
  summaryVersions=new Map<string,string>();
  constructor(readonly raw:ServerResponse,public cursor:number,readonly taskID:number){}
@@ -66,7 +66,7 @@ class StreamClient {
 }
 let sourceSequence=0;
 class ActivityHub {
- clients=new Set<StreamClient>();private timer?:ReturnType<typeof setTimeout>;private busy=false;private lastPoll=0;
+ clients=new Set<StreamClient>();private timer?:ReturnType<typeof setTimeout>;private busy=false;private closed=false;private lastPoll=0;
  private groupOffset=0;private sequence=++sourceSequence;private lastPing=Date.now();private cacheKeys=new Set<string>();
  private recent:string[]=[];private recentRevision='';
  private unsubscribe:()=>void;
@@ -75,7 +75,8 @@ class ActivityHub {
    streamChanges.on('change',wake);this.unsubscribe=()=>streamChanges.off('change',wake);
  }
  add(client:StreamClient){this.clients.add(client);client.raw.on('close',()=>{client.closed=true;this.clients.delete(client);if(!this.clients.size)this.close();});this.schedule(0);}
- private close(){clearTimeout(this.timer);this.unsubscribe();liveHubs.delete(this);this.remove();for(const key of this.cacheKeys){const entry=cache.get(key);if(entry){cacheBytes-=entry.bytes;cache.delete(key);}}this.cacheKeys.clear();}
+ private clearCache(){for(const key of this.cacheKeys){const entry=cache.get(key);if(entry){cacheBytes-=entry.bytes;cache.delete(key);}}this.cacheKeys.clear();}
+ private close(){if(this.closed)return;this.closed=true;clearTimeout(this.timer);this.unsubscribe();liveHubs.delete(this);this.remove();this.clearCache();}
  private schedule(delay:number){
    if(!this.clients.size)return;
    clearTimeout(this.timer);
@@ -137,20 +138,22 @@ class ActivityHub {
          for(const turn of ids){const v=versions.get(turn),items=v?cached(`${this.sequence}:${turn}`,v):undefined;
            if(items)found.set(turn,items);else missing.push(turn);}
          if(missing.length){summaryBuilds+=missing.length;const built=await readTurnSummaries(this.db,scope,id,missing);
-           for(const turn of missing){const items=built.filter(item=>item.turn_id===turn),v=versions.get(turn),key=`${this.sequence}:${turn}`;found.set(turn,items);
+           const byTurn=new Map<string,typeof built>();
+           for(const item of built){const items=byTurn.get(item.turn_id)??[];items.push(item);byTurn.set(item.turn_id,items);}
+           for(const turn of missing){const items=byTurn.get(turn)??[],v=versions.get(turn),key=`${this.sequence}:${turn}`;found.set(turn,items);
              // Use the PRE-read revision. A concurrent mutation must make this
              // entry stale, never bless a mixed/older read with a newer revision.
              if(v){cached(key,v,items);this.cacheKeys.add(key);}}
            while(this.cacheKeys.size>1024){const first=this.cacheKeys.values().next().value!;this.cacheKeys.delete(first);const entry=cache.get(first);if(entry){cacheBytes-=entry.bytes;cache.delete(first);}}
          }summaries.push({items:ids.flatMap(turn=>found.get(turn)??[]),requested_ids:ids,versions});}
        const ping=Date.now()-this.lastPing>=15000;
-       for(const client of clients){client.busy=true;void this.deliver(client,rows,snapshots,summaries,status,revision,ping,inputSnapshots.get(client.taskID),todos).catch(()=>client.raw.destroy()).finally(()=>{client.busy=false;});}
+       for(const client of clients){client.busy=true;void this.deliver(client,rows,snapshots,summaries,status,ping,inputSnapshots.get(client.taskID),todos).catch(()=>client.raw.destroy()).finally(()=>{client.busy=false;});}
      }
      if(Date.now()-this.lastPing>=15000)this.lastPing=Date.now();
    }catch{for(const c of this.clients)c.raw.destroy();}
-   finally{this.busy=false;this.schedule(active?250:1000);}
+   finally{this.busy=false;if(this.closed)this.clearCache();else this.schedule(active?250:1000);}
  }
- private async deliver(c:StreamClient,rows:Row[],snapshots:Row[],summaries:SummaryBatch[],status:string,revision:string,ping:boolean,inputs?:Awaited<ReturnType<typeof listHumanInputs>>,todos?:PlannerTodoView[]){
+ private async deliver(c:StreamClient,rows:Row[],snapshots:Row[],summaries:SummaryBatch[],status:string,ping:boolean,inputs?:Awaited<ReturnType<typeof listHumanInputs>>,todos?:PlannerTodoView[]){
    for(const row of rows){const m=row.metadata??{};if(m.stream_id)c.finalized.add(`${m.stream_id}:${m.channel??(row.kind==='thinking'?'thinking':'text')}`);
      await c.write(`id: ${row.id}\ndata: ${JSON.stringify({...activityDTO(row),...(this.scope==='task'?{exp_id:this.id,task_id:c.taskID}:{})})}\n\n`);c.cursor=Number(row.id);}
    for(const summary of summaries){const requested=summary.requested_ids.filter(turn=>!summary.versions.has(turn)||c.summaryVersions.get(turn)!==summary.versions.get(turn));
@@ -171,7 +174,7 @@ class ActivityHub {
      c.delivered.set(String(item.stream_id),{offset:text.length,hash:fingerprint(text),start:item.text_start});}
    const serialized=fingerprint(JSON.stringify(items));if(serialized!==c.previousSnapshots){await c.event('streams',{items});c.previousSnapshots=serialized;}
    if(status&&status!==c.previousStatus){await c.event('run_status',JSON.parse(status));c.previousStatus=status;}
-   if(ping)await c.write(': ping\n\n');c.initial=false;c.previousRevision=revision;
+   if(ping)await c.write(': ping\n\n');c.initial=false;
  }
 }
 export async function serveActivityStream(db:Database,req:FastifyRequest,reply:FastifyReply,scope:StreamScope,scopeID:number){
