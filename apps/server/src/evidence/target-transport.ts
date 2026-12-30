@@ -25,20 +25,19 @@ export class TargetTransportError extends Error {
   }
 }
 
-export async function targetFetch(url:string, init:{method:string;headers:Record<string,string>;body?:string;signal?:AbortSignal;redirect:'manual'},proxy='') {
-  const timeout=AbortSignal.timeout(60_000);
-  const signal=init.signal?AbortSignal.any([init.signal,timeout]):timeout;
-  try { return await fetch(url,{...init,signal,dispatcher:targetDispatcher(proxy)}); }
+export async function targetFetch(url:string, init:{method:string;headers:Record<string,string>;body?:string;signal:AbortSignal;redirect:'manual'},proxy='') {
+  // The caller's deadline covers both headers and body, including requests longer than Undici's defaults.
+  const dispatcher=targetDispatcher(proxy).compose(dispatch=>(options,handler)=>dispatch({...options,headersTimeout:0,bodyTimeout:0},handler));
+  try { return await fetch(url,{...init,dispatcher}); }
   catch(error){
-    init.signal?.throwIfAborted();
-    const code=timeout.aborted?'ETIMEDOUT':targetErrorCode(error);
+    init.signal.throwIfAborted();
     // Codes are diagnostic; do not echo URLs, query tokens or request headers.
-    throw new TargetTransportError(code,error);
+    throw new TargetTransportError(targetErrorCode(error),error);
   }
 }
 
 /** Keep the serialized request head and the upstream status line and header pairs. */
-export function openRecordedResponse(url:URL,init:{method:string;headers:Record<string,string>;body?:Buffer;signal?:AbortSignal},proxy:string){
+export function openRecordedResponse(url:URL,init:{method:string;headers:Record<string,string>;body?:Buffer;signal?:AbortSignal},proxy:string,timeoutMs=60_000){
   if(url.username||url.password)throw new Error('HTTP URL 不能包含凭据');
   const method=init.method.toUpperCase();
   if(['CONNECT','TRACE','TRACK'].includes(method))throw new Error('不支持此 HTTP 方法');
@@ -46,7 +45,7 @@ export function openRecordedResponse(url:URL,init:{method:string;headers:Record<
   const secure=url.protocol==='https:';
   const agent=proxy?upstreamAgent(proxy,secure):undefined;
   const transport=secure?httpsRequest:httpRequest;
-  const timeout=AbortSignal.timeout(60_000);
+  const timeout=AbortSignal.timeout(timeoutMs);
   const signal=init.signal?AbortSignal.any([init.signal,timeout]):timeout;
   const headers={...init.headers};
   if(init.body&&!Object.keys(headers).some(name=>/^(content-length|transfer-encoding)$/i.test(name)))headers['Content-Length']=String(init.body.length);

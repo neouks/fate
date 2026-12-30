@@ -415,6 +415,15 @@ export default function ToolsPage() {
 
 // ---- 自定义工具编辑器 ----
 
+const CUSTOM_TOOL_DEFAULT_TIMEOUT_MS = 1_800_000;
+const CUSTOM_TOOL_MIN_TIMEOUT_MS = 100;
+const CUSTOM_TOOL_MAX_TIMEOUT_MS = 1_800_000;
+
+function validCustomToolTimeout(value: string) {
+  const timeout = Number(value);
+  return Number.isInteger(timeout) && timeout >= CUSTOM_TOOL_MIN_TIMEOUT_MS && timeout <= CUSTOM_TOOL_MAX_TIMEOUT_MS;
+}
+
 type ExecState = {
   when_to_use: string;
   tool_path: string;
@@ -457,7 +466,7 @@ function CustomToolDialog({
     url: "",
     headers: "",
     body: "",
-    timeout_ms: "30000",
+    timeout_ms: String(CUSTOM_TOOL_DEFAULT_TIMEOUT_MS),
     proxy: "",
     use_recording_proxy: false,
   });
@@ -492,7 +501,7 @@ function CustomToolDialog({
         url: "",
         headers: "",
         body: "",
-        timeout_ms: "30000",
+        timeout_ms: String(CUSTOM_TOOL_DEFAULT_TIMEOUT_MS),
         proxy: "",
         use_recording_proxy: false,
       });
@@ -513,7 +522,7 @@ function CustomToolDialog({
       url: String(e.url ?? ""),
       headers: e.headers ? JSON.stringify(e.headers, null, 2) : "",
       body: String(e.body ?? ""),
-      timeout_ms: e.timeout_ms ? String(e.timeout_ms) : "30000",
+      timeout_ms: String(e.timeout_ms ?? CUSTOM_TOOL_DEFAULT_TIMEOUT_MS),
       proxy: String(e.proxy ?? ""),
       use_recording_proxy: !!e.use_recording_proxy,
     });
@@ -523,7 +532,7 @@ function CustomToolDialog({
 
 
   function buildExec(): Record<string, unknown> {
-    const t = ex.timeout_ms ? Number(ex.timeout_ms) : undefined;
+    const t = Number(ex.timeout_ms);
     const previous = tool?.kind === kind ? { ...tool.exec } : {};
     if (kind === "bash") return { when_to_use: ex.when_to_use.trim(), timeout_ms: t, tool_path: ex.tool_path };
     if (kind === "script") return { ...previous, code: ex.code, timeout_ms: t };
@@ -552,15 +561,14 @@ function CustomToolDialog({
       toast.error("名称支持大小写字母、数字、下划线、点和连字符，不能以点或连字符开头，最多 128 字符");
       return;
     }
+    if (!validCustomToolTimeout(ex.timeout_ms)) {
+      toast.error(`超时时间必须为 ${CUSTOM_TOOL_MIN_TIMEOUT_MS}～${CUSTOM_TOOL_MAX_TIMEOUT_MS} 毫秒的整数`);
+      return;
+    }
     if (kind === "bash") {
       if (!ex.tool_path) { toast.error("请选择工具文件"); return; }
       if (!description.trim() || !ex.when_to_use.trim()) {
         toast.error("请填写工具用法/说明和何时调用");
-        return;
-      }
-      const timeout = Number(ex.timeout_ms);
-      if (!Number.isInteger(timeout) || timeout < 100 || timeout > 300000) {
-        toast.error("超时时间必须为 100～300000 毫秒的整数");
         return;
       }
     }
@@ -622,16 +630,14 @@ function CustomToolDialog({
   // template/script/request can be debugged before saving.
   async function runTest() {
     if (testing) return;
-    const controller = new AbortController();
-    testAbort.current = controller;
+    if (!validCustomToolTimeout(ex.timeout_ms)) {
+      toast.error(`超时时间必须为 ${CUSTOM_TOOL_MIN_TIMEOUT_MS}～${CUSTOM_TOOL_MAX_TIMEOUT_MS} 毫秒的整数`);
+      return;
+    }
     let params: Record<string, unknown> = {};
     if (kind === "bash") {
       if (!ex.tool_path) { toast.error("请选择工具文件"); return; }
       if (!paramsText.trim()) { toast.error("请填写测试 Bash 命令行"); return; }
-      const timeout = Number(ex.timeout_ms);
-      if (!Number.isInteger(timeout) || timeout < 100 || timeout > 300000) {
-        toast.error("超时时间必须为 100～300000 毫秒的整数"); return;
-      }
       params = { command: paramsText };
     } else if (paramsText.trim()) {
       try {
@@ -649,6 +655,8 @@ function CustomToolDialog({
         return;
       }
     }
+    const controller = new AbortController();
+    testAbort.current = controller;
     setTesting(true);
     setTestResult(null);
     try {
@@ -799,10 +807,11 @@ function CustomToolDialog({
 
           <Field>
             <FieldLabel htmlFor="custom-tool-timeout">超时时间（毫秒）</FieldLabel>
-            <Input id="custom-tool-timeout" type="number" min={100} max={300000} step={1}
+            <Input id="custom-tool-timeout" type="number" min={CUSTOM_TOOL_MIN_TIMEOUT_MS} max={CUSTOM_TOOL_MAX_TIMEOUT_MS} step={1}
               className="w-40" value={ex.timeout_ms}
+              aria-describedby="custom-tool-timeout-help"
               onChange={(e) => setEx({ ...ex, timeout_ms: e.target.value })} />
-            {kind === "bash" && <FieldDescription>100～300000 毫秒；测试和模型调用使用相同超时。</FieldDescription>}
+            <FieldDescription id="custom-tool-timeout-help">默认 30 分钟（1,800,000 毫秒）。可填写 100～1,800,000 毫秒，测试与实际调用均使用此时长。</FieldDescription>
           </Field>
 
           {kind !== "bash" && (

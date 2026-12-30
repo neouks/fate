@@ -1,6 +1,7 @@
 import {pythonInterpreter,runProgram} from '../config/execution.js';
 import {assertCommandGate,GateBlockedError} from '../safety/command-gate.js';
-import {BASH_COMMAND_SCHEMA,bashCommand,bashDescription,bashTimeout,customBashExecutor,toolPathEnvironment} from './custom-bash.js';
+import {BASH_COMMAND_SCHEMA,bashCommand,bashDescription,customBashExecutor,toolPathEnvironment} from './custom-bash.js';
+import {customToolTimeout,storedCustomToolTimeout} from './custom-timeout.js';
 import {isBashTimeout} from '../db/operation-interruption.js';
 import {evidenceRequest} from "../evidence/http.js";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -46,7 +47,7 @@ export async function customWorkerTools(ctx: ToolRunContext, cwd: string, guard?
         let executionStarted=false;
         try {
         const spec = tool.exec;
-        const timeout = Math.min(Math.max(Number(spec["timeout_ms"]) || 30_000, 100), 300_000);
+        const timeout = tool.kind === 'bash' ? customToolTimeout(spec.timeout_ms) : storedCustomToolTimeout(spec.timeout_ms);
         const check = async (toolName: string, input: Record<string, unknown>) => {
           signal?.throwIfAborted();
           await assertCommandGate(ctx.db,ctx,{toolName:tool.key,toolCallId:callID,args:input,signal});
@@ -60,7 +61,7 @@ export async function customWorkerTools(ctx: ToolRunContext, cwd: string, guard?
           let method = String(spec["method"] ?? "GET").toUpperCase();
           let body = spec["body"] === undefined || spec["body"] === "" ? undefined : renderToolTemplate(typeof spec["body"] === "string" ? spec["body"] : JSON.stringify(spec["body"]), args);
           const combined = signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout);
-          const result=await evidenceRequest(ctx,{url,method,headers,body},combined,async input=>{await check(tool.key,{...args,...input});executionStarted=true;});
+          const result=await evidenceRequest(ctx,{url,method,headers,body},combined,async input=>{await check(tool.key,{...args,...input});executionStarted=true;},timeout);
           return {content:[{type:'text' as const,text:clampOutput(JSON.stringify(result))}],isError:result.status>=400,details:undefined};
         }
         if (tool.kind === "script") {
@@ -83,7 +84,7 @@ export async function customWorkerTools(ctx: ToolRunContext, cwd: string, guard?
         const shell = customBashExecutor(cwd,bashEnv);
         try {
           executionStarted=true;
-          return await shell.execute(callID, { command, timeout: bashTimeout(spec.timeout_ms) / 1000 }, signal, update, extensionContext);
+          return await shell.execute(callID, { command, timeout: timeout / 1000 }, signal, update, extensionContext);
         } catch (error) {
           // Custom names are not the native "bash" name recognized by the journal.
           // A settled PI timeout still needs a failed receipt, not a blocked worker.

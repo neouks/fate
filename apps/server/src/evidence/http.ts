@@ -29,7 +29,7 @@ function responsePreview(bytes:Buffer,encoding:string|undefined){
  return {body,preview_available:true,preview_truncated:decoded.length>16000||body.length<preview.length};
 }
 
-export async function evidenceRequest(ctx:ToolRunContext,input:EvidenceRequestInput,signal?:AbortSignal,check?:(input:Record<string,unknown>)=>Promise<void>){
+export async function evidenceRequest(ctx:ToolRunContext,input:EvidenceRequestInput,signal?:AbortSignal,check?:(input:Record<string,unknown>)=>Promise<void>,timeoutMs?:number){
  if(!Number.isSafeInteger(ctx.taskID)||ctx.taskID<=0)throw new Error('必须先绑定任务才能保存 HTTP 流量');
  input=validateToolArguments({name:'http_request',description:'',parameters:HTTP_REQUEST_SCHEMA},
   {type:'toolCall',id:'validation',name:'http_request',arguments:input as unknown as Parameters<typeof validateToolArguments>[1]['arguments']}) as EvidenceRequestInput;
@@ -62,7 +62,7 @@ export async function evidenceRequest(ctx:ToolRunContext,input:EvidenceRequestIn
    return {trafficID,bytes,status,requestState,responseState};
   }
   try {
-   exchange=await openRecordedResponse(target,{method,headers,body:requestBody,signal},await targetProxy(ctx.db));
+   exchange=await openRecordedResponse(target,{method,headers,body:requestBody,signal},await targetProxy(ctx.db),timeoutMs);
    for await(const chunk of exchange.response){
     capture.append(chunk);
     if(capture.state(true)==='truncated')break;

@@ -1,5 +1,6 @@
 import { createBashToolDefinition, type ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { resolveShell } from '../config/execution.js';
+import { customToolTimeout } from './custom-timeout.js';
 import {access,stat} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import path from 'node:path';
@@ -30,13 +31,6 @@ export const BASH_COMMAND_SCHEMA = {
   additionalProperties: false,
 };
 
-export function bashTimeout(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < 100 || value > 300_000) {
-    throw new Error('超时时间必须为 100～300000 毫秒的整数');
-  }
-  return value;
-}
-
 export function bashCommand(args: Record<string, unknown>): string {
   if (typeof args.command !== 'string' || !args.command.trim()) throw new Error('请填写完整 Bash 命令行');
   if (Object.keys(args).some(key => key !== 'command')) throw new Error('Bash 调用只接受 command 参数，超时由工具配置控制');
@@ -46,7 +40,7 @@ export function bashCommand(args: Record<string, unknown>): string {
 export function bashDescription(description: string, spec: Record<string, unknown>): string {
   const location = typeof spec.tool_path === 'string' && spec.tool_path
     ? `\n工具绝对路径：${JSON.stringify(spec.tool_path)}。通过 "$TOOL_PATH" 引用此文件；脚本按用法指定解释器。` : '';
-  return `${description.trim()}\n何时调用：${String(spec.when_to_use ?? '').trim()}${location}\n使用 Bash 执行完整 command；超时 ${bashTimeout(spec.timeout_ms)} 毫秒。`;
+  return `${description.trim()}\n何时调用：${String(spec.when_to_use ?? '').trim()}${location}\n使用 Bash 执行完整 command；超时 ${customToolTimeout(spec.timeout_ms)} 毫秒。`;
 }
 
 /** Both the test endpoint and agents use PI's process lifecycle and output handling. */

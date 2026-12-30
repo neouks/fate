@@ -5,7 +5,8 @@ import {pythonInterpreter,runProgram} from '../../config/execution.js';
 import {targetProxy} from '../../egress/upstream.js';
 import {targetFetch} from '../../evidence/target-transport.js';
 import {CUSTOM_TOOL_KINDS} from '../../agent/tool-registry.js';
-import {BASH_COMMAND_SCHEMA,bashCommand,bashTimeout,customBashExecutor,validateToolPath,toolPathEnvironment} from '../../tools/custom-bash.js';
+import {BASH_COMMAND_SCHEMA,bashCommand,customBashExecutor,validateToolPath,toolPathEnvironment} from '../../tools/custom-bash.js';
+import {customToolTimeout} from '../../tools/custom-timeout.js';
 import {registerToolFileRoutes} from './tool-files.js';
 // 批次 C5：自定义工具（tools 表 kind!=builtin 行）CRUD + 一次性测试执行。
 // 对齐前端 web/src/lib/api.ts 的 createCustomTool/updateCustomTool/deleteCustomTool/testCustomTool。
@@ -14,9 +15,7 @@ import {registerToolFileRoutes} from './tool-files.js';
 
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
-
-const TEST_TIMEOUT_MS = 15_000;
+import type { FastifyInstance } from "fastify";
 
 interface CustomToolInput {
   key: string;
@@ -46,11 +45,13 @@ async function parseToolBody(b: Record<string, unknown>): Promise<CustomToolInpu
       ? (b["exec"] as Record<string, unknown>)
       : {}),
   };
+  try { parsed.exec.timeout_ms = customToolTimeout(parsed.exec.timeout_ms); }
+  catch (error) { return { error: (error as Error).message }; }
   if (kind === "bash") {
     if (!parsed.description.trim()) return { error: "请填写工具用法/说明" };
     if (typeof parsed.exec.when_to_use !== "string" || !parsed.exec.when_to_use.trim()) return { error: "请填写何时调用" };
     try {
-      parsed.exec = { when_to_use: parsed.exec.when_to_use.trim(), timeout_ms: bashTimeout(parsed.exec.timeout_ms),tool_path:await validateToolPath(parsed.exec.tool_path) };
+      parsed.exec = { when_to_use: parsed.exec.when_to_use.trim(), timeout_ms: parsed.exec.timeout_ms, tool_path: await validateToolPath(parsed.exec.tool_path) };
     } catch (error) { return { error: (error as Error).message }; }
     parsed.schema = structuredClone(BASH_COMMAND_SCHEMA);
   }
@@ -159,39 +160,32 @@ export function registerCustomToolRoutes(app: FastifyInstance): void {
 
   // ─── 一次性测试执行 ───────────────────────────────────────────────────────
 
-  const executeTest = async (req: FastifyRequest, reply: FastifyReply) => {
-    const b = (req.body ?? {}) as Record<string, unknown>;
+  const executeTest = async (b: Record<string, unknown>, signal: AbortSignal) => {
     const kind = String(b["kind"] ?? "");
     const exec = (typeof b["exec"] === "object" && b["exec"] !== null && !Array.isArray(b["exec"])
       ? (b["exec"] as Record<string, unknown>)
       : {});
     const action = String(b["action"] ?? "run");
     const started = Date.now();
+    let timeout: number;
+    try { timeout = customToolTimeout(exec.timeout_ms); }
+    catch (error) { return { output: (error as Error).message, is_error: true }; }
 
     if (kind === "bash") {
-      const controller = new AbortController();
-      const abort = () => controller.abort();
-      const close = () => { if (!reply.raw.writableEnded) abort(); };
-      req.raw.once('aborted', abort);
-      reply.raw.once('close', close);
       try {
         const params = b.params;
         if (!params || typeof params !== 'object' || Array.isArray(params)) throw new Error('请提供 command 测试参数');
         const command = bashCommand(params as Record<string, unknown>);
-        const timeout = bashTimeout(exec.timeout_ms);
         const cwd = testWorkdir(app, '');
         const proxy = await targetProxy(db());
         const env = Object.fromEntries(Object.entries({...process.env,HTTP_PROXY:proxy,HTTPS_PROXY:proxy,ALL_PROXY:proxy,http_proxy:proxy,https_proxy:proxy,all_proxy:proxy}).filter((entry):entry is [string,string]=>entry[1]!==undefined));
         const tool = customBashExecutor(cwd, await toolPathEnvironment(exec,env));
         if (action === 'check') return { output: 'Bash 解释器可用，命令未执行', is_error: false };
         mkdirSync(cwd, { recursive: true });
-        const result = await tool.execute('custom-bash-test', { command, timeout: timeout / 1000 }, controller.signal, undefined, undefined as never);
+        const result = await tool.execute('custom-bash-test', { command, timeout: timeout / 1000 }, signal, undefined, undefined as never);
         return { output: result.content.filter(part => part.type === 'text').map(part => part.text).join('\n'), is_error: result.isError === true, duration_ms: Date.now() - started };
       } catch (error) {
         return { output: (error as Error).message, is_error: true, duration_ms: Date.now() - started };
-      } finally {
-        req.raw.off('aborted', abort);
-        reply.raw.off('close', close);
       }
     }
 
@@ -201,16 +195,14 @@ export function registerCustomToolRoutes(app: FastifyInstance): void {
       if (url === "") return { output: "缺少 exec.url", is_error: true };
       if (action === "check") return { output: `HTTP 检查通过：${method} ${url}`, is_error: false };
       try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), TEST_TIMEOUT_MS);
+        const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
         const headers: Record<string, string> = {};
         if (typeof exec["headers"] === "object" && exec["headers"] !== null && !Array.isArray(exec["headers"])) {
           for (const [k, v] of Object.entries(exec["headers"] as Record<string, unknown>)) headers[k] = String(v);
         }
         const body = exec["body"] === undefined ? undefined : JSON.stringify(exec["body"]);
         if (body !== undefined) headers["Content-Type"] = headers["Content-Type"] ?? "application/json";
-        const res = await targetFetch(url, { method, headers, body, signal: controller.signal,redirect:'manual' },await targetProxy(db()));
-        clearTimeout(timer);
+        const res = await targetFetch(url, { method, headers, body, signal: requestSignal,redirect:'manual' },await targetProxy(db()));
         const text = (await res.text()).slice(0, 4096);
         return {
           output: `HTTP ${res.status} ${res.statusText}\n${text}`,
@@ -236,7 +228,7 @@ export function registerCustomToolRoutes(app: FastifyInstance): void {
         if(action==='check')return {output:'Python 3 解释器可用，脚本未执行',is_error:false};
         const cwd=testWorkdir(app,String(b.directory??''));mkdirSync(cwd,{recursive:true});
         const proxy=await targetProxy(db());const env={...process.env,HTTP_PROXY:proxy,HTTPS_PROXY:proxy,ALL_PROXY:proxy,http_proxy:proxy,https_proxy:proxy,all_proxy:proxy};
-        const result=await runProgram(python,['-c',code],{cwd,env,input:JSON.stringify(b.args??{}),timeoutMs:TEST_TIMEOUT_MS});
+        const result=await runProgram(python,['-c',code],{cwd,env,signal,input:JSON.stringify(b.args??b.params??{}),timeoutMs:timeout});
         return {output:result.output,is_error:result.exitCode!==0,duration_ms:Date.now()-started};
       }catch(error){return {output:(error as Error).message,is_error:true,duration_ms:Date.now()-started};}
     }
@@ -250,8 +242,14 @@ export function registerCustomToolRoutes(app: FastifyInstance): void {
     let output:string|undefined;
     if(identity)await db().query(`INSERT INTO custom_tool_test_details(identity_hash,call_identity,arguments)
       VALUES(md5($1::jsonb::text),$1::jsonb,$2) ON CONFLICT DO NOTHING`,[identity,JSON.stringify({kind:body.kind,params:body.params??body.args??{},exec:body.exec??{}})]);
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    const close = () => { if (!reply.raw.writableEnded) abort(); };
+    req.raw.once('aborted', abort);
+    reply.raw.once('close', close);
+    if (reply.raw.destroyed) abort();
     try {
-      const result=await executeTest(req,reply);
+      const result=await executeTest(body,controller.signal);
       failed=result.is_error===true;
       output=JSON.stringify(result);
       return result;
@@ -259,6 +257,8 @@ export function registerCustomToolRoutes(app: FastifyInstance): void {
       output=JSON.stringify({is_error:true,error:error instanceof Error?error.message:String(error)});
       throw error;
     } finally {
+      req.raw.off('aborted', abort);
+      reply.raw.off('close', close);
       if(identity)await db().transaction(async tx=>{
         await tx.query('SELECT record_custom_tool_result($1::jsonb,$2)',[identity,failed]);
         await tx.query('UPDATE custom_tool_test_details SET result=$2,finished_at=now() WHERE identity_hash=md5($1::jsonb::text) AND call_identity=$1::jsonb',[identity,output??JSON.stringify({is_error:true,error:'测试执行异常结束'})]);
