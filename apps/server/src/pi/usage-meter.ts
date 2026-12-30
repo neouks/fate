@@ -88,21 +88,20 @@ export function meterProvider(db:Database,provider:Provider,profile:ProfileLike,
    // Summaries do not reason and keep their own bounded allowance even when
    // the conversation's automatic reasoning budget is larger.
    let maxTokens=scope.purpose==='compaction'?Math.min(model.maxTokens,options.maxTokens??8192):options.maxTokens;
-   let budgetCeiling:number|undefined;
    let requestModel=model;
    let lastMessage:AssistantMessage|undefined;
    let responseStatus:number|undefined;
    let recording:LLMRecording|undefined;
    let wire:ReturnType<ReturnType<typeof createWireDiagnostics>>;
-   const reservation=()=>({_context_window:model.contextWindow,...(budgetCeiling===undefined?{}:{_budget_ceiling:budgetCeiling}),...(wire?{_wire:wire}:{})});
-   const snapshot=()=>{const value=observation.result(undefined);return {...value,...reservation(),_quality:value._quality==='complete'?'partial':value._quality,_receipt_seq:++sequence};};
+   const requestMetadata=()=>({_context_window:model.contextWindow,...(wire?{_wire:wire}:{})});
+   const snapshot=()=>{const value=observation.result(undefined);return {...value,...requestMetadata(),_quality:value._quality==='complete'?'partial':value._quality,_receipt_seq:++sequence};};
    const record=async(message:AssistantMessage)=>{
     if(saved)return;saved=true;lastMessage=message;
     const status=['error','length'].includes(message.stopReason)?'failed':message.stopReason==='aborted'?'aborted':'completed';
     const usage=observation.result(message.usage,!attempted,['error','aborted'].includes(message.stopReason));
     const estimate=usage._quality==='complete'&&isOfficialDeepSeekFlash(model.id,model.baseUrl)&&usage.cacheWrite===0
       ?flashCostEstimate(usage.cacheRead,usage.input,usage.output,usage.reasoningOutput):undefined;
-    const durable=await saveUsageReceipt(db,{requestID,auditID,status,finishedAt:new Date().toISOString(),usage:{...usage,...reservation(),
+    const durable=await saveUsageReceipt(db,{requestID,auditID,status,finishedAt:new Date().toISOString(),usage:{...usage,...requestMetadata(),
       ...(estimate?{_cost_estimate:estimate}:{}),_response_shape:summarizeResponseShape(message),_stop_reason:message.stopReason,_receipt_seq:++sequence}});
     if(!durable)throw new UsageStorageUnavailable();
     observer?.response(message,responseStatus);
@@ -124,21 +123,19 @@ export function meterProvider(db:Database,provider:Provider,profile:ProfileLike,
       if(budget){
        maxTokens=workerRequestMaxTokens(budget,model,maxTokens);
        // Some PI adapters add a thinking allowance to maxTokens. Clamp the
-       // model ceiling too, so thinking cannot expand this request's reservation.
+       // model ceiling too, so thinking cannot exceed this run's remaining budget.
        requestModel={...model,maxTokens};
-       const ceiling=model.contextWindow+maxTokens;
-       if(Number.isSafeInteger(ceiling)&&ceiling>0)budgetCeiling=ceiling;
       }
       const audit=await tx.query(`INSERT INTO llm_request_attempts(request_id,task_id,conversation_id,role,profile_id,model,status,purpose,runtime_id,usage)
        VALUES($1,$2,$3,$4,$5,$6,'running',$7,$8,$9::jsonb) RETURNING id,
-       COALESCE((SELECT value IN ('true','1') FROM settings WHERE key=$10),true) AS record_bodies`,[requestID,scope.taskID||null,scope.conversationID??null,scope.role,profile.id>0?profile.id:null,model.id,scope.purpose,scope.runtimeID??null,JSON.stringify(reservation()),LLM_RECORD_SETTING]);
+       COALESCE((SELECT value IN ('true','1') FROM settings WHERE key=$10),true) AS record_bodies`,[requestID,scope.taskID||null,scope.conversationID??null,scope.role,profile.id>0?profile.id:null,model.id,scope.purpose,scope.runtimeID??null,JSON.stringify(requestMetadata()),LLM_RECORD_SETTING]);
       await tx.query(`UPDATE llm_usage_ledger SET profile_name=$2,intent_id=$3,main_seg=$4,turn_id=$5,scope_key=COALESCE(runtime_id,$5,request_id) WHERE request_id=$1`,
        [requestID,profile.name,scope.intentID??null,scope.mainSegment??null,scope.turnID??null]);return audit;
      });
      auditID=Number(row.rows[0]!.id);
      if(row.rows[0]!.record_bodies===true)recording=new LLMRecording(messages,secrets);
-     // Each physical attempt has its own reservation and receipt. Hidden SDK
-     // retries must not consume several requests against a single ceiling.
+     // Each physical attempt checks the run budget and saves its own receipt.
+     // Hidden SDK retries must not bypass admission or metering.
      const inner=(target[key] as any).call(target,requestModel,messages,{...options,maxRetries:0,...(maxTokens===undefined?{}:{maxTokens}),
       ...(recording?{[captureLLMHTTP]:recording}:{}),
       [observeWireRequest]:(payload:unknown)=>{

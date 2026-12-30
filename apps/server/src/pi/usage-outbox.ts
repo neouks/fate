@@ -9,6 +9,7 @@ import type {summarizeResponseShape} from './llm-recording.js';
 import {syncCreatedDirectoryParents,syncDirectory} from '../durable-fs.js';
 
 export type UsageReceipt={requestID:string;auditID:number;status:string;usage:ReturnType<UsageObservation['result']>&{
+ // Read old durable receipts without treating their admission ceiling as spent tokens.
  _budget_ceiling?:number;_stop_reason?:string;_response_shape?:ReturnType<typeof summarizeResponseShape>;
 };finishedAt:string|null};
 const MAX_BYTES=16*1024,MAX_ENTRIES=64,MAX_RECEIPTS=16;

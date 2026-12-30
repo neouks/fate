@@ -19,7 +19,6 @@ import {LiveStreamWriter,runnerActivityMetadata} from './live-stream.js';
 import {recoverExpiredRuntimes} from './runtime-config.js';
 import {workerStopReceipt,workerStopIsError,workerReceiptDisposition,failureReason,persistedWorkerAbortCause,type WorkerStopReason} from './worker-outcome.js';
 import {interruptedOperationMessage,pendingWorkerOperations} from '../db/operation-journal.js';
-import {retryUsageHold} from '../db/worker-token-budget.js';
 import {ConversationService} from './conversations.js';
 import {normalizeContract,validateResult,type IntentResult} from '../agent/intent-contract.js';
 import {correctionIdentity,correctionMessage,stoppedWorkerCriteria,validateWorkerCorrection,type WorkerCorrection} from '../agent/worker-correction.js';
@@ -1255,8 +1254,6 @@ export class Engine {
       if(node.state!=='paused'||node.payload.cancelled_by_user===true)throw Object.assign(new Error('仅允许恢复已暂停的 Worker'),{statusCode:409});
       const pending=await pendingWorkerOperations(db,intentID,true);
       if(pending.length)throw Object.assign(new Error(interruptedOperationMessage(pending)),{statusCode:409,code:'WORKER_OPERATION_REVIEW_REQUIRED'});
-      const hold=await retryUsageHold(db,expID,node.payload.retry_of);
-      if(hold)throw Object.assign(new Error(hold),{statusCode:409,code:'WORKER_USAGE_REVIEW_REQUIRED'});
       const existing=(await db.query("SELECT id FROM runtime_worker_resumes WHERE task_id=$1 AND intent_id=$2 AND status='pending'",[taskID,intentID])).rows[0];
       if(existing)return {running:false,duplicate:true,command_id:Number(existing.id)};
       const occupied=Number((await db.query(`SELECT count(*) n FROM engine_worker_slots s JOIN engine_task_leases l ON l.task_id=s.task_id AND l.token=s.token

@@ -211,7 +211,7 @@ export function makeModelResolver(db:Database,build=buildModelSource):ModelResol
       setScope(value){scope={...value};},
       setPurpose(value,hooks){purpose=value;observer=hooks;},
       prepareOutputRecovery(){outputRecovery=true;},
-      workerTokenBudget:role==='worker'?()=>readWorkerTokenBudget(db,{...scope,taskID,role},
+      workerTokenBudget:role==='worker'?()=>readWorkerTokenBudget(db,{...scope,taskID,role,runtimeID},
         Math.max(...sources.map(s=>s.model.contextWindow+s.model.maxTokens))):undefined,
       // Each stream persists its own receipt; the process background timer drains history.
       async finish(){},

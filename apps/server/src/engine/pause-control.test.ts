@@ -215,16 +215,11 @@ test('executor recovery and explicit resume isolate missing receipts to affected
   await db.query(`INSERT INTO llm_usage_ledger(request_id,task_id,intent_id,scope_key,role,model,status,created_at)
     VALUES('lost',3,$1,'fixture','worker','fixture','aborted',now())`,[first.id]);
   const retry={retry_of:first.id,retry_kind:'transient_failure',retry_reason:'fixture'};
-  await assert.rejects(add(retry),/用量仍待核对/);
-  await db.query("UPDATE llm_usage_ledger SET quality='not_sent' WHERE request_id='lost'");
+  // A new execution has its own budget; the old receipt remains unknown.
   const queued=await add(retry);
   assert.equal(queued.created,true);
-  // Simulate a retry that was already in the queue before the upgrade.
-  await db.query("UPDATE llm_usage_ledger SET quality='unknown' WHERE request_id='lost'");
-  assert.equal(await accounting.claimNextWorker('fixture',n=>n.id===queued.id),null);
-  const heldRetry=await accounting.getNode(queued.id);
-  assert.equal(heldRetry?.state,'paused');
-  assert.match(heldRetry?.blocked_reason??'',/用量仍待核对/);
+  assert.equal((await accounting.claimNextWorker('fixture',n=>n.id===queued.id))?.id,queued.id);
+  assert.equal((await db.query("SELECT quality FROM llm_usage_ledger WHERE request_id='lost'")).rows[0]?.quality,'unknown');
   assert.equal(await graph.claimNextWorker('fixture',n=>n.id===12).then(n=>n?.id),12);
 
   await t.test('explicit resume restores a task that needs attention without authorizing more work',async()=>{

@@ -43,3 +43,40 @@ test('PI refreshes the selected provider locally on a live switch and rechecks s
   await assert.rejects(route(AbortSignal.abort()),{name:'AbortError'});
   assert.equal(calls.length,3);
 });
+
+
+test('Worker budget follows its runtime across retries, compaction and model switches',async()=>{
+  let active=3;
+  const queries:unknown[][]=[];
+  const db={
+    query:async(sql:string,args:unknown[])=>{
+      if(sql.includes('FROM measured')){
+        queries.push(args);
+        return {rows:[{input_tokens:args[1]==='run-a'?'1200':'0',output_tokens:'0',pending_calls:'0',
+          uncertain:'0',unverified_calls:'0',verified_cache_read:'0'}]};
+      }
+      return {rows:sql.includes('FROM tasks')?[{
+        active_llm_profile_id:active,llm_chain_revision:active,chain:[{profile_id:active,status:'ready'}],
+      }]:[]};
+    },
+    platform:()=>({getSetting:async()=>null,
+      profileByID:async(id:number)=>({id,name:'fixture',model:'fixture',baseURL:'https://example.invalid/v1',
+        apiKey:'fixture-key',contextWindowK:32,maxTokens:2048,format:'openai'}),
+    }),
+  } as unknown as Database;
+  const {modelRuntime:runtime,model,modelPolicy:policy}=await makeModelResolver(db)(41,'worker');
+  policy!.setRuntimeID!('run-a');
+  policy!.setScope!({intentID:2,turnID:'turn-a'});
+  assert.equal((await policy!.workerTokenBudget!())!.used,1200);
+  policy!.setPurpose!('compaction');
+  assert.equal((await policy!.workerTokenBudget!())!.used,1200);
+  active=6;
+  await runtime.resolveModel(model,[],{reason:'continuation',thinkingLevel:'off'});
+  policy!.setPurpose!('conversation');
+  assert.equal((await policy!.workerTokenBudget!())!.used,1200);
+  assert.deepEqual(queries,[[41,'run-a'],[41,'run-a'],[41,'run-a']]);
+  policy!.setRuntimeID!('run-b');
+  policy!.setScope!({intentID:2,turnID:'turn-b'});
+  assert.equal((await policy!.workerTokenBudget!())!.used,0);
+  assert.deepEqual(queries.at(-1),[41,'run-b']);
+});

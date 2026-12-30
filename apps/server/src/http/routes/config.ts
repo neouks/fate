@@ -289,7 +289,7 @@ export function registerConfigRoutes(app: FastifyInstance): void {
     for(const [key,value] of Object.entries(EXECUTION_DEFAULTS))if(b[key]!==undefined&&typeof b[key]!==typeof value)return reply.code(400).send({error:`${key} 类型无效`});
     try{
       if(b[WORKER_TOKEN_LIMIT]!==undefined && (!Number.isSafeInteger(b[WORKER_TOKEN_LIMIT]) || Number(b[WORKER_TOKEN_LIMIT])<0))
-        throw new Error('Worker 累计 token 额度必须为非负安全整数');
+        throw new Error('Worker 单次执行 token 额度必须为非负安全整数');
       if(b[WORKER_CACHE_READ_PERCENT]!==undefined&&(!Number.isSafeInteger(b[WORKER_CACHE_READ_PERCENT])||Number(b[WORKER_CACHE_READ_PERCENT])<0||Number(b[WORKER_CACHE_READ_PERCENT])>100))
         throw new Error('缓存读取计入比例必须为 0–100 的整数');
       if(b.global_proxy!==undefined)normalizeProbeProxy(b.global_proxy);

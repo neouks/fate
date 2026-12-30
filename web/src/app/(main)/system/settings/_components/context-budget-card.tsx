@@ -38,7 +38,7 @@ export function ContextBudgetCard() {
       const values = readContextBudgets(settings);
       setCompactionDisabled(settings.context_compaction_disabled!==false);
       if (!Number.isSafeInteger(settings.worker_total_token_limit) || settings.worker_total_token_limit! < 0)
-        throw new Error("服务未返回有效的 Worker 累计额度，请核对后端版本。");
+        throw new Error("服务未返回有效的 Worker 单次执行额度，请核对后端版本。");
       setWorkerLimit(String(settings.worker_total_token_limit));
       const percent=settings.worker_cache_read_budget_percent;
       if(!Number.isInteger(percent)||percent!<0||percent!>100)throw new Error("服务未返回有效的缓存预算比例，请核对后端版本。");
@@ -115,12 +115,12 @@ export function ContextBudgetCard() {
           保存后不打断当前执行，下一轮 Planner、下一次 Worker 执行或恢复时生效。原始会话和证据保留。
         </FieldDescription>
         <Field data-invalid={draft !== null && limitInvalid} data-disabled={loading || saving || !!loadError}>
-          <FieldLabel htmlFor="worker-total-token-limit">每个 Worker 意图的累计额度（token）</FieldLabel>
+          <FieldLabel htmlFor="worker-total-token-limit">每个 Worker 单次执行预算（token）</FieldLabel>
           <Input id="worker-total-token-limit" inputMode="numeric" value={workerLimit} placeholder="10000000"
             disabled={loading || saving || !!loadError} aria-invalid={draft !== null && limitInvalid}
             aria-describedby="worker-total-token-help"
             onChange={event => { setWorkerLimit(event.target.value); setSaved(false); }} />
-          <FieldDescription id="worker-total-token-help">默认 1,000 万 token。按输入与输出累计，已确认的缓存读取按下方比例计入预算；真实用量统计始终保留。填 0 表示不限。同一意图恢复后继续累计，临近额度时预留收尾空间。</FieldDescription>
+          <FieldDescription id="worker-total-token-help">默认 1,000 万 token。按输入与输出累计，已确认的缓存读取按下方比例计入预算；真实用量统计始终保留。填 0 表示不限。每个 Worker 的单次执行独立累计；恢复或重新执行时使用新预算。同次执行中的请求重试、模型切换、收尾与压缩共用该预算，临近额度时预留收尾空间。</FieldDescription>
           {draft !== null && limitInvalid && <FieldError>请输入非负安全整数。</FieldError>}
         </Field>
         <Field data-invalid={cacheInvalid} data-disabled={loading || saving || !!loadError}>
@@ -128,7 +128,7 @@ export function ContextBudgetCard() {
           <Input id="worker-cache-budget-percent" inputMode="numeric" value={cachePercent} disabled={loading || saving || !!loadError}
             aria-invalid={cacheInvalid} aria-describedby="worker-cache-budget-help"
             onChange={event=>{setCachePercent(event.target.value);setSaved(false);}} />
-          <FieldDescription id="worker-cache-budget-help">默认 0，不占执行预算；10 表示按十分之一计入；100 恢复全额计入。非缓存输入、缓存写入和输出全额计入；未知用量仍保守预留。保存后从下一次模型请求起按新口径检查，不修改历史用量。</FieldDescription>
+          <FieldDescription id="worker-cache-budget-help">默认 0，不占执行预算；10 表示按十分之一计入；100 恢复全额计入。非缓存输入、缓存写入和输出全额计入；失败或中止请求仅计入已记录用量，缺失部分保留为未知，不按单次请求上限补扣。保存后从下一次模型请求起按新口径检查，不修改历史用量。</FieldDescription>
           {cacheInvalid&&<FieldError>请输入 0–100 的整数。</FieldError>}
         </Field>
         {loadError && <FieldError>{loadError}</FieldError>}

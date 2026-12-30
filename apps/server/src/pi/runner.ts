@@ -355,7 +355,7 @@ export class AgentRunner {
       const budget = await opts.modelPolicy?.workerTokenBudget?.();
       if (!budget?.closing) return;
       const decision = await opts.wrapup?.(wrapupContext('token_limit'));
-      tokenClosingPrompt = `Worker token 总预算 ${budget.limit}，进入收尾时预算占用 ${budget.used}（已确认缓存读取按 ${budget.cacheReadPercent??100}% 计入；实际累计用量 ${budget.measured??budget.used}），其中未知用量保守预留 ${budget.unverifiedReserve??0}，剩余 ${budget.remaining}。预留收尾额度 ${budget.reserve}，收尾及压缩均计入同一总预算。停止新操作。${WORKER_FACT_GUIDANCE}先用 record_fact 和 report_finding 写回尚未保存的已有事实与已验证发现，已有记录不要重复；finding 仅简述并关联证据，不生成完整报告。最后简述已保存记录和未完成事项。\n${decision?.prompt ?? ''}`;
+      tokenClosingPrompt = `Worker 本次执行 token 预算 ${budget.limit}，进入收尾时预算占用 ${budget.used}（已确认缓存读取按 ${budget.cacheReadPercent??100}% 计入；已记录用量 ${budget.measured??budget.used}），用量回执不完整的请求 ${budget.unverifiedCalls} 次（仅计入已记录用量），剩余 ${budget.remaining}。预留收尾额度 ${budget.reserve}，收尾及压缩均计入本次执行预算。停止新操作。${WORKER_FACT_GUIDANCE}先用 record_fact 和 report_finding 写回尚未保存的已有事实与已验证发现，已有记录不要重复；finding 仅简述并关联证据，不生成完整报告。最后简述已保存记录和未完成事项。\n${decision?.prompt ?? ''}`;
       closing.reason = 'token_limit';
       tokenClosingLimit = turns + compactionHealth.requests + (afterResponse ? 1 : 0) + Math.max(1, opts.maxWrapupTurns ?? 2);
       tokenNeedsWrapup = afterResponse;
